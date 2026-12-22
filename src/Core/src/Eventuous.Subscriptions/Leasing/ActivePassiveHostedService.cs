@@ -47,7 +47,7 @@ public class ActivePassiveHostedService : IHostedService {
         );
 
         _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        _loop = Task.Run(() => RunLoop(_stop.Token, leaseStore), CancellationToken.None);
+        _loop = Task.Run(() => RunLoop(leaseStore, _stop.Token), CancellationToken.None);
 
         return Task.CompletedTask;
     }
@@ -69,7 +69,7 @@ public class ActivePassiveHostedService : IHostedService {
         _stop = null;
     }
 
-    async Task RunLoop(CancellationToken ct, ILeaseStore leaseStore) {
+    async Task RunLoop(ILeaseStore leaseStore, CancellationToken ct) {
         var options = _services.GetRequiredService<IOptionsMonitor<ActivePassiveOptions>>().Get(_group.GroupName);
 
         var (leaseDuration, renewInterval) = EffectiveIntervals(options, _log, _group.GroupName);
@@ -82,7 +82,7 @@ public class ActivePassiveHostedService : IHostedService {
                     _log?.LogDebug("Holding: lease {Group} is held by another instance", _group.GroupName);
                 }
                 else {
-                    await RunActive(lease, ct, leaseStore, leaseDuration, renewInterval).NoContext();
+                    await RunActive(lease, leaseStore, leaseDuration, renewInterval, ct).NoContext();
                 }
             } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
                 // Host shutdown.
@@ -97,7 +97,7 @@ public class ActivePassiveHostedService : IHostedService {
     // The active phase: starts the group's subscriptions and renews the lease until it is lost or the
     // host stops. It owns the lease and the subscription list, so its finally always tears down the
     // latest state — a renewed lease carries the current store token (e.g. blob ETag) that release needs.
-    async Task RunActive(Lease lease, CancellationToken ct, ILeaseStore leaseStore, TimeSpan leaseDuration, TimeSpan renewInterval) {
+    async Task RunActive(Lease lease, ILeaseStore leaseStore, TimeSpan leaseDuration, TimeSpan renewInterval, CancellationToken ct) {
         List<IMessageSubscription> subscriptions = [];
 
         try {
