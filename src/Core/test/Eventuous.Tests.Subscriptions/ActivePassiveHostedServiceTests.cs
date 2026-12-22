@@ -1,0 +1,295 @@
+// Copyright (C) Eventuous HQ OÜ. All rights reserved
+// Licensed under the Apache License, Version 2.0.
+
+using Eventuous.Subscriptions;
+using Eventuous.Subscriptions.Diagnostics;
+using Eventuous.Subscriptions.Leasing;
+using Microsoft.Extensions.DependencyInjection;
+using Shouldly;
+
+namespace Eventuous.Tests.Subscriptions;
+
+public class ActivePassiveHostedServiceTests {
+    static readonly TimeSpan Fast = TimeSpan.FromMilliseconds(50);
+
+    static ServiceProvider BuildProvider(string groupName, ILeaseStore leaseStore, Action<ActivePassiveOptions>? configure = null) {
+        var services = new ServiceCollection();
+        services.AddSingleton(leaseStore);
+        services.Configure<ActivePassiveOptions>(groupName, o => {
+            o.LeaseDuration = TimeSpan.FromSeconds(15);
+            o.RenewInterval   = Fast;
+            o.RetryInterval  = Fast;
+            configure?.Invoke(o);
+        });
+
+        return services.BuildServiceProvider();
+    }
+
+    static ActivePassiveHostedService CreateService(ActivePassiveGroup group, IServiceProvider sp, FakeHealth? health = null)
+        => new(group, sp, health, null);
+
+    static async Task WaitFor(Func<bool> condition, string because, int timeoutMs = 5000) {
+        var deadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(timeoutMs);
+
+        while (DateTime.UtcNow < deadline) {
+            if (condition()) return;
+
+            await Task.Delay(10);
+        }
+
+        condition().ShouldBeTrue(because);
+    }
+
+    [Test]
+    public async Task Acquire_then_subscribe_and_shutdown_releases_lease() {
+        var group = new ActivePassiveGroup("test");
+        var sub   = new FakeSubscription("sub1");
+        var store = new FakeLeaseStore();
+        var health = new FakeHealth();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider("test", store);
+        var service = CreateService(group, sp, health);
+
+        await service.StartAsync(CancellationToken.None);
+
+        await WaitFor(() => sub.SubscribeCalls == 1, "subscription should be started once the lease is acquired");
+        health.Healthy.ShouldContain("sub1");
+
+        await service.StopAsync(CancellationToken.None);
+
+        sub.UnsubscribeCalls.ShouldBe(1);
+        store.ReleaseCalls.ShouldBe(1);
+    }
+
+    [Test]
+    public async Task Hold_without_connecting_until_lease_is_free() {
+        var group = new ActivePassiveGroup("test");
+        var sub   = new FakeSubscription("sub1");
+        var store = new FakeLeaseStore { AcquireSucceeds = false };
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider("test", store);
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+        await Task.Delay(300);
+
+        sub.SubscribeCalls.ShouldBe(0, "a holding instance must not subscribe");
+        store.AcquireCalls.ShouldBeGreaterThan(1, "a holding instance keeps retrying");
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task Renew_failure_stops_the_group_and_returns_to_holding() {
+        var group = new ActivePassiveGroup("test");
+        var sub   = new FakeSubscription("sub1");
+        var store = new FakeLeaseStore { RenewSucceeds = false };
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider("test", store);
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+
+        await WaitFor(() => sub.SubscribeCalls == 1, "subscription starts after acquire");
+        await WaitFor(() => sub.UnsubscribeCalls == 1, "a failed renew stops the group's subscriptions");
+
+        store.ReleaseCalls.ShouldBeGreaterThanOrEqualTo(1);
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task Released_lease_is_taken_over_by_another_instance() {
+        var groupA = new ActivePassiveGroup("test");
+        var groupB = new ActivePassiveGroup("test");
+        var subA   = new FakeSubscription("subA");
+        var subB   = new FakeSubscription("subB");
+        var store  = new SharedFakeLeaseStore();
+
+        groupA.AddResolver(_ => subA);
+        groupB.AddResolver(_ => subB);
+
+        using var sp = BuildProvider("test", store);
+        var serviceA = CreateService(groupA, sp);
+        var serviceB = CreateService(groupB, sp);
+
+        await serviceA.StartAsync(CancellationToken.None);
+        await WaitFor(() => subA.SubscribeCalls == 1, "first instance acquires and subscribes");
+
+        await serviceB.StartAsync(CancellationToken.None);
+        await Task.Delay(200);
+        subB.SubscribeCalls.ShouldBe(0, "second instance holds while the lease is taken");
+
+        // A stops gracefully and releases the lease; B takes over on its next poll.
+        await serviceA.StopAsync(CancellationToken.None);
+
+        await WaitFor(() => subB.SubscribeCalls == 1, "after release, the holding instance takes over and subscribes");
+
+        await serviceB.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task Initial_connect_failure_tears_down_and_retries() {
+        var group = new ActivePassiveGroup("test");
+        var sub   = new FakeSubscription("sub1") { FailNextSubscribes = 1 };
+        var store = new FakeLeaseStore();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider("test", store);
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+
+        await WaitFor(() => sub.SubscribeCalls >= 2, "after an initial connect failure the group retries acquisition and subscribes again");
+        await WaitFor(() => sub.UnsubscribeCalls >= 1, "the failed attempt is torn down");
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task Start_without_lease_store_fails_loudly() {
+        var group = new ActivePassiveGroup("test");
+        group.AddResolver(_ => new FakeSubscription("sub1"));
+
+        // No ILeaseStore registered anywhere — not global, not keyed.
+        var services = new ServiceCollection();
+        services.Configure<ActivePassiveOptions>("test", o => { o.RenewInterval = Fast; o.RetryInterval = Fast; });
+        await using var sp = services.BuildServiceProvider();
+
+        var service = CreateService(group, sp);
+
+        var exception = await Should.ThrowAsync<InvalidOperationException>(() => service.StartAsync(CancellationToken.None));
+        exception.Message.ShouldContain("no lease store configured");
+        exception.Message.ShouldContain("AddLeaseStore");
+    }
+
+    class FakeSubscription(string id) : IMessageSubscription {
+        public string SubscriptionId { get; } = id;
+        public int SubscribeCalls;
+        public int UnsubscribeCalls;
+        public int FailNextSubscribes;
+
+        public ValueTask Subscribe(OnSubscribed onSubscribed, OnDropped onDropped, CancellationToken cancellationToken) {
+            SubscribeCalls++;
+
+            if (FailNextSubscribes > 0) {
+                FailNextSubscribes--;
+                throw new InvalidOperationException("initial connect failed");
+            }
+
+            onSubscribed(SubscriptionId);
+
+            return default;
+        }
+
+        public ValueTask Unsubscribe(OnUnsubscribed onUnsubscribed, CancellationToken cancellationToken) {
+            UnsubscribeCalls++;
+            onUnsubscribed(SubscriptionId);
+
+            return default;
+        }
+    }
+
+    [Test]
+    public async Task Lease_duration_below_minimum_is_clamped() {
+        var group = new ActivePassiveGroup("test");
+        var sub   = new FakeSubscription("sub1");
+        var store = new FakeLeaseStore();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider("test", store, o => o.LeaseDuration = TimeSpan.FromSeconds(1));
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+        await WaitFor(() => sub.SubscribeCalls == 1, "subscription starts after acquire");
+
+        store.LastAcquireTtl.ShouldBe(ActivePassiveOptions.MinLeaseDuration);
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task Valid_lease_duration_passes_through_unchanged() {
+        var group = new ActivePassiveGroup("test");
+        var sub   = new FakeSubscription("sub1");
+        var store = new FakeLeaseStore();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider("test", store, o => o.LeaseDuration = TimeSpan.FromSeconds(30));
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+        await WaitFor(() => sub.SubscribeCalls == 1, "subscription starts after acquire");
+
+        store.LastAcquireTtl.ShouldBe(TimeSpan.FromSeconds(30));
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    class FakeLeaseStore : ILeaseStore {
+        public bool      AcquireSucceeds = true;
+        public bool      RenewSucceeds   = true;
+        public int       AcquireCalls;
+        public int       RenewCalls;
+        public int       ReleaseCalls;
+        public TimeSpan  LastAcquireTtl;
+
+        public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken) {
+            AcquireCalls++;
+            LastAcquireTtl = ttl;
+
+            return new(AcquireSucceeds ? new Lease(leaseId, $"token-{AcquireCalls}", DateTimeOffset.UtcNow + ttl) : null);
+        }
+
+        public ValueTask<Lease?> Renew(Lease lease, TimeSpan ttl, CancellationToken cancellationToken) {
+            RenewCalls++;
+
+            return new(RenewSucceeds ? lease with { ExpiresAt = DateTimeOffset.UtcNow + ttl } : null);
+        }
+
+        public ValueTask Release(Lease lease, CancellationToken cancellationToken) {
+            ReleaseCalls++;
+
+            return default;
+        }
+    }
+
+    // Hands the lease to exactly one holder at a time; release frees it.
+    class SharedFakeLeaseStore : ILeaseStore {
+        string? _holder;
+
+        public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken) {
+            if (_holder != null) return new((Lease?)null);
+
+            _holder = $"token-{Guid.NewGuid():N}";
+
+            return new(new Lease(leaseId, _holder, DateTimeOffset.UtcNow + ttl));
+        }
+
+        public ValueTask<Lease?> Renew(Lease lease, TimeSpan ttl, CancellationToken cancellationToken)
+            => new(_holder == lease.Token ? lease with { ExpiresAt = DateTimeOffset.UtcNow + ttl } : null);
+
+        public ValueTask Release(Lease lease, CancellationToken cancellationToken) {
+            if (_holder == lease.Token) _holder = null;
+
+            return default;
+        }
+    }
+
+    class FakeHealth : ISubscriptionHealth {
+        public List<string> Healthy   { get; } = [];
+        public List<string> Unhealthy { get; } = [];
+
+        public void ReportHealthy(string subscriptionId)   => Healthy.Add(subscriptionId);
+        public void ReportUnhealthy(string subscriptionId, Exception? exception) => Unhealthy.Add(subscriptionId);
+    }
+}

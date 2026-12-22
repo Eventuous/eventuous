@@ -26,7 +26,9 @@ var storage = builder.AddAzureStorage("storage").RunAsEmulator();
 var blobs   = storage.AddBlobs("blobs");
 storage.AddBlobContainer("bookings-container", blobContainerName: "bookings");
 
+// Two replicas each: only the lease holder runs the subscriptions, the other holds
 var bookings = builder.AddProject<Projects.Bookings>("bookings")
+    .WithReplicas(2)
     .WithHttpEndpoint()
     .WithHttpHealthCheck("/health")
     .WithReference(blobs)
@@ -42,6 +44,7 @@ var bookings = builder.AddProject<Projects.Bookings>("bookings")
     .WaitFor(blobs);
 
 var payments = builder.AddProject<Projects.Bookings_Payments>("payments")
+    .WithReplicas(2)
     .WithHttpEndpoint()
     .WithHttpHealthCheck("/health")
     .WithEnvironment(ctx => {

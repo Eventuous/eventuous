@@ -1,0 +1,185 @@
+// Copyright (C) Eventuous HQ OÜ. All rights reserved
+// Licensed under the Apache License, Version 2.0.
+
+using Eventuous.Subscriptions.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace Eventuous.Subscriptions.Leasing;
+
+/// <summary>
+/// Drives one active-passive group: acquires the group lease, starts all embedded subscriptions while
+/// holding it, renews the lease, and on lease loss or shutdown unsubscribes everything and releases the
+/// lease. A holding instance never opens a transport connection for the group's subscriptions.
+/// </summary>
+public class ActivePassiveHostedService : IHostedService {
+    readonly ActivePassiveGroup  _group;
+    readonly IServiceProvider    _services;
+    readonly ISubscriptionHealth? _health;
+    readonly ILogger<ActivePassiveHostedService>? _log;
+
+    /// <summary>The group this service drives; also the lease id.</summary>
+    public string GroupName => _group.GroupName;
+
+    CancellationTokenSource? _stop;
+    Task?                    _loop;
+
+    public ActivePassiveHostedService(
+            ActivePassiveGroup  group,
+            IServiceProvider     services,
+            ISubscriptionHealth? health        = null,
+            ILoggerFactory?     loggerFactory = null
+        ) {
+        _group    = group;
+        _services = services;
+        _health   = health;
+        _log      = loggerFactory?.CreateLogger<ActivePassiveHostedService>();
+    }
+
+    public Task StartAsync(CancellationToken cancellationToken) {
+        // Fail loud at startup rather than silently acquiring everywhere: a missing lease store in a
+        // multi-instance deployment would let every replica run the group's subscriptions at once.
+        var leaseStore = ResolveLeaseStore() ?? throw new InvalidOperationException(
+            $"Active-passive group '{_group.GroupName}' has no lease store configured. " +
+            "Register one globally with services.AddLeaseStore(...) or per group with ap.UseLeaseStore(...)."
+        );
+
+        _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _loop = Task.Run(() => RunLoop(_stop.Token, leaseStore), CancellationToken.None);
+
+        return Task.CompletedTask;
+    }
+
+    public async Task StopAsync(CancellationToken cancellationToken) {
+        if (_stop == null) return;
+
+        await _stop.CancelAsync().NoContext();
+
+        if (_loop != null) {
+            try {
+                await _loop.WaitAsync(cancellationToken).NoContext();
+            } catch (OperationCanceledException) {
+                // The caller's token bounded the wait; the loop's own teardown carries on regardless.
+            }
+        }
+
+        _stop.Dispose();
+        _stop = null;
+    }
+
+    async Task RunLoop(CancellationToken ct, ILeaseStore leaseStore) {
+        var options = _services.GetRequiredService<IOptionsMonitor<ActivePassiveOptions>>().Get(_group.GroupName);
+
+        var (leaseDuration, renewInterval) = EffectiveIntervals(options, _log, _group.GroupName);
+
+        while (!ct.IsCancellationRequested) {
+            Lease?                     lease         = null;
+            List<IMessageSubscription>  subscriptions = [];
+
+            try {
+                lease = await leaseStore.TryAcquire(_group.GroupName, leaseDuration, ct).NoContext();
+
+                if (lease == null) {
+                    _log?.LogDebug("Holding: lease {Group} is held by another instance", _group.GroupName);
+                }
+                else {
+                    _log?.LogInformation("Acquired lease {Group}, starting {Count} subscription(s)", _group.GroupName, _group.Resolvers.Count);
+
+                    subscriptions = [.. _group.Resolvers.Select(r => r(_services))];
+
+                    foreach (var subscription in subscriptions) {
+                        await subscription.Subscribe(OnSubscribed, OnDropped, ct).NoContext();
+                    }
+
+                    // Hold the lease until it is lost or the host stops.
+                    while (true) {
+                        await Task.Delay(renewInterval, ct).NoContext();
+
+                        var renewed = await leaseStore.Renew(lease, leaseDuration, ct).NoContext();
+
+                        if (renewed == null) {
+                            _log?.LogWarning("Lost lease {Group}, stopping subscriptions", _group.GroupName);
+
+                            break;
+                        }
+
+                        lease = renewed;
+                    }
+                }
+            } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+                // Host shutdown.
+            } catch (Exception e) {
+                _log?.LogError(e, "Active-passive group {Group} failed, will retry", _group.GroupName);
+            } finally {
+                foreach (var subscription in subscriptions) {
+                    try {
+                        await subscription.Unsubscribe(_ => { }, CancellationToken.None).NoContext();
+                    } catch (Exception e) {
+                        _log?.LogWarning(e, "Failed to unsubscribe {SubscriptionId}", subscription.SubscriptionId);
+                    }
+                }
+
+                if (lease != null) {
+                    try {
+                        await leaseStore.Release(lease, CancellationToken.None).NoContext();
+                    } catch (Exception e) {
+                        _log?.LogWarning(e, "Failed to release lease {Group}", _group.GroupName);
+                    }
+                }
+            }
+
+            if (!ct.IsCancellationRequested) await DelayQuietly(options.RetryInterval, ct).NoContext();
+        }
+    }
+
+    // Clamps the lease duration to the minimum and the renew interval to a third of it (and positive),
+    // warning on each clamp. Validated once per run; internal for direct unit testing of the clamping.
+    internal static (TimeSpan LeaseDuration, TimeSpan RenewInterval) EffectiveIntervals(ActivePassiveOptions options, ILogger? log, string groupName) {
+        var leaseDuration = options.LeaseDuration;
+
+        if (leaseDuration < ActivePassiveOptions.MinLeaseDuration) {
+            log?.LogWarning(
+                "Lease duration {Configured} for group {Group} is below the minimum {Minimum}; clamping to {Minimum}",
+                leaseDuration, groupName, ActivePassiveOptions.MinLeaseDuration, ActivePassiveOptions.MinLeaseDuration
+            );
+            leaseDuration = ActivePassiveOptions.MinLeaseDuration;
+        }
+
+        var renewInterval    = options.RenewInterval;
+        var maxRenewInterval = ActivePassiveOptions.MaxRenewInterval(leaseDuration);
+
+        if (renewInterval <= TimeSpan.Zero || renewInterval > maxRenewInterval) {
+            log?.LogWarning(
+                "Renew interval {Configured} for group {Group} must be positive and at most a third of the lease duration; clamping to {Clamped}",
+                renewInterval, groupName, maxRenewInterval
+            );
+            renewInterval = maxRenewInterval;
+        }
+
+        return (leaseDuration, renewInterval);
+    }
+
+    // Keyed-first, same fallback shape KeyedServiceProvider gives subscriptions for checkpoint stores:
+    // a per-group UseLeaseStore wins, then the global AddLeaseStore default; StartAsync throws if neither.
+    ILeaseStore? ResolveLeaseStore() {
+        if (_services is IKeyedServiceProvider keyed && keyed.GetKeyedService<ILeaseStore>(_group.GroupName) is { } keyedStore) {
+            return keyedStore;
+        }
+
+        return _services.GetService<ILeaseStore>();
+    }
+
+    void OnSubscribed(string subscriptionId) => _health?.ReportHealthy(subscriptionId);
+
+    void OnDropped(string subscriptionId, DropReason dropReason, Exception? exception) => _health?.ReportUnhealthy(subscriptionId, exception);
+
+    static async Task DelayQuietly(TimeSpan delay, CancellationToken ct) {
+        try {
+            await Task.Delay(delay, ct).NoContext();
+        } catch (OperationCanceledException) {
+            // Shutdown raced the delay; the loop condition handles it.
+        }
+    }
+}

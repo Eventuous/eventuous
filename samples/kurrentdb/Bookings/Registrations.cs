@@ -46,32 +46,38 @@ public static class Registrations {
                 }
             );
 
-            services.AddSubscription<AllStreamSubscription, AllStreamSubscriptionOptions>(
-                "BookingsProjections",
-                builder => builder
-                    .UseCheckpointStore<MongoCheckpointStore>()
-                    .AddEventHandler<BookingStateProjection>()
-                    .AddEventHandler<MyBookingsProjection>()
-                    .WithPartitioningByStream(2)
-            );
+            // With multiple replicas (see AppHost), only the instance holding the lease runs these
+            // subscriptions; the others hold. Failover resumes from the Mongo checkpoints.
+            services.AddLeaseStore<MongoLeaseStore>();
 
-            // The blob projection runs on its own subscription with its own checkpoint, so when
-            // it's added to a system with existing data, it replays all events from the beginning
-            // and backfills the blobs instead of starting from the other projections' position
-            services.AddSubscription<AllStreamSubscription, AllStreamSubscriptionOptions>(
-                "BookingsBlobProjection",
-                builder => builder
-                    .UseCheckpointStore<MongoCheckpointStore>()
-                    .AddEventHandler<BookingStateBlobProjection>()
-            );
+            services.AddActivePassiveSubscriptions(ap => {
+                ap.AddSubscription<AllStreamSubscription, AllStreamSubscriptionOptions>(
+                    "BookingsProjections",
+                    builder => builder
+                        .UseCheckpointStore<MongoCheckpointStore>()
+                        .AddEventHandler<BookingStateProjection>()
+                        .AddEventHandler<MyBookingsProjection>()
+                        .WithPartitioningByStream(2)
+                );
+
+                // The blob projection runs on its own subscription with its own checkpoint, so when
+                // it's added to a system with existing data, it replays all events from the beginning
+                // and backfills the blobs instead of starting from the other projections' position
+                ap.AddSubscription<AllStreamSubscription, AllStreamSubscriptionOptions>(
+                    "BookingsBlobProjection",
+                    builder => builder
+                        .UseCheckpointStore<MongoCheckpointStore>()
+                        .AddEventHandler<BookingStateBlobProjection>()
+                );
+
+                ap.AddSubscription<StreamPersistentSubscription, StreamPersistentSubscriptionOptions>(
+                    "PaymentIntegration",
+                    builder => builder
+                        .Configure(x => x.StreamName = PaymentsIntegrationHandler.Stream)
+                        .AddEventHandler<PaymentsIntegrationHandler>()
+                );
+            });
             services.AddSingleton<BookingsQueryService>();
-
-            services.AddSubscription<StreamPersistentSubscription, StreamPersistentSubscriptionOptions>(
-                "PaymentIntegration",
-                builder => builder
-                    .Configure(x => x.StreamName = PaymentsIntegrationHandler.Stream)
-                    .AddEventHandler<PaymentsIntegrationHandler>()
-            );
         }
 
         public void AddTelemetry() {

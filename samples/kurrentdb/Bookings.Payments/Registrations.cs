@@ -27,11 +27,16 @@ public static class Registrations {
             services.AddCheckpointStore<MongoCheckpointStore>();
             services.AddProducer<KurrentDBProducer>();
 
-            services
-                .AddGateway<AllStreamSubscription, AllStreamSubscriptionOptions, KurrentDBProducer, KurrentDBProduceOptions>(
+            // With multiple replicas (see AppHost), only the instance holding the lease runs the gateway;
+            // otherwise every replica would produce duplicate integration events.
+            services.AddLeaseStore<MongoLeaseStore>();
+
+            services.AddActivePassiveSubscriptions(ap =>
+                ap.AddGateway<AllStreamSubscription, AllStreamSubscriptionOptions, KurrentDBProducer, KurrentDBProduceOptions>(
                     "IntegrationSubscription",
                     PaymentsGateway.Transform
-                );
+                )
+            );
         }
 
         public void AddTelemetry() {

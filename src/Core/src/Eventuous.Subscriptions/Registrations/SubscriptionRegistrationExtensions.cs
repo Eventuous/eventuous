@@ -5,6 +5,7 @@ using Eventuous.Diagnostics;
 using Eventuous.Subscriptions;
 using Eventuous.Subscriptions.Checkpoints;
 using Eventuous.Subscriptions.Diagnostics;
+using Eventuous.Subscriptions.Leasing;
 using Eventuous.Subscriptions.Registrations;
 using Microsoft.Extensions.Hosting;
 
@@ -56,31 +57,72 @@ public static class SubscriptionRegistrationExtensions {
                 string                                   subscriptionId,
                 Action<SubscriptionBuilder<T, TOptions>> configureSubscription
             ) where T : EventSubscription<TOptions> where TOptions : SubscriptionOptions {
-            Ensure.NotNull(configureSubscription);
-            var builder = new SubscriptionBuilder<T, TOptions>(Ensure.NotNull(services), Ensure.NotEmptyString(subscriptionId));
-            configureSubscription(builder);
-            TryAddSubscriptionHealthCheck(services);
+            var builder = AddSubscriptionCore<T, TOptions>(services, subscriptionId, configureSubscription);
+            RegisterSubscriptionServices(services, builder);
 
-            if (typeof(IMeasuredSubscription).IsAssignableFrom(typeof(T))) services.AddSingleton(GetEndOfStream);
+            // Top-level subscriptions always get their own hosted service. Active-passive gating applies only
+            // to subscriptions embedded in an AddActivePassiveSubscriptions group (see AddSubscriptionToGroup), so queue-based
+            // integration subscriptions can keep running as competing consumers on every instance.
+            services.AddSingleton<IHostedService, SubscriptionHostedService>(
+                sp => new(builder.ResolveSubscription(sp), sp.GetService<ISubscriptionHealth>(), sp.GetService<ILoggerFactory>())
+            );
 
-            return services
-                .AddSubscriptionBuilder(builder)
-                .AddSingleton(sp => GetBuilder(sp).ResolveSubscription(sp))
-                .AddSingleton<IHostedService, SubscriptionHostedService>(
-                    sp => new(GetBuilder(sp).ResolveSubscription(sp), sp.GetService<ISubscriptionHealth>(), sp.GetService<ILoggerFactory>())
-                );
-
-            SubscriptionBuilder<T, TOptions> GetBuilder(IServiceProvider sp) => sp.GetSubscriptionBuilder<T, TOptions>(subscriptionId);
-
-            GetSubscriptionEndOfStream GetEndOfStream(IServiceProvider sp) {
-                var subscription = GetBuilder(sp).ResolveSubscription(sp) as IMeasuredSubscription;
-
-                return subscription!.GetMeasure();
-            }
+            return services;
         }
     }
 
-    static void TryAddSubscriptionHealthCheck(IServiceCollection services) {
+    /// <summary>
+    /// Registers a subscription into a specific active-passive group. The subscription gets no hosted
+    /// service of its own — it is started and stopped by the group hosted service, only while the
+    /// group lease is held.
+    /// </summary>
+    internal static IServiceCollection AddSubscriptionToGroup<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TOptions>(
+            IServiceCollection                     services,
+            ActivePassiveGroup                     group,
+            string                                 subscriptionId,
+            Action<SubscriptionBuilder<T, TOptions>> configureSubscription
+        ) where T : EventSubscription<TOptions> where TOptions : SubscriptionOptions {
+        var builder = AddSubscriptionCore<T, TOptions>(services, subscriptionId, configureSubscription);
+        RegisterSubscriptionServices(services, builder);
+        group.AddResolver(sp => builder.ResolveSubscription(sp));
+
+        return services;
+    }
+
+    static SubscriptionBuilder<T, TOptions> AddSubscriptionCore<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TOptions>(
+            IServiceCollection                     services,
+            string                                 subscriptionId,
+            Action<SubscriptionBuilder<T, TOptions>> configureSubscription
+        ) where T : EventSubscription<TOptions> where TOptions : SubscriptionOptions {
+        Ensure.NotNull(configureSubscription);
+        var builder = new SubscriptionBuilder<T, TOptions>(Ensure.NotNull(services), Ensure.NotEmptyString(subscriptionId));
+        configureSubscription(builder);
+
+        return builder;
+    }
+
+    static void RegisterSubscriptionServices<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TOptions>(
+            IServiceCollection               services,
+            SubscriptionBuilder<T, TOptions> builder
+        ) where T : EventSubscription<TOptions> where TOptions : SubscriptionOptions {
+        TryAddSubscriptionHealthCheck(services);
+
+        if (typeof(IMeasuredSubscription).IsAssignableFrom(typeof(T))) services.AddSingleton(sp => GetEndOfStream(sp, builder));
+
+        services
+            .AddSubscriptionBuilder(builder)
+            .AddSingleton(sp => builder.ResolveSubscription(sp));
+
+        return;
+
+        static GetSubscriptionEndOfStream GetEndOfStream(IServiceProvider sp, SubscriptionBuilder<T, TOptions> b) {
+            var subscription = b.ResolveSubscription(sp) as IMeasuredSubscription;
+
+            return subscription!.GetMeasure();
+        }
+    }
+
+    internal static void TryAddSubscriptionHealthCheck(IServiceCollection services) {
         services.TryAddSingleton<SubscriptionHealthCheck>();
         services.TryAddSingleton<ISubscriptionHealth>(sp => sp.GetRequiredService<SubscriptionHealthCheck>());
     }
