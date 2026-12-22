@@ -75,62 +75,75 @@ public class ActivePassiveHostedService : IHostedService {
         var (leaseDuration, renewInterval) = EffectiveIntervals(options, _log, _group.GroupName);
 
         while (!ct.IsCancellationRequested) {
-            Lease?                     lease         = null;
-            List<IMessageSubscription>  subscriptions = [];
-
             try {
-                lease = await leaseStore.TryAcquire(_group.GroupName, leaseDuration, ct).NoContext();
+                var lease = await leaseStore.TryAcquire(_group.GroupName, leaseDuration, ct).NoContext();
 
                 if (lease == null) {
                     _log?.LogDebug("Holding: lease {Group} is held by another instance", _group.GroupName);
                 }
                 else {
-                    _log?.LogInformation("Acquired lease {Group}, starting {Count} subscription(s)", _group.GroupName, _group.Resolvers.Count);
-
-                    subscriptions = [.. _group.Resolvers.Select(r => r(_services))];
-
-                    foreach (var subscription in subscriptions) {
-                        await subscription.Subscribe(OnSubscribed, OnDropped, ct).NoContext();
-                    }
-
-                    // Hold the lease until it is lost or the host stops.
-                    while (true) {
-                        await Task.Delay(renewInterval, ct).NoContext();
-
-                        var renewed = await leaseStore.Renew(lease, leaseDuration, ct).NoContext();
-
-                        if (renewed == null) {
-                            _log?.LogWarning("Lost lease {Group}, stopping subscriptions", _group.GroupName);
-
-                            break;
-                        }
-
-                        lease = renewed;
-                    }
+                    await RunActive(lease, ct, leaseStore, leaseDuration, renewInterval).NoContext();
                 }
             } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
                 // Host shutdown.
             } catch (Exception e) {
                 _log?.LogError(e, "Active-passive group {Group} failed, will retry", _group.GroupName);
-            } finally {
-                foreach (var subscription in subscriptions) {
-                    try {
-                        await subscription.Unsubscribe(_ => { }, CancellationToken.None).NoContext();
-                    } catch (Exception e) {
-                        _log?.LogWarning(e, "Failed to unsubscribe {SubscriptionId}", subscription.SubscriptionId);
-                    }
-                }
-
-                if (lease != null) {
-                    try {
-                        await leaseStore.Release(lease, CancellationToken.None).NoContext();
-                    } catch (Exception e) {
-                        _log?.LogWarning(e, "Failed to release lease {Group}", _group.GroupName);
-                    }
-                }
             }
 
             if (!ct.IsCancellationRequested) await DelayQuietly(options.RetryInterval, ct).NoContext();
+        }
+    }
+
+    // The active phase: starts the group's subscriptions and renews the lease until it is lost or the
+    // host stops. It owns the lease and the subscription list, so its finally always tears down the
+    // latest state — a renewed lease carries the current store token (e.g. blob ETag) that release needs.
+    async Task RunActive(Lease lease, CancellationToken ct, ILeaseStore leaseStore, TimeSpan leaseDuration, TimeSpan renewInterval) {
+        List<IMessageSubscription> subscriptions = [];
+
+        try {
+            _log?.LogInformation("Acquired lease {Group}, starting {Count} subscription(s)", _group.GroupName, _group.Resolvers.Count);
+
+            subscriptions = [.. _group.Resolvers.Select(r => r(_services))];
+
+            foreach (var subscription in subscriptions) {
+                await subscription.Subscribe(OnSubscribed, OnDropped, ct).NoContext();
+            }
+
+            // Hold the lease until it is lost or the host stops.
+            while (true) {
+                await Task.Delay(renewInterval, ct).NoContext();
+
+                var renewed = await leaseStore.Renew(lease, leaseDuration, ct).NoContext();
+
+                if (renewed == null) {
+                    _log?.LogWarning("Lost lease {Group}, stopping subscriptions", _group.GroupName);
+
+                    return;
+                }
+
+                lease = renewed;
+            }
+        } finally {
+            await StopSubscriptions(subscriptions).NoContext();
+            await ReleaseLease(lease, leaseStore).NoContext();
+        }
+    }
+
+    async Task StopSubscriptions(List<IMessageSubscription> subscriptions) {
+        foreach (var subscription in subscriptions) {
+            try {
+                await subscription.Unsubscribe(_ => { }, CancellationToken.None).NoContext();
+            } catch (Exception e) {
+                _log?.LogWarning(e, "Failed to unsubscribe {SubscriptionId}", subscription.SubscriptionId);
+            }
+        }
+    }
+
+    async Task ReleaseLease(Lease lease, ILeaseStore leaseStore) {
+        try {
+            await leaseStore.Release(lease, CancellationToken.None).NoContext();
+        } catch (Exception e) {
+            _log?.LogWarning(e, "Failed to release lease {Group}", _group.GroupName);
         }
     }
 
