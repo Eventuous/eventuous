@@ -10,18 +10,20 @@ namespace Eventuous.Subscriptions.Leasing;
 // The validated intervals one active-passive run uses: clamped once in From, then reused for every
 // acquire, renew, and retry delay.
 internal readonly record struct ActivePassiveIntervals(TimeSpan LeaseDuration, TimeSpan RenewInterval, TimeSpan RetryInterval) {
-    // Clamps the lease duration to the minimum, the renew interval to a third of it (and positive), and
-    // the retry interval to a positive, supported delay, warning on each clamp. Validated once per run;
-    // internal for direct unit testing of the clamping.
+    // Clamps the lease duration into the supported range, the renew interval to a third of it (and
+    // positive), and the retry interval to a positive, supported delay, warning on each clamp.
+    // Validated once per run; internal for direct unit testing of the clamping.
     internal static ActivePassiveIntervals From(ActivePassiveOptions options, ILogger? log, string groupName) {
         var leaseDuration = options.LeaseDuration;
 
-        if (leaseDuration < MinLeaseDuration) {
+        if (leaseDuration < MinLeaseDuration || leaseDuration > MaxLeaseDuration) {
+            var clamped = TimeSpan.FromSeconds(Math.Clamp(leaseDuration.TotalSeconds, MinLeaseDuration.TotalSeconds, MaxLeaseDuration.TotalSeconds));
+
             log?.LogWarning(
-                "Lease duration {Configured} for group {Group} is below the minimum {Minimum}; clamping to {Minimum}",
-                leaseDuration, groupName, MinLeaseDuration, MinLeaseDuration
+                "Lease duration {Configured} for group {Group} is outside the supported range [{Minimum}, {Maximum}]; clamping to {Clamped}",
+                leaseDuration, groupName, MinLeaseDuration, MaxLeaseDuration, clamped
             );
-            leaseDuration = MinLeaseDuration;
+            leaseDuration = clamped;
         }
 
         var renewInterval    = options.RenewInterval;

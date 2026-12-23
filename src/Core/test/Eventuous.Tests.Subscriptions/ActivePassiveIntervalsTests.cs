@@ -11,8 +11,9 @@ public class ActivePassiveIntervalsTests {
         => ActivePassiveIntervals.From(options, null, "test");
 
     [Test]
-    public void Min_lease_duration_is_5_seconds() {
-        ActivePassiveOptions.MinLeaseDuration.ShouldBe(TimeSpan.FromSeconds(5));
+    public void Lease_duration_range_is_15_to_60_seconds() {
+        ActivePassiveOptions.MinLeaseDuration.ShouldBe(TimeSpan.FromSeconds(15));
+        ActivePassiveOptions.MaxLeaseDuration.ShouldBe(TimeSpan.FromSeconds(60));
     }
 
     [Test]
@@ -35,6 +36,13 @@ public class ActivePassiveIntervalsTests {
         var (lease, _, _) = Effective(new ActivePassiveOptions { LeaseDuration = TimeSpan.FromSeconds(1) });
 
         lease.ShouldBe(ActivePassiveOptions.MinLeaseDuration);
+    }
+
+    [Test]
+    public void Above_maximum_lease_duration_is_clamped() {
+        var (lease, _, _) = Effective(new ActivePassiveOptions { LeaseDuration = TimeSpan.FromMinutes(10) });
+
+        lease.ShouldBe(ActivePassiveOptions.MaxLeaseDuration);
     }
 
     [Test]
@@ -64,11 +72,11 @@ public class ActivePassiveIntervalsTests {
 
     [Test]
     public void Clamped_lease_duration_drives_the_renew_clamp() {
-        // 1s lease clamps to 5s, so the max renew interval becomes 5s/3, and a 5s renew clamps to that.
-        var (lease, renew, _) = Effective(new ActivePassiveOptions { LeaseDuration = TimeSpan.FromSeconds(1), RenewInterval = TimeSpan.FromSeconds(5) });
+        // 1s lease clamps to 15s, so the max renew interval becomes 5s, and a 6s renew clamps to that.
+        var (lease, renew, _) = Effective(new ActivePassiveOptions { LeaseDuration = TimeSpan.FromSeconds(1), RenewInterval = TimeSpan.FromSeconds(6) });
 
-        lease.ShouldBe(TimeSpan.FromSeconds(5));
-        renew.ShouldBe(TimeSpan.FromSeconds(5) / 3);
+        lease.ShouldBe(TimeSpan.FromSeconds(15));
+        renew.ShouldBe(TimeSpan.FromSeconds(5));
     }
 
     [Test]

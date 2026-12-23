@@ -11,9 +11,16 @@ namespace Eventuous.Subscriptions.Leasing;
 public class ActivePassiveOptions {
     /// <summary>
     /// The minimum accepted <see cref="LeaseDuration"/>; shorter values are clamped with a warning.
-    /// Below it, backends with coarse time precision can't honor the expiry reliably.
+    /// Matches the shortest fixed-duration native lease Azure Blob Storage supports; keeping every
+    /// backend in the same range keeps failover latency comparable across lease stores.
     /// </summary>
-    public static readonly TimeSpan MinLeaseDuration = TimeSpan.FromSeconds(5);
+    public static readonly TimeSpan MinLeaseDuration = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// The maximum accepted <see cref="LeaseDuration"/>; longer values are clamped with a warning.
+    /// Matches the longest fixed-duration native lease Azure Blob Storage supports.
+    /// </summary>
+    public static readonly TimeSpan MaxLeaseDuration = TimeSpan.FromSeconds(60);
 
     /// <summary>
     /// The maximum accepted <see cref="RenewInterval"/> for a lease duration: a third of it, so one
@@ -36,7 +43,8 @@ public class ActivePassiveOptions {
 
     /// <summary>
     /// How long a lease stays valid without renewal. On crash, this is the failover detection latency.
-    /// Default is 15 seconds; values below <see cref="MinLeaseDuration"/> are clamped with a warning.
+    /// Default is 15 seconds; values outside [<see cref="MinLeaseDuration"/>, <see cref="MaxLeaseDuration"/>]
+    /// are clamped with a warning.
     /// </summary>
     public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromSeconds(15);
 

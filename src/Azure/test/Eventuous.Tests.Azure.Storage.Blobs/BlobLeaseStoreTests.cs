@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Azure.Storage.Blobs.Models;
+using Azure.Storage.Blobs.Specialized;
 using Eventuous.Azure.Storage.Blobs;
 using Eventuous.Tests.Azure.Storage.Blobs.Fixtures;
 
@@ -29,8 +30,21 @@ public class BlobLeaseStoreTests(IntegrationFixture fixture) {
 
         var blob = fixture.BlobServiceClient.GetBlobContainerClient(container).GetBlobClient("group");
         var props = await blob.GetPropertiesAsync();
-        await Assert.That(props.Value.Metadata["token"]).IsEqualTo(lease.Token);
-        await Assert.That(props.Value.Metadata.ContainsKey("expires")).IsTrue();
+        await Assert.That(props.Value.LeaseStatus).IsEqualTo(LeaseStatus.Locked);
+        await Assert.That(props.Value.LeaseState).IsEqualTo(LeaseState.Leased);
+    }
+
+    [Test]
+    public async Task Acquire_returns_deadline_about_one_ttl_out() {
+        var (store, _) = await Setup("deadline");
+
+        var lease = await store.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None);
+
+        // The server starts the lease clock when it processes the acquire, so the response's
+        // server time plus the duration is the deadline the server enforces (one-second headers).
+        await Assert.That(lease).IsNotNull();
+        await Assert.That(lease!.ExpiresAt - DateTimeOffset.UtcNow).IsGreaterThan(TimeSpan.FromSeconds(13));
+        await Assert.That(lease.ExpiresAt - DateTimeOffset.UtcNow).IsLessThan(TimeSpan.FromSeconds(17));
     }
 
     [Test]
@@ -44,39 +58,27 @@ public class BlobLeaseStoreTests(IntegrationFixture fixture) {
         await Assert.That(second).IsNull();
     }
 
-    // Seeds a lease blob whose expiry is in the past. (Real expiry waits don't work in tests:
-    // the Azure Date header has one-second precision, so a sub-second TTL still looks valid.)
-    async Task SeedExpiredLease(string container, string leaseId, string token) {
-        var blob = fixture.BlobServiceClient.GetBlobContainerClient(container).GetBlobClient(leaseId);
-        var past = DateTimeOffset.UtcNow - TimeSpan.FromHours(1);
-
-        await blob.UploadAsync(
-            BinaryData.FromString(token),
-            new BlobUploadOptions {
-                Metadata = new Dictionary<string, string> {
-                    ["token"]   = token,
-                    ["expires"] = past.ToString("O", System.Globalization.CultureInfo.InvariantCulture)
-                }
-            }
-        );
-    }
-
     [Test]
-    public async Task Expired_lease_can_be_taken_over() {
+    public async Task Broken_lease_can_be_taken_over() {
         var (store, container) = await Setup("takeover");
-        await SeedExpiredLease(container, "group", "old-token");
 
-        var lease = await store.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None);
+        var first = await store.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None);
+        await Assert.That(first).IsNotNull();
 
-        await Assert.That(lease).IsNotNull();
-        await Assert.That(lease!.Token).IsNotEqualTo("old-token");
+        // Stand-in for expiry: a zero-period break leaves the lease immediately acquirable.
+        var blob = fixture.BlobServiceClient.GetBlobContainerClient(container).GetBlobClient("group");
+        await blob.GetBlobLeaseClient(first!.Token).BreakAsync(TimeSpan.Zero);
+
+        var second = await store.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None);
+
+        await Assert.That(second).IsNotNull();
+        await Assert.That(second!.Token).IsNotEqualTo(first.Token);
     }
 
     [Test]
-    public async Task Concurrent_takeover_of_expired_lease_has_exactly_one_winner() {
+    public async Task Concurrent_acquire_has_exactly_one_winner() {
         var (store1, container) = await Setup("race");
         var store2 = new BlobLeaseStore(fixture.BlobServiceClient.GetBlobContainerClient(container));
-        await SeedExpiredLease(container, "group", "old-token");
 
         var results = await Task.WhenAll(
             store1.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None).AsTask(),
@@ -88,19 +90,18 @@ public class BlobLeaseStoreTests(IntegrationFixture fixture) {
 
     [Test]
     public async Task Renew_extends_expiry_and_returns_renewed_lease() {
-        var (store, container) = await Setup("renew");
+        var (store, _) = await Setup("renew");
 
         var lease = await store.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None);
         await Assert.That(lease).IsNotNull();
 
-        var renewed = await store.Renew(lease!, TimeSpan.FromSeconds(60), CancellationToken.None);
+        await Task.Delay(1100); // Cross a second boundary: the Date header has one-second precision.
+
+        var renewed = await store.Renew(lease!, TimeSpan.FromSeconds(15), CancellationToken.None);
 
         await Assert.That(renewed).IsNotNull();
         await Assert.That(renewed!.Token).IsEqualTo(lease!.Token);
         await Assert.That(renewed.ExpiresAt).IsGreaterThan(lease.ExpiresAt);
-
-        var props = await fixture.BlobServiceClient.GetBlobContainerClient(container).GetBlobClient("group").GetPropertiesAsync();
-        await Assert.That(props.Value.Metadata["token"]).IsEqualTo(lease.Token);
     }
 
     [Test]
@@ -116,6 +117,25 @@ public class BlobLeaseStoreTests(IntegrationFixture fixture) {
     }
 
     [Test]
+    public async Task Renew_after_takeover_returns_null() {
+        var (store1, container) = await Setup("renew-after-takeover");
+        var store2 = new BlobLeaseStore(fixture.BlobServiceClient.GetBlobContainerClient(container));
+
+        var lease1 = await store1.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None);
+        await Assert.That(lease1).IsNotNull();
+
+        var blob = fixture.BlobServiceClient.GetBlobContainerClient(container).GetBlobClient("group");
+        await blob.GetBlobLeaseClient(lease1!.Token).BreakAsync(TimeSpan.Zero);
+
+        var lease2 = await store2.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None);
+        await Assert.That(lease2).IsNotNull();
+
+        var renewed = await store1.Renew(lease1, TimeSpan.FromSeconds(15), CancellationToken.None);
+
+        await Assert.That(renewed).IsNull();
+    }
+
+    [Test]
     public async Task Release_allows_immediate_reacquire() {
         var (store, _) = await Setup("release");
 
@@ -126,21 +146,5 @@ public class BlobLeaseStoreTests(IntegrationFixture fixture) {
 
         var reacquired = await store.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None);
         await Assert.That(reacquired).IsNotNull();
-    }
-
-    [Test]
-    public async Task Renew_by_non_holder_returns_null() {
-        var (store1, container) = await Setup("non-holder");
-        var store2 = new BlobLeaseStore(fixture.BlobServiceClient.GetBlobContainerClient(container));
-
-        var lease1 = await store1.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None);
-        await Assert.That(lease1).IsNotNull();
-
-        // Fabricate a lease with a wrong token to simulate a non-holder renew.
-        var bogus = new Eventuous.Subscriptions.Leasing.Lease("group", "not-the-token", DateTimeOffset.UtcNow + TimeSpan.FromSeconds(15));
-
-        var renewed = await store2.Renew(bogus, TimeSpan.FromSeconds(15), CancellationToken.None);
-
-        await Assert.That(renewed).IsNull();
     }
 }

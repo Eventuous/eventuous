@@ -14,24 +14,19 @@ namespace Eventuous.Azure.Storage.Blobs;
 internal sealed record BlobReadResult<T>(T? Value, ETag ETag, IDictionary<string, string> Metadata, DateTimeOffset ServerTime);
 
 /// <summary>
-/// The result of reading blob properties without downloading content. <see cref="Exists"/> is false
-/// when the blob is missing — the server time is still captured from the 404 response, so callers
-/// can compute skew-free expiries for a blob they are about to create.
+/// The result of a conditional write: whether it succeeded and the new ETag. All default when the
+/// write lost the race. Deliberately carries no server time — a write completes after any read, so
+/// its response timestamp must not be used to compute expiries that were stored in the same request.
 /// </summary>
-internal sealed record BlobPropertiesResult(bool Exists, ETag ETag, IDictionary<string, string> Metadata, DateTimeOffset ServerTime);
-
-/// <summary>
-/// The result of a conditional write: whether it succeeded, the new ETag, and the server time from
-/// the response. All default when the write lost the race.
-/// </summary>
-internal sealed record BlobWriteResult(bool Success, ETag ETag, DateTimeOffset ServerTime) {
-    public static readonly BlobWriteResult Failed = new(false, default, default);
+internal sealed record BlobWriteResult(bool Success, ETag ETag) {
+    public static readonly BlobWriteResult Failed = new(false, default);
 }
 
 /// <summary>
-/// ETag-based conditional blob operations over one container, shared by <see cref="BlobStorageProjector{T}"/>
-/// and the lease store. Create-if-absent uses <c>IfNoneMatch = ETag.All</c>, update/delete use
-/// <c>IfMatch</c>; 409/412 responses mean the conditional write lost the race.
+/// ETag-based conditional blob operations over one container, used by <see cref="BlobStorageProjector{T}"/>.
+/// Create-if-absent uses <c>IfNoneMatch = ETag.All</c>, updates use <c>IfMatch</c>; 409/412 responses
+/// mean the conditional write lost the race. The static error-classification and server-time helpers
+/// are shared with <see cref="BlobLeaseStore"/>.
 /// </summary>
 internal sealed class BlobStore(BlobContainerClient container) {
     public BlobContainerClient Container { get; } = container;
@@ -56,23 +51,9 @@ internal sealed class BlobStore(BlobContainerClient container) {
         }
     }
 
-    /// <summary>Reads blob properties (ETag, metadata, server time) without downloading content.</summary>
-    public async Task<BlobPropertiesResult> ReadPropertiesAsync(string blobName, CancellationToken cancellationToken) {
-        var blob = Container.GetBlobClient(blobName);
-
-        try {
-            var result = await blob.GetPropertiesAsync(cancellationToken: cancellationToken).NoContext();
-
-            return new(true, result.Value.ETag, result.Value.Metadata, ServerTime(result.GetRawResponse()));
-        } catch (RequestFailedException ex) when (IsNotFound(ex)) {
-            return new(false, default, new Dictionary<string, string>(), ServerTime(ex.GetRawResponse()));
-        }
-    }
-
     /// <summary>
     /// Conditionally writes a blob: creates it when <paramref name="etag"/> is null (IfNoneMatch),
-    /// otherwise updates it only if the ETag still matches (IfMatch). Returns the new ETag and the
-    /// server time from the response on success.
+    /// otherwise updates it only if the ETag still matches (IfMatch). Returns the new ETag on success.
     /// </summary>
     public async Task<BlobWriteResult> TryWriteAsync(
             string                     blobName,
@@ -90,48 +71,9 @@ internal sealed class BlobStore(BlobContainerClient container) {
             using var stream = new MemoryStream(content);
             var response = await blob.UploadAsync(stream, BuildUploadOptions(conditions, metadata), cancellationToken).NoContext();
 
-            return new(true, response.Value.ETag, ServerTime(response.GetRawResponse()));
+            return new(true, response.Value.ETag);
         } catch (RequestFailedException ex) when (IsConcurrencyConflict(ex)) {
             return BlobWriteResult.Failed;
-        }
-    }
-
-    /// <summary>
-    /// Conditionally updates only the metadata of a blob, if the ETag still matches. Returns the new ETag
-    /// and the server time from the response on success.
-    /// </summary>
-    public async Task<BlobWriteResult> TryUpdateMetadataAsync(
-            string                      blobName,
-            IDictionary<string, string> metadata,
-            ETag                        etag,
-            CancellationToken           cancellationToken
-        ) {
-        var blob = Container.GetBlobClient(blobName);
-
-        try {
-            var response = await blob.SetMetadataAsync(metadata, new BlobRequestConditions { IfMatch = etag }, cancellationToken).NoContext();
-
-            return new(true, response.Value.ETag, ServerTime(response.GetRawResponse()));
-        } catch (RequestFailedException ex) when (IsConcurrencyConflict(ex) || IsNotFound(ex)) {
-            return BlobWriteResult.Failed;
-        }
-    }
-
-    /// <summary>
-    /// Conditionally deletes a blob, if the ETag still matches. Returns false when the ETag no longer
-    /// matches (someone else holds a newer version); a missing blob counts as already deleted.
-    /// </summary>
-    public async Task<bool> TryDeleteAsync(string blobName, ETag etag, CancellationToken cancellationToken) {
-        var blob = Container.GetBlobClient(blobName);
-
-        try {
-            await blob.DeleteAsync(conditions: new BlobRequestConditions { IfMatch = etag }, cancellationToken: cancellationToken).NoContext();
-
-            return true;
-        } catch (RequestFailedException ex) when (IsNotFound(ex)) {
-            return true;
-        } catch (RequestFailedException ex) when (IsConcurrencyConflict(ex)) {
-            return false;
         }
     }
 
@@ -154,5 +96,5 @@ internal sealed class BlobStore(BlobContainerClient container) {
             Metadata    = metadata
         };
 
-    static DateTimeOffset ServerTime(Response? response) => response?.Headers.Date ?? DateTimeOffset.UtcNow;
+    internal static DateTimeOffset ServerTime(Response? response) => response?.Headers.Date ?? DateTimeOffset.UtcNow;
 }

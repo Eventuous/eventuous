@@ -1,28 +1,32 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
-using System.Globalization;
-using System.Text;
 using Azure;
+using Azure.Storage.Blobs.Models;
+using Azure.Storage.Blobs.Specialized;
 using Eventuous.Subscriptions.Leasing;
 
 namespace Eventuous.Azure.Storage.Blobs;
 
 /// <summary>
-/// An <see cref="ILeaseStore"/> over Azure Blob Storage: one blob per lease, metadata holding the token
-/// and expiry, ETag as the compare-and-swap token. Read-first acquire; expiries come from the Azure
-/// <c>Date</c> response header (server time), so client clock skew can't cause an early takeover.
+/// An <see cref="ILeaseStore"/> over Azure Blob Storage's native blob leases: one blob per lease,
+/// the lease ID as the holder token. The server owns mutual exclusion and the expiry, so the
+/// returned deadline is the acquire/renew response's server time (<c>Date</c> header) plus the
+/// duration the server actually started the clock with — there is no second timestamp that can
+/// disagree with the stored one, and client clock skew can't cause an early takeover.
+/// Native fixed leases only allow 15–60 s, so ttl is clamped into that range, and renew resets the
+/// clock to the original duration (a different ttl on renew cannot be honored natively).
 /// The container must exist.
 /// </summary>
 public class BlobLeaseStore : ILeaseStore {
-    const string TokenMetadataKey   = "token";
-    const string ExpiresMetadataKey = "expires";
+    const int MinLeaseSeconds = 15;
+    const int MaxLeaseSeconds = 60;
 
-    readonly BlobStore _store;
-    readonly string   _blobPrefix;
+    readonly BlobContainerClient _container;
+    readonly string              _blobPrefix;
 
     public BlobLeaseStore(BlobContainerClient container, string blobPrefix = "") {
-        _store      = new(container);
+        _container  = container;
         _blobPrefix = blobPrefix;
     }
 
@@ -33,81 +37,77 @@ public class BlobLeaseStore : ILeaseStore {
         : this(serviceClient, options.ContainerName, options.BlobPrefix) { }
 
     public async ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken) {
-        var blobName = BlobName(leaseId);
         var token    = Guid.NewGuid().ToString("N");
+        var duration = Clamp(ttl);
+        var blob     = _container.GetBlobClient(BlobName(leaseId));
 
-        // Read first: one call tells us whether the lease exists and yields the server clock even when
-        // it doesn't (the 404 response carries the Date header), so every expiry below is skew-free.
-        var props = await _store.ReadPropertiesAsync(blobName, cancellationToken).NoContext();
+        try {
+            return await Acquire(leaseId, blob, token, duration, cancellationToken).NoContext();
+        } catch (RequestFailedException ex) when (BlobStore.IsNotFound(ex)) {
+            // No lease blob yet: create it empty (If-None-Match, so concurrent creators race
+            // losslessly), then acquire. The acquire decides the winner; a 409 there means
+            // someone else holds it.
+            try {
+                await blob.UploadAsync(Stream.Null, new BlobUploadOptions {
+                    Conditions = new BlobRequestConditions { IfNoneMatch = ETag.All }
+                }, cancellationToken).NoContext();
+            } catch (RequestFailedException createEx) when (BlobStore.IsConcurrencyConflict(createEx)) { }
 
-        if (props.Exists) {
-            if (ReadExpiry(props.Metadata) is { } expires && expires > props.ServerTime) return null; // Still held.
-
-            // Expired: conditional takeover — IfMatch is the CAS, exactly one contender wins.
-            var takeover = await _store.TryWriteAsync(
-                blobName, Content(token), NewMetadata(token, props.ServerTime, ttl), props.ETag, cancellationToken
-            ).NoContext();
-
-            return takeover.Success
-                ? new Lease(leaseId, token, takeover.ServerTime + ttl) { State = new LeaseState(takeover.ETag) }
-                : null;
+            try {
+                return await Acquire(leaseId, blob, token, duration, cancellationToken).NoContext();
+            } catch (RequestFailedException acquireEx) when (IsLeaseConflict(acquireEx) || BlobStore.IsNotFound(acquireEx)) {
+                return null;
+            }
+        } catch (RequestFailedException ex) when (IsLeaseConflict(ex)) {
+            return null; // 409 LeaseAlreadyPresent: still held by someone else.
         }
-
-        // Missing: create with IfNoneMatch — atomic against concurrent creators. A lost race means
-        // someone else created it first; retry on the next poll.
-        var created = await _store.TryWriteAsync(
-            blobName, Content(token), NewMetadata(token, props.ServerTime, ttl), etag: null, cancellationToken
-        ).NoContext();
-
-        return created.Success
-            ? new Lease(leaseId, token, created.ServerTime + ttl) { State = new LeaseState(created.ETag) }
-            : null;
     }
 
     public async ValueTask<Lease?> Renew(Lease lease, TimeSpan ttl, CancellationToken cancellationToken) {
-        var blobName = BlobName(lease.Id);
+        var state = lease.State as LeaseState ?? throw new InvalidOperationException("Lease is missing its blob lease state");
+        var blob  = _container.GetBlobClient(BlobName(lease.Id));
 
-        // Read first: the server time from the response drives the new expiry, keeping the lease
-        // skew-free. The conditional metadata write below is the CAS — a stale ETag means lost.
-        var props = await _store.ReadPropertiesAsync(blobName, cancellationToken).NoContext();
+        // The ttl argument cannot be honored natively: renew resets the clock to the original
+        // fixed duration, so the deadline below uses that duration, not ttl.
+        _ = ttl;
 
-        if (!props.Exists) return null;
+        try {
+            var response = await blob.GetBlobLeaseClient(state.LeaseId).RenewAsync(cancellationToken: cancellationToken).NoContext();
 
-        if (!props.Metadata.TryGetValue(TokenMetadataKey, out var holder) || holder != lease.Token) return null;
-
-        var renewed = await _store.TryUpdateMetadataAsync(
-            blobName, NewMetadata(lease.Token, props.ServerTime, ttl), props.ETag, cancellationToken
-        ).NoContext();
-
-        return renewed.Success
-            ? lease with { ExpiresAt = renewed.ServerTime + ttl, State = new LeaseState(renewed.ETag) }
-            : null;
+            return lease with {
+                ExpiresAt = BlobStore.ServerTime(response.GetRawResponse()) + state.Duration,
+                State     = new LeaseState(response.Value.LeaseId, state.Duration)
+            };
+        } catch (RequestFailedException ex) when (IsLeaseConflict(ex) || BlobStore.IsNotFound(ex)) {
+            return null; // Lost: taken over, broken, released, or the blob is gone.
+        }
     }
 
     public async ValueTask Release(Lease lease, CancellationToken cancellationToken) {
-        var state = lease.State as LeaseState ?? throw new InvalidOperationException("Lease is missing its blob state");
+        var state = lease.State as LeaseState ?? throw new InvalidOperationException("Lease is missing its blob lease state");
 
-        await _store.TryDeleteAsync(BlobName(lease.Id), state.ETag, cancellationToken).NoContext();
+        try {
+            await _container.GetBlobClient(BlobName(lease.Id)).GetBlobLeaseClient(state.LeaseId).ReleaseAsync(cancellationToken: cancellationToken).NoContext();
+        } catch (RequestFailedException ex) when (IsLeaseConflict(ex) || BlobStore.IsNotFound(ex)) {
+            // Already released or taken over — releasing a gone lease is not an error.
+        }
     }
+
+    static async Task<Lease> Acquire(string leaseId, BlobClient blob, string token, TimeSpan duration, CancellationToken cancellationToken) {
+        var response = await blob.GetBlobLeaseClient(token).AcquireAsync(duration, cancellationToken: cancellationToken).NoContext();
+
+        return new Lease(leaseId, response.Value.LeaseId, BlobStore.ServerTime(response.GetRawResponse()) + duration) {
+            State = new LeaseState(response.Value.LeaseId, duration)
+        };
+    }
+
+    // Native fixed-duration leases only exist in the 15–60 s range.
+    static TimeSpan Clamp(TimeSpan ttl) => TimeSpan.FromSeconds(Math.Clamp(ttl.TotalSeconds, MinLeaseSeconds, MaxLeaseSeconds));
+
+    static bool IsLeaseConflict(RequestFailedException ex) => ex.Status == 409;
 
     string BlobName(string leaseId) => _blobPrefix + leaseId;
 
-    static byte[] Content(string token) => Encoding.UTF8.GetBytes(token);
-
-    static Dictionary<string, string> NewMetadata(string token, DateTimeOffset serverTime, TimeSpan ttl)
-        => new() {
-            [TokenMetadataKey]   = token,
-            [ExpiresMetadataKey] = FormatExpiry(serverTime + ttl)
-        };
-
-    static string FormatExpiry(DateTimeOffset expiry) => expiry.ToString("O", CultureInfo.InvariantCulture);
-
-    static DateTimeOffset? ReadExpiry(IDictionary<string, string> metadata)
-        => metadata.TryGetValue(ExpiresMetadataKey, out var value)
-           && DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var expiry)
-            ? expiry
-            : null;
-
-    /// <summary>The current ETag of the lease blob, carried on the lease between calls.</summary>
-    sealed record LeaseState(ETag ETag);
+    /// <summary>The server-side lease ID (the holder token) and the fixed duration it runs with.</summary>
+    sealed record LeaseState(string LeaseId, TimeSpan Duration);
 }
