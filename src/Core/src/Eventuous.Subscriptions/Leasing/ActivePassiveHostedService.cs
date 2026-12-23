@@ -98,38 +98,74 @@ public class ActivePassiveHostedService : IHostedService {
     // host stops. It owns the lease and the subscription list, so its finally always tears down the
     // latest state — a renewed lease carries the current store token (e.g. blob ETag) that release needs.
     async Task RunActive(Lease lease, ILeaseStore leaseStore, TimeSpan leaseDuration, TimeSpan renewInterval, CancellationToken ct) {
-        List<IMessageSubscription> subscriptions = [];
+        List<IMessageSubscription> subscriptions = [.. _group.Resolvers.Select(r => r(_services))];
+
+        // Linked to the host token; the finally cancels it on lease loss or shutdown, so an in-progress
+        // Subscribe stops instead of connecting without the lease.
+        using var activeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+
+        Task? subscriptionsTask = null;
 
         try {
             _log?.LogInformation("Acquired lease {Group}, starting {Count} subscription(s)", _group.GroupName, _group.Resolvers.Count);
 
-            subscriptions = [.. _group.Resolvers.Select(r => r(_services))];
+            subscriptionsTask = StartSubscriptions(subscriptions, activeCts.Token);
 
-            foreach (var subscription in subscriptions) {
-                await subscription.Subscribe(OnSubscribed, OnDropped, ct).NoContext();
-            }
-
-            // Hold the lease until it is lost or the host stops.
-            while (true) {
-                await Task.Delay(renewInterval, ct).NoContext();
-
-                var renewed = await leaseStore.Renew(lease, leaseDuration, ct).NoContext();
-
-                if (renewed == null) {
-                    _log?.LogWarning("Lost lease {Group}, stopping subscriptions", _group.GroupName);
+            // Renew while the group is still coming up, so a slow connect can't let the lease expire
+            // mid-startup.
+            while (!subscriptionsTask.IsCompleted) {
+                if (await RenewOnce(lease, leaseStore, leaseDuration, renewInterval, ct).NoContext() is not { } renewed) {
+                    _log?.LogWarning("Lost lease {Group} during startup, stopping subscriptions", _group.GroupName);
 
                     return;
                 }
 
                 lease = renewed;
             }
+
+            // A startup that failed must surface here — holding the lease with nothing running would
+            // strand the group until the lease expires.
+            await subscriptionsTask.NoContext();
+
+            // Hold the lease until it is lost or the host stops.
+            while (await RenewOnce(lease, leaseStore, leaseDuration, renewInterval, ct).NoContext() is { } renewed) {
+                lease = renewed;
+            }
+
+            _log?.LogWarning("Lost lease {Group}, stopping subscriptions", _group.GroupName);
         } finally {
+            // Cancel startup and let it finish before unsubscribing, so StopSubscriptions doesn't race
+            // an in-flight Subscribe (whose Unsubscribe would no-op on an unpublished session).
+            await activeCts.CancelAsync().NoContext();
+
+            if (subscriptionsTask is not null) {
+                try {
+                    await subscriptionsTask.NoContext();
+                } catch (Exception) {
+                    // Surfaced by the await above; here it only orders teardown after startup.
+                }
+            }
+
             await StopSubscriptions(subscriptions).NoContext();
             await ReleaseLease(lease, leaseStore).NoContext();
         }
     }
 
-    async Task StopSubscriptions(List<IMessageSubscription> subscriptions) {
+    // One renew cycle: waits out the renew interval, then renews the lease. Returns the renewed lease,
+    // or null when the lease was lost.
+    async Task<Lease?> RenewOnce(Lease lease, ILeaseStore leaseStore, TimeSpan leaseDuration, TimeSpan renewInterval, CancellationToken ct) {
+        await Task.Delay(renewInterval, ct).NoContext();
+
+        return await leaseStore.Renew(lease, leaseDuration, ct).NoContext();
+    }
+
+    private async Task StartSubscriptions(List<IMessageSubscription> subscriptions, CancellationToken ct) {
+        foreach (var subscription in subscriptions) {
+            await subscription.Subscribe(OnSubscribed, OnDropped, ct).NoContext();
+        }
+    }
+
+    private async Task StopSubscriptions(List<IMessageSubscription> subscriptions) {
         foreach (var subscription in subscriptions) {
             try {
                 await subscription.Unsubscribe(_ => { }, CancellationToken.None).NoContext();

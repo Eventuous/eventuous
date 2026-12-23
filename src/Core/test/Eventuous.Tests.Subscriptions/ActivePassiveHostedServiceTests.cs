@@ -105,6 +105,54 @@ public class ActivePassiveHostedServiceTests {
     }
 
     [Test]
+    public async Task Lease_is_renewed_while_a_subscription_is_still_connecting() {
+        var group = new ActivePassiveGroup("test");
+        var sub   = new GatedSubscription("sub1");
+        var store = new FakeLeaseStore();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider(store);
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+
+        await WaitFor(() => store.RenewCalls >= 1, "the lease must be renewed while the subscription is still connecting");
+        sub.SubscribeCalls.ShouldBe(1);
+        sub.Completed.ShouldBeFalse("the subscription is still connecting, yet the lease is already being renewed");
+
+        sub.Gate.SetResult();
+
+        await WaitFor(() => sub.Completed, "the subscription completes once its connect finishes");
+
+        await service.StopAsync(CancellationToken.None);
+
+        sub.UnsubscribeCalls.ShouldBe(1);
+        store.ReleaseCalls.ShouldBe(1);
+    }
+
+    [Test]
+    public async Task Lease_lost_while_a_subscription_is_still_connecting_cancels_the_connect_and_tears_down() {
+        var group = new ActivePassiveGroup("test");
+        var sub   = new GatedSubscription("sub1");
+        var store = new FakeLeaseStore { RenewSucceeds = false };
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider(store);
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+
+        await WaitFor(() => sub.SawCancellation, "a lease lost mid-startup must cancel the in-progress connect, not leave it running past the lease");
+        await WaitFor(() => sub.UnsubscribeCalls >= 1, "the started subscriptions are torn down after lease loss");
+
+        store.ReleaseCalls.ShouldBeGreaterThanOrEqualTo(1);
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
     public async Task Released_lease_is_taken_over_by_another_instance() {
         var groupA = new ActivePassiveGroup("test");
         var groupB = new ActivePassiveGroup("test");
@@ -187,6 +235,38 @@ public class ActivePassiveHostedServiceTests {
             onSubscribed(SubscriptionId);
 
             return default;
+        }
+
+        public ValueTask Unsubscribe(OnUnsubscribed onUnsubscribed, CancellationToken cancellationToken) {
+            UnsubscribeCalls++;
+            onUnsubscribed(SubscriptionId);
+
+            return default;
+        }
+    }
+
+    // Blocks in Subscribe until the gate opens or the given token is cancelled, so a test can hold
+    // startup open and observe whether the token it was given gets cancelled.
+    class GatedSubscription(string id) : IMessageSubscription {
+        public string SubscriptionId { get; } = id;
+        public TaskCompletionSource Gate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int  SubscribeCalls;
+        public int  UnsubscribeCalls;
+        public bool Completed;
+        public bool SawCancellation;
+
+        public async ValueTask Subscribe(OnSubscribed onSubscribed, OnDropped onDropped, CancellationToken cancellationToken) {
+            SubscribeCalls++;
+
+            try {
+                await Gate.Task.WaitAsync(cancellationToken);
+            } catch (OperationCanceledException) {
+                SawCancellation = true;
+                throw;
+            }
+
+            Completed = true;
+            onSubscribed(SubscriptionId);
         }
 
         public ValueTask Unsubscribe(OnUnsubscribed onUnsubscribed, CancellationToken cancellationToken) {
