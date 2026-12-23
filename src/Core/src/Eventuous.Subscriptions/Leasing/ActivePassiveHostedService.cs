@@ -29,6 +29,11 @@ public class ActivePassiveHostedService : IHostedService {
     // Set while a group is active, completed by OnDropped on a terminal subscription failure.
     TaskCompletionSource? _terminalSignal;
 
+    // The latest renewed lease of the current active phase. RunActive runs once at a time per service,
+    // so a plain field is safe; teardown releases it, and its current store token (e.g. a blob ETag) must
+    // survive even when HoldGroup exits by throwing.
+    Lease _currentLease = null!;
+
     public ActivePassiveHostedService(
             ActivePassiveGroup  group,
             IServiceProvider     services,
@@ -109,7 +114,8 @@ public class ActivePassiveHostedService : IHostedService {
 
         _terminalSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var current   = new CurrentLease(lease);
+        _currentLease = lease;
+
         var startup   = Task.CompletedTask;
         var leaseLost = false;
 
@@ -118,7 +124,7 @@ public class ActivePassiveHostedService : IHostedService {
 
             startup = StartSubscriptions(subscriptions, activeCts.Token);
 
-            var end = await HoldGroup(startup, current, leaseStore, leaseDuration, renewInterval, ct).NoContext();
+            var end = await HoldGroup(startup, leaseStore, leaseDuration, renewInterval, ct).NoContext();
 
             leaseLost = end != GroupEnd.Terminated;
 
@@ -134,24 +140,20 @@ public class ActivePassiveHostedService : IHostedService {
                     break;
             }
         } finally {
-            await Teardown(subscriptions, startup, activeCts, current, leaseLost, leaseStore).NoContext();
+            await Teardown(subscriptions, startup, activeCts, leaseLost, leaseStore).NoContext();
         }
     }
 
     // Renews the lease from the moment it is acquired — including while the group is still coming up,
     // so a slow connect can't let the lease expire mid-startup — until the lease is lost, the host stops,
-    // or a subscription terminates on its own. Updates current so teardown releases the latest lease
-    // (its current store token, e.g. a blob ETag, is what release needs), even when this exits by throwing.
-    async Task<GroupEnd> HoldGroup(Task startup, CurrentLease current, ILeaseStore leaseStore, TimeSpan leaseDuration, TimeSpan renewInterval, CancellationToken ct) {
-        var lease = current.Value;
-
+    // or a subscription terminates on its own. Tracks the latest lease in _currentLease so teardown
+    // releases its current store token (e.g. a blob ETag), even when this exits by throwing.
+    async Task<GroupEnd> HoldGroup(Task startup, ILeaseStore leaseStore, TimeSpan leaseDuration, TimeSpan renewInterval, CancellationToken ct) {
         // Renew while the group is still coming up.
         while (!startup.IsCompleted) {
-            if (await RenewOnce(lease, leaseStore, leaseDuration, renewInterval, ct).NoContext() is not { } renewed) {
+            if (!await RenewOnce(leaseStore, leaseDuration, renewInterval, ct).NoContext()) {
                 return GroupEnd.LeaseLostDuringStartup;
             }
-
-            lease = current.Value = renewed;
         }
 
         // A startup that failed must surface here — holding the lease with nothing running would strand
@@ -161,9 +163,7 @@ public class ActivePassiveHostedService : IHostedService {
         // Hold the lease until it is lost, the host stops, or a subscription terminates on its own. A
         // terminal failure leaves nothing running, so the group stops and the loop retries — or another
         // replica takes over.
-        while (await RenewOnce(lease, leaseStore, leaseDuration, renewInterval, ct).NoContext() is { } renewed) {
-            lease = current.Value = renewed;
-
+        while (await RenewOnce(leaseStore, leaseDuration, renewInterval, ct).NoContext()) {
             if (_terminalSignal is { } signal && signal.Task.IsCompleted) {
                 return GroupEnd.Terminated;
             }
@@ -176,7 +176,7 @@ public class ActivePassiveHostedService : IHostedService {
     // doesn't race an in-flight Subscribe, whose Unsubscribe would no-op on an unpublished session),
     // stop the subscriptions bounded by the lease deadline, then release the lease — which is not
     // proof the subscriptions stopped if the deadline hit first.
-    async Task Teardown(List<IMessageSubscription> subscriptions, Task startup, CancellationTokenSource activeCts, CurrentLease current, bool leaseLost, ILeaseStore leaseStore) {
+    async Task Teardown(List<IMessageSubscription> subscriptions, Task startup, CancellationTokenSource activeCts, bool leaseLost, ILeaseStore leaseStore) {
         _terminalSignal = null;
 
         await activeCts.CancelAsync().NoContext();
@@ -189,7 +189,7 @@ public class ActivePassiveHostedService : IHostedService {
 
         // An unsubscribe that outlasts the lease would still be draining events while the replacement
         // holder is already active, so teardown is bounded by the lease deadline.
-        using var teardownCts = TeardownDeadline(current.Value, leaseLost);
+        using var teardownCts = TeardownDeadline(leaseLost);
 
         await StopSubscriptions(subscriptions, teardownCts.Token).NoContext();
 
@@ -200,21 +200,16 @@ public class ActivePassiveHostedService : IHostedService {
             );
         }
 
-        await ReleaseLease(current.Value, leaseStore).NoContext();
+        await ReleaseLease(leaseStore).NoContext();
     }
 
     enum GroupEnd { LeaseLostDuringStartup, LeaseLost, Terminated }
 
-    // Mutable holder, so teardown releases the latest renewed lease even when HoldGroup exits by throwing.
-    sealed class CurrentLease(Lease lease) {
-        public Lease Value = lease;
-    }
-
     // The lease deadline bounds teardown. A lost lease's deadline has already passed, so its budget is
     // zero: stop waiting immediately and let the transport's own teardown budget carry the rest.
-    static CancellationTokenSource TeardownDeadline(Lease lease, bool leaseLost) {
+    CancellationTokenSource TeardownDeadline(bool leaseLost) {
         var cts       = new CancellationTokenSource();
-        var remaining = leaseLost ? TimeSpan.Zero : lease.ExpiresAt - DateTimeOffset.UtcNow;
+        var remaining = leaseLost ? TimeSpan.Zero : _currentLease.ExpiresAt - DateTimeOffset.UtcNow;
 
         if (remaining <= TimeSpan.Zero) cts.Cancel();
         else cts.CancelAfter(remaining);
@@ -222,12 +217,17 @@ public class ActivePassiveHostedService : IHostedService {
         return cts;
     }
 
-    // One renew cycle: waits out the renew interval, then renews the lease. Returns the renewed lease,
-    // or null when the lease was lost.
-    async Task<Lease?> RenewOnce(Lease lease, ILeaseStore leaseStore, TimeSpan leaseDuration, TimeSpan renewInterval, CancellationToken ct) {
+    // One renew cycle: waits out the renew interval, then renews the current lease. Returns false when the
+    // lease was lost; otherwise moves _currentLease to the renewed lease, whose new store token the next
+    // renew and the release need.
+    async Task<bool> RenewOnce(ILeaseStore leaseStore, TimeSpan leaseDuration, TimeSpan renewInterval, CancellationToken ct) {
         await Task.Delay(renewInterval, ct).NoContext();
 
-        return await leaseStore.Renew(lease, leaseDuration, ct).NoContext();
+        if (await leaseStore.Renew(_currentLease, leaseDuration, ct).NoContext() is not { } renewed) return false;
+
+        _currentLease = renewed;
+
+        return true;
     }
 
     private async Task StartSubscriptions(List<IMessageSubscription> subscriptions, CancellationToken ct) {
@@ -246,9 +246,9 @@ public class ActivePassiveHostedService : IHostedService {
         }
     }
 
-    async Task ReleaseLease(Lease lease, ILeaseStore leaseStore) {
+    async Task ReleaseLease(ILeaseStore leaseStore) {
         try {
-            await leaseStore.Release(lease, CancellationToken.None).NoContext();
+            await leaseStore.Release(_currentLease, CancellationToken.None).NoContext();
         } catch (Exception e) {
             _log?.LogWarning(e, "Failed to release lease {Group}", _group.GroupName);
         }
