@@ -80,17 +80,17 @@ public class ActivePassiveHostedService : IHostedService {
     async Task RunLoop(ILeaseStore leaseStore, CancellationToken ct) {
         var options = _services.GetService<IOptions<ActivePassiveOptions>>()?.Value ?? new ActivePassiveOptions();
 
-        var (leaseDuration, renewInterval) = EffectiveIntervals(options, _log, _group.GroupName);
+        var intervals = ActivePassiveIntervals.From(options, _log, _group.GroupName);
 
         while (!ct.IsCancellationRequested) {
             try {
-                var lease = await leaseStore.TryAcquire(_group.GroupName, leaseDuration, ct).NoContext();
+                var lease = await leaseStore.TryAcquire(_group.GroupName, intervals.LeaseDuration, ct).NoContext();
 
                 if (lease == null) {
                     _log?.LogDebug("Holding: lease {Group} is held by another instance", _group.GroupName);
                 }
                 else {
-                    await RunActive(lease, leaseStore, leaseDuration, renewInterval, ct).NoContext();
+                    await RunActive(lease, leaseStore, intervals.LeaseDuration, intervals.RenewInterval, ct).NoContext();
                 }
             } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
                 // Host shutdown.
@@ -98,7 +98,7 @@ public class ActivePassiveHostedService : IHostedService {
                 _log?.LogError(e, "Active-passive group {Group} failed, will retry", _group.GroupName);
             }
 
-            if (!ct.IsCancellationRequested) await DelayQuietly(options.RetryInterval, ct).NoContext();
+            if (!ct.IsCancellationRequested) await DelayQuietly(intervals.RetryInterval, ct).NoContext();
         }
     }
 
@@ -252,33 +252,6 @@ public class ActivePassiveHostedService : IHostedService {
         } catch (Exception e) {
             _log?.LogWarning(e, "Failed to release lease {Group}", _group.GroupName);
         }
-    }
-
-    // Clamps the lease duration to the minimum and the renew interval to a third of it (and positive),
-    // warning on each clamp. Validated once per run; internal for direct unit testing of the clamping.
-    internal static (TimeSpan LeaseDuration, TimeSpan RenewInterval) EffectiveIntervals(ActivePassiveOptions options, ILogger? log, string groupName) {
-        var leaseDuration = options.LeaseDuration;
-
-        if (leaseDuration < ActivePassiveOptions.MinLeaseDuration) {
-            log?.LogWarning(
-                "Lease duration {Configured} for group {Group} is below the minimum {Minimum}; clamping to {Minimum}",
-                leaseDuration, groupName, ActivePassiveOptions.MinLeaseDuration, ActivePassiveOptions.MinLeaseDuration
-            );
-            leaseDuration = ActivePassiveOptions.MinLeaseDuration;
-        }
-
-        var renewInterval    = options.RenewInterval;
-        var maxRenewInterval = ActivePassiveOptions.MaxRenewInterval(leaseDuration);
-
-        if (renewInterval <= TimeSpan.Zero || renewInterval > maxRenewInterval) {
-            log?.LogWarning(
-                "Renew interval {Configured} for group {Group} must be positive and at most a third of the lease duration; clamping to {Clamped}",
-                renewInterval, groupName, maxRenewInterval
-            );
-            renewInterval = maxRenewInterval;
-        }
-
-        return (leaseDuration, renewInterval);
     }
 
     // Keyed-first, same fallback shape KeyedServiceProvider gives subscriptions for checkpoint stores:

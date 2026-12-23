@@ -22,6 +22,19 @@ public class ActivePassiveOptions {
     public static TimeSpan MaxRenewInterval(TimeSpan leaseDuration) => leaseDuration / 3;
 
     /// <summary>
+    /// The maximum accepted <see cref="RetryInterval"/>. Above it the poll is treated as a
+    /// configuration mistake and clamped. The ceiling is deliberately far below what
+    /// <see cref="Task.Delay(TimeSpan, CancellationToken)"/> can even accept (~49.7 days), so anything
+    /// that survives the clamp is guaranteed to be a supported delay.
+    /// </summary>
+    public static readonly TimeSpan MaxRetryInterval = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// Default for <see cref="RetryInterval"/>, and the fallback when it is set to an unsupported value.
+    /// </summary>
+    public static readonly TimeSpan DefaultRetryInterval = TimeSpan.FromSeconds(2);
+
+    /// <summary>
     /// How long a lease stays valid without renewal. On crash, this is the failover detection latency.
     /// Default is 15 seconds; values below <see cref="MinLeaseDuration"/> are clamped with a warning.
     /// </summary>
@@ -33,7 +46,9 @@ public class ActivePassiveOptions {
     public TimeSpan RenewInterval { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// How often a holding instance retries acquiring the lease. Default is 2 seconds.
+    /// How often a holding instance retries acquiring the lease. Default is 2 seconds; values that
+    /// aren't positive or exceed <see cref="MaxRetryInterval"/> are clamped to
+    /// <see cref="DefaultRetryInterval"/> with a warning.
     /// </summary>
-    public TimeSpan RetryInterval { get; set; } = TimeSpan.FromSeconds(2);
+    public TimeSpan RetryInterval { get; set; } = DefaultRetryInterval;
 }

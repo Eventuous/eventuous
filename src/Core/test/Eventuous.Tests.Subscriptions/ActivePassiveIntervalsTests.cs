@@ -7,8 +7,8 @@ using Shouldly;
 namespace Eventuous.Tests.Subscriptions;
 
 public class ActivePassiveIntervalsTests {
-    static (TimeSpan LeaseDuration, TimeSpan RenewInterval) Effective(ActivePassiveOptions options)
-        => ActivePassiveHostedService.EffectiveIntervals(options, null, "test");
+    static ActivePassiveIntervals Effective(ActivePassiveOptions options)
+        => ActivePassiveIntervals.From(options, null, "test");
 
     [Test]
     public void Min_lease_duration_is_5_seconds() {
@@ -23,30 +23,31 @@ public class ActivePassiveIntervalsTests {
 
     [Test]
     public void Defaults_pass_through_unchanged() {
-        var (lease, renew) = Effective(new ActivePassiveOptions());
+        var (lease, renew, retry) = Effective(new ActivePassiveOptions());
 
         lease.ShouldBe(TimeSpan.FromSeconds(15));
         renew.ShouldBe(TimeSpan.FromSeconds(5));
+        retry.ShouldBe(ActivePassiveOptions.DefaultRetryInterval);
     }
 
     [Test]
     public void Below_minimum_lease_duration_is_clamped() {
-        var (lease, _) = Effective(new ActivePassiveOptions { LeaseDuration = TimeSpan.FromSeconds(1) });
+        var (lease, _, _) = Effective(new ActivePassiveOptions { LeaseDuration = TimeSpan.FromSeconds(1) });
 
         lease.ShouldBe(ActivePassiveOptions.MinLeaseDuration);
     }
 
     [Test]
     public void Renew_interval_above_a_third_of_lease_duration_is_clamped() {
-        var (_, renew) = Effective(new ActivePassiveOptions { LeaseDuration = TimeSpan.FromSeconds(15), RenewInterval = TimeSpan.FromSeconds(60) });
+        var (_, renew, _) = Effective(new ActivePassiveOptions { LeaseDuration = TimeSpan.FromSeconds(15), RenewInterval = TimeSpan.FromSeconds(60) });
 
         renew.ShouldBe(TimeSpan.FromSeconds(5));
     }
 
     [Test]
     public void Non_positive_renew_interval_is_clamped() {
-        var (_, renewZero) = Effective(new ActivePassiveOptions { RenewInterval = TimeSpan.Zero });
-        var (_, renewNegative) = Effective(new ActivePassiveOptions { RenewInterval = TimeSpan.FromSeconds(-1) });
+        var (_, renewZero, _) = Effective(new ActivePassiveOptions { RenewInterval = TimeSpan.Zero });
+        var (_, renewNegative, _) = Effective(new ActivePassiveOptions { RenewInterval = TimeSpan.FromSeconds(-1) });
 
         renewZero.ShouldBe(TimeSpan.FromSeconds(5));
         renewNegative.ShouldBe(TimeSpan.FromSeconds(5));
@@ -54,18 +55,48 @@ public class ActivePassiveIntervalsTests {
 
     [Test]
     public void Valid_renew_interval_passes_through_unchanged() {
-        var (lease, renew) = Effective(new ActivePassiveOptions { LeaseDuration = TimeSpan.FromSeconds(30), RenewInterval = TimeSpan.FromSeconds(5) });
+        var (lease, renew, retry) = Effective(new ActivePassiveOptions { LeaseDuration = TimeSpan.FromSeconds(30), RenewInterval = TimeSpan.FromSeconds(5), RetryInterval = TimeSpan.FromSeconds(7) });
 
         lease.ShouldBe(TimeSpan.FromSeconds(30));
         renew.ShouldBe(TimeSpan.FromSeconds(5));
+        retry.ShouldBe(TimeSpan.FromSeconds(7));
     }
 
     [Test]
     public void Clamped_lease_duration_drives_the_renew_clamp() {
         // 1s lease clamps to 5s, so the max renew interval becomes 5s/3, and a 5s renew clamps to that.
-        var (lease, renew) = Effective(new ActivePassiveOptions { LeaseDuration = TimeSpan.FromSeconds(1), RenewInterval = TimeSpan.FromSeconds(5) });
+        var (lease, renew, _) = Effective(new ActivePassiveOptions { LeaseDuration = TimeSpan.FromSeconds(1), RenewInterval = TimeSpan.FromSeconds(5) });
 
         lease.ShouldBe(TimeSpan.FromSeconds(5));
         renew.ShouldBe(TimeSpan.FromSeconds(5) / 3);
+    }
+
+    [Test]
+    public void Non_positive_retry_interval_is_clamped_to_the_default() {
+        var (_, _, retryZero)     = Effective(new ActivePassiveOptions { RetryInterval = TimeSpan.Zero });
+        var (_, _, retryNegative) = Effective(new ActivePassiveOptions { RetryInterval = TimeSpan.FromSeconds(-1) });
+        var (_, _, retryInfinite) = Effective(new ActivePassiveOptions { RetryInterval = Timeout.InfiniteTimeSpan });
+
+        retryZero.ShouldBe(ActivePassiveOptions.DefaultRetryInterval);
+        retryNegative.ShouldBe(ActivePassiveOptions.DefaultRetryInterval);
+        retryInfinite.ShouldBe(ActivePassiveOptions.DefaultRetryInterval);
+    }
+
+    [Test]
+    public void Retry_interval_above_the_maximum_is_clamped_to_the_default() {
+        var (_, _, retry) = Effective(new ActivePassiveOptions { RetryInterval = ActivePassiveOptions.MaxRetryInterval + TimeSpan.FromMinutes(1) });
+
+        retry.ShouldBe(ActivePassiveOptions.DefaultRetryInterval);
+    }
+
+    [Test]
+    public void Retry_interval_at_the_maximum_passes_through_and_stays_supported_by_task_delay() {
+        // The cap sits far below Task.Delay's hard limit (~49.7 days), so anything that survives
+        // the clamp is a delay Task.Delay accepts.
+        ActivePassiveOptions.MaxRetryInterval.ShouldBeLessThan(TimeSpan.FromMilliseconds(uint.MaxValue - 1));
+
+        var (_, _, retry) = Effective(new ActivePassiveOptions { RetryInterval = ActivePassiveOptions.MaxRetryInterval });
+
+        retry.ShouldBe(ActivePassiveOptions.MaxRetryInterval, "the boundary value itself passes through");
     }
 }

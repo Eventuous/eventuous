@@ -217,6 +217,26 @@ public class ActivePassiveHostedServiceTests {
     }
 
     [Test]
+    public async Task Invalid_retry_interval_is_clamped_and_the_loop_keeps_polling() {
+        var group = new ActivePassiveGroup("test");
+        var sub   = new FakeSubscription("sub1");
+        var store = new FakeLeaseStore { AcquireSucceeds = false };
+
+        group.AddResolver(_ => sub);
+
+        // 100 days is beyond what Task.Delay accepts, so the raw value would fault the loop.
+        using var sp = BuildProvider(store, o => o.RetryInterval = TimeSpan.FromDays(100));
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+
+        await WaitFor(() => store.AcquireCalls >= 2, "an invalid retry interval must be clamped, not fault the background loop");
+        sub.SubscribeCalls.ShouldBe(0, "a holding instance must not subscribe");
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
     public async Task Released_lease_is_taken_over_by_another_instance() {
         var groupA = new ActivePassiveGroup("test");
         var groupB = new ActivePassiveGroup("test");
@@ -390,25 +410,6 @@ public class ActivePassiveHostedServiceTests {
         await WaitFor(() => sub.SubscribeCalls == 1, "subscription starts after acquire");
 
         store.LastAcquireTtl.ShouldBe(ActivePassiveOptions.MinLeaseDuration);
-
-        await service.StopAsync(CancellationToken.None);
-    }
-
-    [Test]
-    public async Task Valid_lease_duration_passes_through_unchanged() {
-        var group = new ActivePassiveGroup("test");
-        var sub   = new FakeSubscription("sub1");
-        var store = new FakeLeaseStore();
-
-        group.AddResolver(_ => sub);
-
-        using var sp = BuildProvider(store, o => o.LeaseDuration = TimeSpan.FromSeconds(30));
-        var service = CreateService(group, sp);
-
-        await service.StartAsync(CancellationToken.None);
-        await WaitFor(() => sub.SubscribeCalls == 1, "subscription starts after acquire");
-
-        store.LastAcquireTtl.ShouldBe(TimeSpan.FromSeconds(30));
 
         await service.StopAsync(CancellationToken.None);
     }

@@ -1,0 +1,50 @@
+// Copyright (C) Eventuous HQ OÜ. All rights reserved
+// Licensed under the Apache License, Version 2.0.
+
+using Microsoft.Extensions.Logging;
+
+using static Eventuous.Subscriptions.Leasing.ActivePassiveOptions;
+
+namespace Eventuous.Subscriptions.Leasing;
+
+// The validated intervals one active-passive run uses: clamped once in From, then reused for every
+// acquire, renew, and retry delay.
+internal readonly record struct ActivePassiveIntervals(TimeSpan LeaseDuration, TimeSpan RenewInterval, TimeSpan RetryInterval) {
+    // Clamps the lease duration to the minimum, the renew interval to a third of it (and positive), and
+    // the retry interval to a positive, supported delay, warning on each clamp. Validated once per run;
+    // internal for direct unit testing of the clamping.
+    internal static ActivePassiveIntervals From(ActivePassiveOptions options, ILogger? log, string groupName) {
+        var leaseDuration = options.LeaseDuration;
+
+        if (leaseDuration < MinLeaseDuration) {
+            log?.LogWarning(
+                "Lease duration {Configured} for group {Group} is below the minimum {Minimum}; clamping to {Minimum}",
+                leaseDuration, groupName, MinLeaseDuration, MinLeaseDuration
+            );
+            leaseDuration = MinLeaseDuration;
+        }
+
+        var renewInterval    = options.RenewInterval;
+        var maxRenewInterval = MaxRenewInterval(leaseDuration);
+
+        if (renewInterval <= TimeSpan.Zero || renewInterval > maxRenewInterval) {
+            log?.LogWarning(
+                "Renew interval {Configured} for group {Group} must be positive and at most a third of the lease duration; clamping to {Clamped}",
+                renewInterval, groupName, maxRenewInterval
+            );
+            renewInterval = maxRenewInterval;
+        }
+
+        var retryInterval = options.RetryInterval;
+
+        if (retryInterval <= TimeSpan.Zero || retryInterval > MaxRetryInterval) {
+            log?.LogWarning(
+                "Retry interval {Configured} for group {Group} must be positive and at most {Maximum}; clamping to {Default}",
+                retryInterval, groupName, MaxRetryInterval, DefaultRetryInterval
+            );
+            retryInterval = DefaultRetryInterval;
+        }
+
+        return new(leaseDuration, renewInterval, retryInterval);
+    }
+}
