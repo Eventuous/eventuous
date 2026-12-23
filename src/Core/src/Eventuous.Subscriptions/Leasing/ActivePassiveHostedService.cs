@@ -105,6 +105,7 @@ public class ActivePassiveHostedService : IHostedService {
         using var activeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
         Task? subscriptionsTask = null;
+        var   leaseLost        = false;
 
         try {
             _log?.LogInformation("Acquired lease {Group}, starting {Count} subscription(s)", _group.GroupName, _group.Resolvers.Count);
@@ -115,6 +116,7 @@ public class ActivePassiveHostedService : IHostedService {
             // mid-startup.
             while (!subscriptionsTask.IsCompleted) {
                 if (await RenewOnce(lease, leaseStore, leaseDuration, renewInterval, ct).NoContext() is not { } renewed) {
+                    leaseLost = true;
                     _log?.LogWarning("Lost lease {Group} during startup, stopping subscriptions", _group.GroupName);
 
                     return;
@@ -132,6 +134,7 @@ public class ActivePassiveHostedService : IHostedService {
                 lease = renewed;
             }
 
+            leaseLost = true;
             _log?.LogWarning("Lost lease {Group}, stopping subscriptions", _group.GroupName);
         } finally {
             // Cancel startup and let it finish before unsubscribing, so StopSubscriptions doesn't race
@@ -146,9 +149,35 @@ public class ActivePassiveHostedService : IHostedService {
                 }
             }
 
-            await StopSubscriptions(subscriptions).NoContext();
+            // Teardown is bounded by the lease deadline: an unsubscribe that outlasts the lease would still
+            // be draining events while the replacement holder is already active.
+            using var teardownCts = TeardownDeadline(lease, leaseLost);
+
+            await StopSubscriptions(subscriptions, teardownCts.Token).NoContext();
+
+            if (teardownCts.IsCancellationRequested) {
+                // The deadline hit with transport teardown still in progress. The lease is released below
+                // regardless — releasing it is not proof the subscriptions stopped.
+                _log?.LogWarning(
+                    "Teardown of group {Group} did not finish within the lease deadline; transport teardown may still be in progress",
+                    _group.GroupName
+                );
+            }
+
             await ReleaseLease(lease, leaseStore).NoContext();
         }
+    }
+
+    // The lease deadline bounds teardown. A lost lease's deadline has already passed, so its budget is
+    // zero: stop waiting immediately and let the transport's own teardown budget carry the rest.
+    static CancellationTokenSource TeardownDeadline(Lease lease, bool leaseLost) {
+        var cts       = new CancellationTokenSource();
+        var remaining = leaseLost ? TimeSpan.Zero : lease.ExpiresAt - DateTimeOffset.UtcNow;
+
+        if (remaining <= TimeSpan.Zero) cts.Cancel();
+        else cts.CancelAfter(remaining);
+
+        return cts;
     }
 
     // One renew cycle: waits out the renew interval, then renews the lease. Returns the renewed lease,
@@ -165,10 +194,10 @@ public class ActivePassiveHostedService : IHostedService {
         }
     }
 
-    private async Task StopSubscriptions(List<IMessageSubscription> subscriptions) {
+    private async Task StopSubscriptions(List<IMessageSubscription> subscriptions, CancellationToken ct) {
         foreach (var subscription in subscriptions) {
             try {
-                await subscription.Unsubscribe(_ => { }, CancellationToken.None).NoContext();
+                await subscription.Unsubscribe(_ => { }, ct).NoContext();
             } catch (Exception e) {
                 _log?.LogWarning(e, "Failed to unsubscribe {SubscriptionId}", subscription.SubscriptionId);
             }

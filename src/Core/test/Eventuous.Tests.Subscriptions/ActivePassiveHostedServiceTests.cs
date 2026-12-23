@@ -153,6 +153,47 @@ public class ActivePassiveHostedServiceTests {
     }
 
     [Test]
+    [Timeout(10_000)]
+    public async Task Lease_loss_bounds_unsubscribe_by_the_lease_deadline() {
+        var group = new ActivePassiveGroup("test");
+        var sub   = new UnsubscribeProbeSubscription("sub1") { BlockOnUnsubscribe = true };
+        var store = new FakeLeaseStore { RenewSucceeds = false };
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider(store);
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+
+        await WaitFor(() => sub.SawCancellation, "a lost lease must bound the unsubscribe wait instead of waiting unboundedly");
+        await WaitFor(() => store.ReleaseCalls >= 1, "the lease is released after the bounded teardown");
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task Shutdown_passes_a_bounded_token_to_unsubscribe() {
+        var group = new ActivePassiveGroup("test");
+        var sub   = new UnsubscribeProbeSubscription("sub1");
+        var store = new FakeLeaseStore();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider(store);
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+        await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
+
+        await service.StopAsync(CancellationToken.None);
+
+        sub.UnsubscribeCalls.ShouldBe(1);
+        sub.TokenCanBeCanceled.ShouldBeTrue("teardown must be bounded by the lease deadline, not run with CancellationToken.None");
+        store.ReleaseCalls.ShouldBe(1);
+    }
+
+    [Test]
     public async Task Released_lease_is_taken_over_by_another_instance() {
         var groupA = new ActivePassiveGroup("test");
         var groupB = new ActivePassiveGroup("test");
@@ -274,6 +315,40 @@ public class ActivePassiveHostedServiceTests {
             onUnsubscribed(SubscriptionId);
 
             return default;
+        }
+    }
+
+    // Records the token Unsubscribe was given and can block on it, so a test can tell whether teardown
+    // was bounded (token cancellable, then cancelled) or unbounded (CancellationToken.None).
+    class UnsubscribeProbeSubscription(string id) : IMessageSubscription {
+        public string SubscriptionId { get; } = id;
+        public bool BlockOnUnsubscribe;
+        public int  SubscribeCalls;
+        public int  UnsubscribeCalls;
+        public bool TokenCanBeCanceled;
+        public bool SawCancellation;
+
+        public ValueTask Subscribe(OnSubscribed onSubscribed, OnDropped onDropped, CancellationToken cancellationToken) {
+            SubscribeCalls++;
+            onSubscribed(SubscriptionId);
+
+            return default;
+        }
+
+        public async ValueTask Unsubscribe(OnUnsubscribed onUnsubscribed, CancellationToken cancellationToken) {
+            UnsubscribeCalls++;
+            TokenCanBeCanceled = cancellationToken.CanBeCanceled;
+
+            if (BlockOnUnsubscribe) {
+                try {
+                    await Task.Delay(Timeout.Infinite, cancellationToken);
+                } catch (OperationCanceledException) {
+                    SawCancellation = true;
+                    throw;
+                }
+            }
+
+            onUnsubscribed(SubscriptionId);
         }
     }
 
