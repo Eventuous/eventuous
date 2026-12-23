@@ -82,6 +82,47 @@ public class ActivePassiveRegistrationTests {
     }
 
     [Test]
+    public void Registering_two_groups_with_the_same_explicit_name_throws() {
+        var services = new ServiceCollection();
+
+        services.AddActivePassiveSubscriptions("group", ap => ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { }));
+
+        var ex = Should.Throw<InvalidOperationException>(
+            () => services.AddActivePassiveSubscriptions("group", ap => ap.AddSubscription<TestSub, TestOptions>("sub2", _ => { }))
+        );
+
+        ex.Message.ShouldContain("'group'");
+        ex.Message.ShouldContain("AddActivePassiveSubscriptions(groupName, configure)");
+
+        // The duplicate registration left no trace: still only one group hosted service.
+        services.Count(d => d.ServiceType == typeof(IHostedService)).ShouldBe(1);
+    }
+
+    [Test]
+    public void Registering_two_groups_with_the_default_name_throws() {
+        var services = new ServiceCollection();
+
+        services.AddActivePassiveSubscriptions(ap => ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { }));
+
+        Should.Throw<InvalidOperationException>(
+            () => services.AddActivePassiveSubscriptions(ap => ap.AddSubscription<TestSub, TestOptions>("sub2", _ => { }))
+        );
+    }
+
+    [Test]
+    public async Task Registering_groups_with_different_names_is_allowed() {
+        var services = new ServiceCollection();
+
+        services.AddActivePassiveSubscriptions("one", ap => ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { }));
+        services.AddActivePassiveSubscriptions("two", ap => ap.AddSubscription<TestSub, TestOptions>("sub2", _ => { }));
+
+        await using var sp = services.BuildServiceProvider();
+        var groups = sp.GetServices<IHostedService>().OfType<ActivePassiveHostedService>().Select(h => h.GroupName).ToArray();
+
+        groups.ShouldBe(["one", "two"], ignoreOrder: true);
+    }
+
+    [Test]
     public async Task Options_are_shared_process_wide() {
         var services = new ServiceCollection();
 

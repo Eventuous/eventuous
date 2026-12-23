@@ -82,7 +82,7 @@ public static class SubscriptionRegistrationExtensions {
             string                                 subscriptionId,
             Action<SubscriptionBuilder<T, TOptions>> configureSubscription
         ) where T : EventSubscription<TOptions> where TOptions : SubscriptionOptions {
-        var builder = AddSubscriptionCore<T, TOptions>(services, subscriptionId, configureSubscription);
+        var builder = AddSubscriptionCore(services, subscriptionId, configureSubscription);
         RegisterSubscriptionServices(services, builder);
         group.AddResolver(sp => builder.ResolveSubscription(sp));
 

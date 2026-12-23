@@ -32,7 +32,9 @@ public static class ActivePassiveRegistrationExtensions {
         /// </summary>
         public IServiceCollection AddActivePassiveSubscriptions(string groupName, Action<ActivePassiveBuilder> configure) {
             Ensure.NotNull(configure);
-            var builder = new ActivePassiveBuilder(Ensure.NotNull(services), Ensure.NotEmptyString(groupName));
+            EnsureUniqueGroupName(services, groupName);
+            var builder = new ActivePassiveBuilder(Ensure.NotNull(services), groupName);
+
             configure(builder);
             RegisterGroup(services, builder);
 
@@ -59,8 +61,22 @@ public static class ActivePassiveRegistrationExtensions {
         }
     }
 
+    static void EnsureUniqueGroupName(IServiceCollection services, string groupName) {
+        Ensure.NotEmptyString(groupName);
+
+        if (services.Any(d => d.ServiceType == typeof(ActivePassiveGroup) && Equals(d.ServiceKey, groupName))) {
+            throw new InvalidOperationException(
+                $"An active-passive group named '{groupName}' is already registered. " +
+                "Group names must be unique within a process because each group drives one lease. " +
+                "Use the AddActivePassiveSubscriptions(groupName, configure) overload with an explicit, unique group name."
+            );
+        }
+    }
+
     static void RegisterGroup(IServiceCollection services, ActivePassiveBuilder builder) {
         SubscriptionRegistrationExtensions.TryAddSubscriptionHealthCheck(services);
+
+        services.AddKeyedSingleton(builder.GroupName, builder.Group);
 
         services.AddSingleton<IHostedService>(
             sp => new ActivePassiveHostedService(
