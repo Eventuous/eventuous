@@ -82,16 +82,16 @@ public class ActivePassiveRegistrationTests {
     }
 
     [Test]
-    public async Task Group_options_are_named_by_group_name() {
+    public async Task Options_are_shared_process_wide() {
         var services = new ServiceCollection();
 
+        services.Configure<ActivePassiveOptions>(o => o.LeaseDuration = TimeSpan.FromSeconds(42));
         services.AddActivePassiveSubscriptions("group", ap => {
-            ap.Configure(o => o.LeaseDuration = TimeSpan.FromSeconds(42));
             ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { });
         });
 
         await using var sp = services.BuildServiceProvider();
-        var options = sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<ActivePassiveOptions>>().Get("group");
+        var options = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<ActivePassiveOptions>>().Value;
         options.LeaseDuration.ShouldBe(TimeSpan.FromSeconds(42));
         options.RenewInterval.ShouldBe(TimeSpan.FromSeconds(5));
         options.RetryInterval.ShouldBe(TimeSpan.FromSeconds(2));

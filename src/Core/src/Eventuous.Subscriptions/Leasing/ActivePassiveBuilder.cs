@@ -38,16 +38,6 @@ public class ActivePassiveBuilder(IServiceCollection services, string groupName)
     }
 
     /// <summary>
-    /// Configures the group options (lease duration, renew and retry intervals) as named options
-    /// keyed by the group name.
-    /// </summary>
-    public ActivePassiveBuilder Configure(Action<ActivePassiveOptions> configure) {
-        Services.Configure(GroupName, configure);
-
-        return this;
-    }
-
-    /// <summary>
     /// Adds a subscription to the group. Uses the same <see cref="SubscriptionBuilder{T,TOptions}"/> API as the
     /// top-level <c>AddSubscription</c>, but the subscription gets no hosted service of its own — it is started
     /// and stopped by the group hosted service, only while this instance holds the group lease.

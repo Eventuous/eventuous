@@ -70,7 +70,7 @@ public class ActivePassiveHostedService : IHostedService {
     }
 
     async Task RunLoop(ILeaseStore leaseStore, CancellationToken ct) {
-        var options = _services.GetRequiredService<IOptionsMonitor<ActivePassiveOptions>>().Get(_group.GroupName);
+        var options = _services.GetService<IOptions<ActivePassiveOptions>>()?.Value ?? new ActivePassiveOptions();
 
         var (leaseDuration, renewInterval) = EffectiveIntervals(options, _log, _group.GroupName);
 

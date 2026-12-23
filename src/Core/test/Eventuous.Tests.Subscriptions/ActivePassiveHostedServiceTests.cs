@@ -12,10 +12,10 @@ namespace Eventuous.Tests.Subscriptions;
 public class ActivePassiveHostedServiceTests {
     static readonly TimeSpan Fast = TimeSpan.FromMilliseconds(50);
 
-    static ServiceProvider BuildProvider(string groupName, ILeaseStore leaseStore, Action<ActivePassiveOptions>? configure = null) {
+    static ServiceProvider BuildProvider(ILeaseStore leaseStore, Action<ActivePassiveOptions>? configure = null) {
         var services = new ServiceCollection();
         services.AddSingleton(leaseStore);
-        services.Configure<ActivePassiveOptions>(groupName, o => {
+        services.Configure<ActivePassiveOptions>(o => {
             o.LeaseDuration = TimeSpan.FromSeconds(15);
             o.RenewInterval   = Fast;
             o.RetryInterval  = Fast;
@@ -49,7 +49,7 @@ public class ActivePassiveHostedServiceTests {
 
         group.AddResolver(_ => sub);
 
-        using var sp = BuildProvider("test", store);
+        using var sp = BuildProvider(store);
         var service = CreateService(group, sp, health);
 
         await service.StartAsync(CancellationToken.None);
@@ -71,7 +71,7 @@ public class ActivePassiveHostedServiceTests {
 
         group.AddResolver(_ => sub);
 
-        using var sp = BuildProvider("test", store);
+        using var sp = BuildProvider(store);
         var service = CreateService(group, sp);
 
         await service.StartAsync(CancellationToken.None);
@@ -91,7 +91,7 @@ public class ActivePassiveHostedServiceTests {
 
         group.AddResolver(_ => sub);
 
-        using var sp = BuildProvider("test", store);
+        using var sp = BuildProvider(store);
         var service = CreateService(group, sp);
 
         await service.StartAsync(CancellationToken.None);
@@ -115,7 +115,7 @@ public class ActivePassiveHostedServiceTests {
         groupA.AddResolver(_ => subA);
         groupB.AddResolver(_ => subB);
 
-        using var sp = BuildProvider("test", store);
+        using var sp = BuildProvider(store);
         var serviceA = CreateService(groupA, sp);
         var serviceB = CreateService(groupB, sp);
 
@@ -142,7 +142,7 @@ public class ActivePassiveHostedServiceTests {
 
         group.AddResolver(_ => sub);
 
-        using var sp = BuildProvider("test", store);
+        using var sp = BuildProvider(store);
         var service = CreateService(group, sp);
 
         await service.StartAsync(CancellationToken.None);
@@ -160,7 +160,7 @@ public class ActivePassiveHostedServiceTests {
 
         // No ILeaseStore registered anywhere — not global, not keyed.
         var services = new ServiceCollection();
-        services.Configure<ActivePassiveOptions>("test", o => { o.RenewInterval = Fast; o.RetryInterval = Fast; });
+        services.Configure<ActivePassiveOptions>(o => { o.RenewInterval = Fast; o.RetryInterval = Fast; });
         await using var sp = services.BuildServiceProvider();
 
         var service = CreateService(group, sp);
@@ -205,7 +205,7 @@ public class ActivePassiveHostedServiceTests {
 
         group.AddResolver(_ => sub);
 
-        using var sp = BuildProvider("test", store, o => o.LeaseDuration = TimeSpan.FromSeconds(1));
+        using var sp = BuildProvider(store, o => o.LeaseDuration = TimeSpan.FromSeconds(1));
         var service = CreateService(group, sp);
 
         await service.StartAsync(CancellationToken.None);
@@ -224,7 +224,7 @@ public class ActivePassiveHostedServiceTests {
 
         group.AddResolver(_ => sub);
 
-        using var sp = BuildProvider("test", store, o => o.LeaseDuration = TimeSpan.FromSeconds(30));
+        using var sp = BuildProvider(store, o => o.LeaseDuration = TimeSpan.FromSeconds(30));
         var service = CreateService(group, sp);
 
         await service.StartAsync(CancellationToken.None);

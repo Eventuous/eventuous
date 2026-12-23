@@ -4,7 +4,8 @@
 namespace Eventuous.Subscriptions.Leasing;
 
 /// <summary>
-/// Options for one active-passive group, registered as named options keyed by the group name.
+/// Options for active-passive groups, shared by all groups in the process. Configure globally via
+/// <c>services.Configure&lt;ActivePassiveOptions&gt;(...)</c>, like other Eventuous options.
 /// </summary>
 [PublicAPI]
 public class ActivePassiveOptions {
