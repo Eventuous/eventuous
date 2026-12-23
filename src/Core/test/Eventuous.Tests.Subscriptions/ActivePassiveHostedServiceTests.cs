@@ -194,6 +194,29 @@ public class ActivePassiveHostedServiceTests {
     }
 
     [Test]
+    public async Task Terminal_subscription_failure_stops_the_group_releases_the_lease_and_retries() {
+        var group = new ActivePassiveGroup("test");
+        var sub   = new TerminalSubscription("sub1");
+        var store = new FakeLeaseStore();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider(store);
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+        await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
+
+        sub.Terminate();
+
+        await WaitFor(() => sub.UnsubscribeCalls >= 1, "a terminal failure stops the group's subscriptions");
+        await WaitFor(() => store.ReleaseCalls >= 1, "the lease is released after teardown");
+        await WaitFor(() => sub.SubscribeCalls >= 2, "the group retries acquisition and subscribes again");
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
     public async Task Released_lease_is_taken_over_by_another_instance() {
         var groupA = new ActivePassiveGroup("test");
         var groupB = new ActivePassiveGroup("test");
@@ -388,6 +411,32 @@ public class ActivePassiveHostedServiceTests {
         store.LastAcquireTtl.ShouldBe(TimeSpan.FromSeconds(30));
 
         await service.StopAsync(CancellationToken.None);
+    }
+
+    // Reports a terminal drop on demand, simulating a terminal supervisor failure (not a recoverable drop).
+    class TerminalSubscription(string id) : IMessageSubscription {
+        public string SubscriptionId { get; } = id;
+        public int SubscribeCalls;
+        public int UnsubscribeCalls;
+
+        OnDropped? _onDropped;
+
+        public void Terminate() => _onDropped?.Invoke(SubscriptionId, DropReason.Terminal, new InvalidOperationException("terminal failure"));
+
+        public ValueTask Subscribe(OnSubscribed onSubscribed, OnDropped onDropped, CancellationToken cancellationToken) {
+            SubscribeCalls++;
+            _onDropped = onDropped;
+            onSubscribed(SubscriptionId);
+
+            return default;
+        }
+
+        public ValueTask Unsubscribe(OnUnsubscribed onUnsubscribed, CancellationToken cancellationToken) {
+            UnsubscribeCalls++;
+            onUnsubscribed(SubscriptionId);
+
+            return default;
+        }
     }
 
     class FakeLeaseStore : ILeaseStore {

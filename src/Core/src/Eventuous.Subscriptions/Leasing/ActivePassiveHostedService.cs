@@ -26,6 +26,9 @@ public class ActivePassiveHostedService : IHostedService {
     CancellationTokenSource? _stop;
     Task?                    _loop;
 
+    // Set while a group is active, completed by OnDropped on a terminal subscription failure.
+    TaskCompletionSource? _terminalSignal;
+
     public ActivePassiveHostedService(
             ActivePassiveGroup  group,
             IServiceProvider     services,
@@ -107,6 +110,8 @@ public class ActivePassiveHostedService : IHostedService {
         Task? subscriptionsTask = null;
         var   leaseLost        = false;
 
+        _terminalSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         try {
             _log?.LogInformation("Acquired lease {Group}, starting {Count} subscription(s)", _group.GroupName, _group.Resolvers.Count);
 
@@ -129,14 +134,23 @@ public class ActivePassiveHostedService : IHostedService {
             // strand the group until the lease expires.
             await subscriptionsTask.NoContext();
 
-            // Hold the lease until it is lost or the host stops.
+            // Hold the lease until it is lost, the host stops, or a subscription terminates on its own.
+            // A terminal failure leaves nothing running, so the group stops here: the finally tears
+            // down and releases the lease, and the loop retries — or another replica takes over.
             while (await RenewOnce(lease, leaseStore, leaseDuration, renewInterval, ct).NoContext() is { } renewed) {
                 lease = renewed;
+
+                if (_terminalSignal is { } terminal && terminal.Task.IsCompleted) {
+                    _log?.LogWarning("A subscription in group {Group} terminated, stopping the group", _group.GroupName);
+
+                    return;
+                }
             }
 
             leaseLost = true;
             _log?.LogWarning("Lost lease {Group}, stopping subscriptions", _group.GroupName);
         } finally {
+            _terminalSignal = null;
             // Cancel startup and let it finish before unsubscribing, so StopSubscriptions doesn't race
             // an in-flight Subscribe (whose Unsubscribe would no-op on an unpublished session).
             await activeCts.CancelAsync().NoContext();
@@ -251,7 +265,13 @@ public class ActivePassiveHostedService : IHostedService {
 
     void OnSubscribed(string subscriptionId) => _health?.ReportHealthy(subscriptionId);
 
-    void OnDropped(string subscriptionId, DropReason dropReason, Exception? exception) => _health?.ReportUnhealthy(subscriptionId, exception);
+    void OnDropped(string subscriptionId, DropReason dropReason, Exception? exception) {
+        _health?.ReportUnhealthy(subscriptionId, exception);
+
+        // Terminal = the subscription is down for good, not a recoverable drop: the group must not
+        // keep holding its lease with nothing running.
+        if (dropReason == DropReason.Terminal) _terminalSignal?.TrySetResult();
+    }
 
     static async Task DelayQuietly(TimeSpan delay, CancellationToken ct) {
         try {
