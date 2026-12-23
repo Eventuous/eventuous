@@ -97,89 +97,117 @@ public class ActivePassiveHostedService : IHostedService {
         }
     }
 
-    // The active phase: starts the group's subscriptions and renews the lease until it is lost or the
-    // host stops. It owns the lease and the subscription list, so its finally always tears down the
-    // latest state — a renewed lease carries the current store token (e.g. blob ETag) that release needs.
+    // The active phase. Owns the lease and the subscription list: starts the group's subscriptions while
+    // renewing the lease, and whatever ends the hold — lease loss, host stop, terminal subscription
+    // failure, startup failure — the finally tears down and releases the latest lease.
     async Task RunActive(Lease lease, ILeaseStore leaseStore, TimeSpan leaseDuration, TimeSpan renewInterval, CancellationToken ct) {
-        List<IMessageSubscription> subscriptions = [.. _group.Resolvers.Select(r => r(_services))];
+        var subscriptions = _group.Resolvers.Select(r => r(_services)).ToList();
 
         // Linked to the host token; the finally cancels it on lease loss or shutdown, so an in-progress
         // Subscribe stops instead of connecting without the lease.
         using var activeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
-        Task? subscriptionsTask = null;
-        var   leaseLost        = false;
-
         _terminalSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        var current   = new CurrentLease(lease);
+        var startup   = Task.CompletedTask;
+        var leaseLost = false;
+
         try {
-            _log?.LogInformation("Acquired lease {Group}, starting {Count} subscription(s)", _group.GroupName, _group.Resolvers.Count);
+            _log?.LogInformation("Acquired lease {Group}, starting {Count} subscription(s)", _group.GroupName, subscriptions.Count);
 
-            subscriptionsTask = StartSubscriptions(subscriptions, activeCts.Token);
+            startup = StartSubscriptions(subscriptions, activeCts.Token);
 
-            // Renew while the group is still coming up, so a slow connect can't let the lease expire
-            // mid-startup.
-            while (!subscriptionsTask.IsCompleted) {
-                if (await RenewOnce(lease, leaseStore, leaseDuration, renewInterval, ct).NoContext() is not { } renewed) {
-                    leaseLost = true;
+            var end = await HoldGroup(startup, current, leaseStore, leaseDuration, renewInterval, ct).NoContext();
+
+            leaseLost = end != GroupEnd.Terminated;
+
+            switch (end) {
+                case GroupEnd.LeaseLostDuringStartup:
                     _log?.LogWarning("Lost lease {Group} during startup, stopping subscriptions", _group.GroupName);
-
-                    return;
-                }
-
-                lease = renewed;
-            }
-
-            // A startup that failed must surface here — holding the lease with nothing running would
-            // strand the group until the lease expires.
-            await subscriptionsTask.NoContext();
-
-            // Hold the lease until it is lost, the host stops, or a subscription terminates on its own.
-            // A terminal failure leaves nothing running, so the group stops here: the finally tears
-            // down and releases the lease, and the loop retries — or another replica takes over.
-            while (await RenewOnce(lease, leaseStore, leaseDuration, renewInterval, ct).NoContext() is { } renewed) {
-                lease = renewed;
-
-                if (_terminalSignal is { } terminal && terminal.Task.IsCompleted) {
+                    break;
+                case GroupEnd.Terminated:
                     _log?.LogWarning("A subscription in group {Group} terminated, stopping the group", _group.GroupName);
-
-                    return;
-                }
+                    break;
+                default:
+                    _log?.LogWarning("Lost lease {Group}, stopping subscriptions", _group.GroupName);
+                    break;
             }
-
-            leaseLost = true;
-            _log?.LogWarning("Lost lease {Group}, stopping subscriptions", _group.GroupName);
         } finally {
-            _terminalSignal = null;
-            // Cancel startup and let it finish before unsubscribing, so StopSubscriptions doesn't race
-            // an in-flight Subscribe (whose Unsubscribe would no-op on an unpublished session).
-            await activeCts.CancelAsync().NoContext();
-
-            if (subscriptionsTask is not null) {
-                try {
-                    await subscriptionsTask.NoContext();
-                } catch (Exception) {
-                    // Surfaced by the await above; here it only orders teardown after startup.
-                }
-            }
-
-            // Teardown is bounded by the lease deadline: an unsubscribe that outlasts the lease would still
-            // be draining events while the replacement holder is already active.
-            using var teardownCts = TeardownDeadline(lease, leaseLost);
-
-            await StopSubscriptions(subscriptions, teardownCts.Token).NoContext();
-
-            if (teardownCts.IsCancellationRequested) {
-                // The deadline hit with transport teardown still in progress. The lease is released below
-                // regardless — releasing it is not proof the subscriptions stopped.
-                _log?.LogWarning(
-                    "Teardown of group {Group} did not finish within the lease deadline; transport teardown may still be in progress",
-                    _group.GroupName
-                );
-            }
-
-            await ReleaseLease(lease, leaseStore).NoContext();
+            await Teardown(subscriptions, startup, activeCts, current, leaseLost, leaseStore).NoContext();
         }
+    }
+
+    // Renews the lease from the moment it is acquired — including while the group is still coming up,
+    // so a slow connect can't let the lease expire mid-startup — until the lease is lost, the host stops,
+    // or a subscription terminates on its own. Updates current so teardown releases the latest lease
+    // (its current store token, e.g. a blob ETag, is what release needs), even when this exits by throwing.
+    async Task<GroupEnd> HoldGroup(Task startup, CurrentLease current, ILeaseStore leaseStore, TimeSpan leaseDuration, TimeSpan renewInterval, CancellationToken ct) {
+        var lease = current.Value;
+
+        // Renew while the group is still coming up.
+        while (!startup.IsCompleted) {
+            if (await RenewOnce(lease, leaseStore, leaseDuration, renewInterval, ct).NoContext() is not { } renewed) {
+                return GroupEnd.LeaseLostDuringStartup;
+            }
+
+            lease = current.Value = renewed;
+        }
+
+        // A startup that failed must surface here — holding the lease with nothing running would strand
+        // the group until the lease expires.
+        await startup.NoContext();
+
+        // Hold the lease until it is lost, the host stops, or a subscription terminates on its own. A
+        // terminal failure leaves nothing running, so the group stops and the loop retries — or another
+        // replica takes over.
+        while (await RenewOnce(lease, leaseStore, leaseDuration, renewInterval, ct).NoContext() is { } renewed) {
+            lease = current.Value = renewed;
+
+            if (_terminalSignal is { } signal && signal.Task.IsCompleted) {
+                return GroupEnd.Terminated;
+            }
+        }
+
+        return GroupEnd.LeaseLost;
+    }
+
+    // Tears the active phase down in a fixed order: cancel startup and let it finish (so StopSubscriptions
+    // doesn't race an in-flight Subscribe, whose Unsubscribe would no-op on an unpublished session),
+    // stop the subscriptions bounded by the lease deadline, then release the lease — which is not
+    // proof the subscriptions stopped if the deadline hit first.
+    async Task Teardown(List<IMessageSubscription> subscriptions, Task startup, CancellationTokenSource activeCts, CurrentLease current, bool leaseLost, ILeaseStore leaseStore) {
+        _terminalSignal = null;
+
+        await activeCts.CancelAsync().NoContext();
+
+        try {
+            await startup.NoContext();
+        } catch (Exception) {
+            // Surfaced by HoldGroup; here it only orders teardown after startup.
+        }
+
+        // An unsubscribe that outlasts the lease would still be draining events while the replacement
+        // holder is already active, so teardown is bounded by the lease deadline.
+        using var teardownCts = TeardownDeadline(current.Value, leaseLost);
+
+        await StopSubscriptions(subscriptions, teardownCts.Token).NoContext();
+
+        if (teardownCts.IsCancellationRequested) {
+            _log?.LogWarning(
+                "Teardown of group {Group} did not finish within the lease deadline; transport teardown may still be in progress",
+                _group.GroupName
+            );
+        }
+
+        await ReleaseLease(current.Value, leaseStore).NoContext();
+    }
+
+    enum GroupEnd { LeaseLostDuringStartup, LeaseLost, Terminated }
+
+    // Mutable holder, so teardown releases the latest renewed lease even when HoldGroup exits by throwing.
+    sealed class CurrentLease(Lease lease) {
+        public Lease Value = lease;
     }
 
     // The lease deadline bounds teardown. A lost lease's deadline has already passed, so its budget is
