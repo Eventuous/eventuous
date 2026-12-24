@@ -78,10 +78,13 @@ public class ActivePassiveGatewayTests {
     class FakeHealth : ISubscriptionHealth {
         public List<string> Healthy   { get; } = [];
         public List<string> Unhealthy { get; } = [];
+        public List<string> Removed   { get; } = [];
 
         public void ReportHealthy(string subscriptionId) => Healthy.Add(subscriptionId);
 
         public void ReportUnhealthy(string subscriptionId, Exception? exception) => Unhealthy.Add(subscriptionId);
+
+        public void Remove(string subscriptionId) => Removed.Add(subscriptionId);
     }
 
     record TestOptions : SubscriptionOptions;

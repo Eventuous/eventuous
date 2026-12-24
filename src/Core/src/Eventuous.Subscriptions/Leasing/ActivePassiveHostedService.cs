@@ -236,7 +236,14 @@ public class ActivePassiveHostedService : IHostedService {
 
     private async Task StartSubscriptions(List<IMessageSubscription> subscriptions, CancellationToken ct) {
         foreach (var subscription in subscriptions) {
-            await subscription.Subscribe(OnSubscribed, OnDropped, ct).NoContext();
+            try {
+                await subscription.Subscribe(OnSubscribed, OnDropped, ct).NoContext();
+            } catch (Exception e) {
+                // A Subscribe that throws never fires OnDropped, so without this the health endpoint
+                // keeps the previous state.
+                _health?.ReportUnhealthy(subscription.SubscriptionId, e);
+                throw;
+            }
         }
     }
 
@@ -247,6 +254,10 @@ public class ActivePassiveHostedService : IHostedService {
             } catch (Exception e) {
                 _log?.LogWarning(e, "Failed to unsubscribe {SubscriptionId}", subscription.SubscriptionId);
             }
+
+            // The group no longer runs this subscription on this instance; drop its report so a
+            // demoted standby doesn't keep showing stale state.
+            _health?.Remove(subscription.SubscriptionId);
         }
     }
 

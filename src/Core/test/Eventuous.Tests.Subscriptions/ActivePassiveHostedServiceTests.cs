@@ -108,6 +108,68 @@ public class ActivePassiveHostedServiceTests {
     }
 
     [Test]
+    public async Task Subscribe_failure_reports_unhealthy() {
+        var group  = new ActivePassiveGroup("test");
+        var sub    = new FakeSubscription("sub1") { FailNextSubscribes = 1 };
+        var store  = new FakeLeaseStore();
+        var health = new FakeHealth();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider(store);
+        var service = CreateService(group, sp, health);
+
+        await service.StartAsync(CancellationToken.None);
+
+        await WaitFor(() => health.Unhealthy.Contains("sub1"), "a Subscribe that throws is reported unhealthy even though OnDropped never fires");
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task Shutdown_removes_health_reports() {
+        var group  = new ActivePassiveGroup("test");
+        var sub    = new FakeSubscription("sub1");
+        var store  = new FakeLeaseStore();
+        var health = new FakeHealth();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider(store);
+        var service = CreateService(group, sp, health);
+
+        await service.StartAsync(CancellationToken.None);
+        await WaitFor(() => health.Healthy.Contains("sub1"), "subscribed reports healthy");
+
+        await service.StopAsync(CancellationToken.None);
+
+        health.Removed.ShouldContain("sub1");
+    }
+
+    [Test]
+    public async Task Lease_loss_removes_health_reports_so_a_demoted_instance_does_not_stay_red() {
+        var group  = new ActivePassiveGroup("test");
+        var sub    = new FakeSubscription("sub1");
+        var store  = new FakeLeaseStore();
+        var health = new FakeHealth();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider(store);
+        var service = CreateService(group, sp, health);
+
+        await service.StartAsync(CancellationToken.None);
+        await WaitFor(() => health.Healthy.Contains("sub1"), "subscribed reports healthy");
+
+        store.RenewSucceeds   = false;
+        store.AcquireSucceeds = false;
+
+        await WaitFor(() => health.Removed.Contains("sub1"), "teardown after lease loss removes the report");
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
     public async Task Hold_without_connecting_until_lease_is_free() {
         var group = new ActivePassiveGroup("test");
         var sub   = new FakeSubscription("sub1");
@@ -537,8 +599,10 @@ public class ActivePassiveHostedServiceTests {
     class FakeHealth : ISubscriptionHealth {
         public List<string> Healthy   { get; } = [];
         public List<string> Unhealthy { get; } = [];
+        public List<string> Removed   { get; } = [];
 
         public void ReportHealthy(string subscriptionId)   => Healthy.Add(subscriptionId);
         public void ReportUnhealthy(string subscriptionId, Exception? exception) => Unhealthy.Add(subscriptionId);
+        public void Remove(string subscriptionId) => Removed.Add(subscriptionId);
     }
 }
