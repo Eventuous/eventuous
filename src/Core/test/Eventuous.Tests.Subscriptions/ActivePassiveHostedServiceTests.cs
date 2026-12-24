@@ -64,6 +64,50 @@ public class ActivePassiveHostedServiceTests {
     }
 
     [Test]
+    public async Task Group_is_active_while_subscriptions_run_and_inactive_after_shutdown() {
+        var group = new ActivePassiveGroup("test");
+        var sub   = new FakeSubscription("sub1");
+        var store = new FakeLeaseStore();
+
+        group.AddResolver(_ => sub);
+        group.IsActive.ShouldBeFalse();
+
+        using var sp = BuildProvider(store);
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+
+        await WaitFor(() => group.IsActive, "the group is active once the lease is acquired and subscriptions are started");
+        sub.SubscribeCalls.ShouldBe(1);
+
+        await service.StopAsync(CancellationToken.None);
+
+        group.IsActive.ShouldBeFalse();
+    }
+
+    [Test]
+    public async Task Group_is_inactive_again_after_lease_loss() {
+        var group = new ActivePassiveGroup("test");
+        var sub   = new FakeSubscription("sub1");
+        var store = new FakeLeaseStore();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider(store);
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+        await WaitFor(() => group.IsActive, "the group is active once the lease is acquired");
+
+        store.RenewSucceeds   = false;
+        store.AcquireSucceeds = false;
+
+        await WaitFor(() => !group.IsActive, "the group is inactive once the failed renew tears it down");
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
     public async Task Hold_without_connecting_until_lease_is_free() {
         var group = new ActivePassiveGroup("test");
         var sub   = new FakeSubscription("sub1");

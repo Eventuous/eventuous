@@ -83,7 +83,7 @@ public static class SubscriptionRegistrationExtensions {
             Action<SubscriptionBuilder<T, TOptions>> configureSubscription
         ) where T : EventSubscription<TOptions> where TOptions : SubscriptionOptions {
         var builder = AddSubscriptionCore(services, subscriptionId, configureSubscription);
-        RegisterSubscriptionServices(services, builder);
+        RegisterSubscriptionServices(services, builder, group.GroupName);
         group.AddResolver(sp => builder.ResolveSubscription(sp));
 
         return services;
@@ -103,11 +103,12 @@ public static class SubscriptionRegistrationExtensions {
 
     static void RegisterSubscriptionServices<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TOptions>(
             IServiceCollection               services,
-            SubscriptionBuilder<T, TOptions> builder
+            SubscriptionBuilder<T, TOptions> builder,
+            string?                          groupName = null
         ) where T : EventSubscription<TOptions> where TOptions : SubscriptionOptions {
         TryAddSubscriptionHealthCheck(services);
 
-        if (typeof(IMeasuredSubscription).IsAssignableFrom(typeof(T))) services.AddSingleton(sp => GetEndOfStream(sp, builder));
+        if (typeof(IMeasuredSubscription).IsAssignableFrom(typeof(T))) services.AddSingleton(sp => GetEndOfStream(sp, builder, groupName));
 
         services
             .AddSubscriptionBuilder(builder)
@@ -115,10 +116,17 @@ public static class SubscriptionRegistrationExtensions {
 
         return;
 
-        static GetSubscriptionEndOfStream GetEndOfStream(IServiceProvider sp, SubscriptionBuilder<T, TOptions> b) {
+        static GetSubscriptionEndOfStream GetEndOfStream(IServiceProvider sp, SubscriptionBuilder<T, TOptions> b, string? groupName) {
             var subscription = b.ResolveSubscription(sp) as IMeasuredSubscription;
+            var measure = subscription!.GetMeasure();
 
-            return subscription!.GetMeasure();
+            return groupName == null ? measure : GateMeasureOnActiveGroup(sp, measure, groupName);
+        }
+
+        static GetSubscriptionEndOfStream GateMeasureOnActiveGroup(IServiceProvider sp, GetSubscriptionEndOfStream measure, string groupName) {
+            var group = sp.GetRequiredKeyedService<ActivePassiveGroup>(groupName);
+
+            return ct => group.IsActive ? measure(ct) : ValueTask.FromResult(EndOfStream.Invalid);
         }
     }
 

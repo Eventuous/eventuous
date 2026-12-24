@@ -124,6 +124,8 @@ public class ActivePassiveHostedService : IHostedService {
 
             startup = StartSubscriptions(subscriptions, activeCts.Token);
 
+            _group.MarkActive();
+
             var end = await HoldGroup(startup, leaseStore, leaseDuration, renewInterval, ct).NoContext();
 
             leaseLost = end != GroupEnd.Terminated;
@@ -140,6 +142,8 @@ public class ActivePassiveHostedService : IHostedService {
                     break;
             }
         } finally {
+            _group.MarkInactive();
+
             await Teardown(subscriptions, startup, activeCts, leaseLost, leaseStore).NoContext();
         }
     }

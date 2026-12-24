@@ -14,6 +14,17 @@ public sealed class ActivePassiveGroup(string groupName) {
 
     readonly List<Func<IServiceProvider, IMessageSubscription>> _resolvers = [];
 
+    bool _isActive;
+
+    /// <summary>
+    /// True while this instance holds the group lease and runs the group's subscriptions. Written by
+    /// the group hosted service and read by metric measures on another thread, so access is volatile.
+    /// </summary>
+    public bool IsActive => Volatile.Read(ref _isActive);
+
+    internal void MarkActive()   => Volatile.Write(ref _isActive, true);
+    internal void MarkInactive() => Volatile.Write(ref _isActive, false);
+
     internal void AddResolver(Func<IServiceProvider, IMessageSubscription> resolver) => _resolvers.Add(resolver);
 
     internal IReadOnlyList<Func<IServiceProvider, IMessageSubscription>> Resolvers => _resolvers;

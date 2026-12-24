@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Eventuous.Subscriptions;
+using Eventuous.Subscriptions.Diagnostics;
 using Eventuous.Subscriptions.Leasing;
 using Eventuous.Subscriptions.Filters;
 using Microsoft.Extensions.DependencyInjection;
@@ -43,6 +44,56 @@ public class ActivePassiveRegistrationTests {
 
         // Both subscriptions are still resolvable as concrete singletons.
         sp.GetServices<TestSub>().Count().ShouldBe(2);
+    }
+
+    [Test]
+    public async Task Grouped_measured_subscription_reports_invalid_while_the_group_is_standby() {
+        var services = new ServiceCollection();
+
+        services.AddActivePassiveSubscriptions("group", ap => ap.AddSubscription<MeasuredTestSub, TestOptions>("sub1", _ => { }));
+
+        await using var sp = services.BuildServiceProvider();
+        var measure = sp.GetServices<GetSubscriptionEndOfStream>().Single();
+
+        var endOfStream = await measure(CancellationToken.None);
+
+        endOfStream.ShouldBe(EndOfStream.Invalid);
+    }
+
+    [Test]
+    public async Task Grouped_measured_subscription_reports_the_stream_tail_only_while_active() {
+        var services = new ServiceCollection();
+
+        services.AddActivePassiveSubscriptions("group", ap => ap.AddSubscription<MeasuredTestSub, TestOptions>("sub1", _ => { }));
+
+        await using var sp = services.BuildServiceProvider();
+        var group   = sp.GetRequiredKeyedService<ActivePassiveGroup>("group");
+        var measure = sp.GetServices<GetSubscriptionEndOfStream>().Single();
+
+        group.MarkActive();
+
+        var active = await measure(CancellationToken.None);
+        active.SubscriptionId.ShouldBe("sub1");
+        active.Position.ShouldBe(42UL);
+
+        group.MarkInactive();
+
+        var standby = await measure(CancellationToken.None);
+        standby.ShouldBe(EndOfStream.Invalid);
+    }
+
+    [Test]
+    public async Task Top_level_measured_subscription_is_not_gated_by_a_group() {
+        var services = new ServiceCollection();
+
+        services.AddSubscription<MeasuredTestSub, TestOptions>("sub1", _ => { });
+
+        await using var sp = services.BuildServiceProvider();
+        var measure = sp.GetServices<GetSubscriptionEndOfStream>().Single();
+
+        var endOfStream = await measure(CancellationToken.None);
+        endOfStream.SubscriptionId.ShouldBe("sub1");
+        endOfStream.Position.ShouldBe(42UL);
     }
 
     [Test]
@@ -143,5 +194,12 @@ public class ActivePassiveRegistrationTests {
     class TestSub(TestOptions options, ConsumePipe consumePipe)
         : EventSubscription<TestOptions>(options, consumePipe, NullLoggerFactory.Instance, null) {
         protected override ValueTask Connect(SubscriptionRun run) => default;
+    }
+
+    class MeasuredTestSub(TestOptions options, ConsumePipe consumePipe)
+        : EventSubscription<TestOptions>(options, consumePipe, NullLoggerFactory.Instance, null), IMeasuredSubscription {
+        protected override ValueTask Connect(SubscriptionRun run) => default;
+
+        public GetSubscriptionEndOfStream GetMeasure() => _ => new(new EndOfStream(SubscriptionId, 42, DateTime.UtcNow));
     }
 }
