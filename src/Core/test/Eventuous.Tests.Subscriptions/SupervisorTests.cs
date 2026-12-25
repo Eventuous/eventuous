@@ -449,6 +449,63 @@ public class SupervisorTests {
         reported.Exception.ShouldBeSameAs(failure, "the cause must arrive as it was raised, not re-wrapped or replaced");
     }
 
+    /// <summary>
+    /// A terminal supervisor failure (the loop itself dying, not a transport drop) is reported as
+    /// <see cref="DropReason.Terminal"/> — distinct from the recoverable drops the supervisor retries —
+    /// so a holder can tell them apart. An explicit Unsubscribe reports no drop at all.
+    /// </summary>
+    [Test]
+    [Timeout(10_000)]
+    public async Task A_terminal_supervisor_failure_reports_Terminal(CancellationToken ct) {
+        var drops = new ConcurrentQueue<DropReason>();
+        var subscription = new FakeSubscription(retryDelay: TimeSpan.FromMilliseconds(20)) { FailSecondCreateRun = true };
+
+        await subscription.Subscribe(_ => { }, (_, reason, _) => drops.Enqueue(reason), ct);
+
+        subscription.Run!.Fail(DropReason.ServerError, new InvalidOperationException("connection lost"));
+
+        (await Wait.Until(() => drops.Contains(DropReason.Terminal), TimeSpan.FromSeconds(5)))
+            .ShouldBeTrue("a terminal supervisor failure reports Terminal");
+
+        drops.ShouldNotContain(DropReason.SubscriptionError, "Terminal replaces SubscriptionError for the terminal path only");
+
+        // The dead run is retired, so a retry can start a fresh one.
+        await subscription.Subscribe(_ => { }, (_, _, _) => { }, ct);
+        subscription.IsRunning.ShouldBeTrue();
+
+        await subscription.Unsubscribe(_ => { }, ct);
+    }
+
+    [Test]
+    [Timeout(10_000)]
+    public async Task A_recoverable_drop_does_not_report_Terminal(CancellationToken ct) {
+        var drops = new ConcurrentQueue<DropReason>();
+        var subscription = new FakeSubscription(retryDelay: TimeSpan.FromMilliseconds(20));
+
+        await subscription.Subscribe(_ => { }, (_, reason, _) => drops.Enqueue(reason), ct);
+
+        subscription.Run!.Fail(DropReason.ServerError, new InvalidOperationException("blip"));
+
+        (await Wait.Until(() => subscription.Connects >= 2, TimeSpan.FromSeconds(5)))
+            .ShouldBeTrue("the drop is recovered by a reconnect");
+
+        drops.ShouldNotContain(DropReason.Terminal, "a recoverable drop is retried, not terminal");
+
+        await subscription.Unsubscribe(_ => { }, ct);
+    }
+
+    [Test]
+    [Timeout(10_000)]
+    public async Task Unsubscribe_reports_no_drop(CancellationToken ct) {
+        var drops = new ConcurrentQueue<DropReason>();
+        var subscription = new FakeSubscription();
+
+        await subscription.Subscribe(_ => { }, (_, reason, _) => drops.Enqueue(reason), ct);
+        await subscription.Unsubscribe(_ => { }, ct);
+
+        drops.ShouldBeEmpty("an explicit stop is a clean shutdown, not a failure to report");
+    }
+
     public static IEnumerable<Func<(DropReason, Exception)>> Failures() {
         yield return () => (DropReason.ServerError, new InvalidOperationException("the connection went away"));
         yield return () => (DropReason.SubscriptionError, new FormatException("the pump broke"));
@@ -575,6 +632,20 @@ public class SupervisorTests {
         /// instant the run token is cancelled, unaware the shutdown is ours.
         /// </summary>
         public bool FailRunOnCancellation { get; init; }
+
+        /// <summary>
+        /// Makes the second CreateRun (the first resubscribe after a drop) throw, which kills the supervisor
+        /// loop itself — a terminal failure, not a transport drop.
+        /// </summary>
+        public bool FailSecondCreateRun { get; init; }
+
+        int _createRuns;
+
+        protected override SubscriptionRun CreateRun(CancellationToken lifetime) {
+            if (FailSecondCreateRun && Interlocked.Increment(ref _createRuns) == 2) throw new InvalidOperationException("cannot create a replacement run");
+
+            return base.CreateRun(lifetime);
+        }
 
         protected override ValueTask Connect(SubscriptionRun run) {
             var attempt = Interlocked.Increment(ref _connects) - 1;

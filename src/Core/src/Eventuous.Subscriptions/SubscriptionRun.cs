@@ -75,8 +75,9 @@ public class SubscriptionRun {
     /// handles they need are gone.
     /// </summary>
     /// <remarks>
-    /// Returns only once every release has finished. <paramref name="graceful"/> tells them to hurry, it
-    /// does not cut them off — see <see cref="Disconnect"/>. Never throws; runs once per run.
+    /// Returns once every release has been invoked and has finished within the <paramref name="graceful"/>
+    /// budget; a release that ignores the budget is abandoned, not awaited — see <see cref="Disconnect"/>.
+    /// Never throws; runs once per run.
     /// </remarks>
     internal async ValueTask Stop(CancellationToken graceful, LogContext log) {
         // Also completes Ended (see ctor). Guarded because it also runs whatever the transport registered
@@ -115,8 +116,10 @@ public class SubscriptionRun {
     /// one failure can't strand the rest. Never throws; clears registrations so a second call is a no-op.
     /// </summary>
     /// <remarks>
-    /// <paramref name="graceful"/> means "stop being graceful and finish quickly", never "stop": every release
-    /// is awaited, or the next run could read a checkpoint the previous one hadn't finished writing.
+    /// <paramref name="graceful"/> means "stop being graceful and finish quickly", and it also bounds the wait:
+    /// every release is invoked, but one that ignores the token is not awaited past the budget — an unbounded
+    /// wait here would let teardown outlast the caller's deadline (a group lease, say) and overlap with the
+    /// replacement holder.
     /// </remarks>
     async ValueTask Disconnect(CancellationToken graceful, LogContext log) {
         if (_releases is not { Count: > 0 } releases) return;
@@ -124,7 +127,9 @@ public class SubscriptionRun {
         for (var i = releases.Count - 1; i >= 0; i--) {
             // Invocation inside the try: synchronous release bodies throw before returning a ValueTask.
             try {
-                await releases[i](graceful).NoContext();
+                await releases[i](graceful).AsTask().WaitAsync(graceful).NoContext();
+            } catch (OperationCanceledException) when (graceful.IsCancellationRequested) {
+                // Budget spent: this release is abandoned, not awaited — the remaining ones still run.
             } catch (Exception e) {
                 log.SubscriptionDisconnectFailed(e);
             }
