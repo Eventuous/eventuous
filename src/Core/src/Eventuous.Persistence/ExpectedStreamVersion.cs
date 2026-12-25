@@ -11,10 +11,13 @@ public readonly record struct ExpectedStreamVersion(long Value) {
 }
 
 public record struct StreamReadPosition {
-    public StreamReadPosition(long value) {
-        if (value < 0) throw new ArgumentOutOfRangeException(nameof(value), "StreamReadPosition cannot be negative.");
+    // The parameter name is part of the public API: callers can use it as a named argument.
+#pragma warning disable IDE1006
+    public StreamReadPosition(long Value) {
+#pragma warning restore IDE1006
+        if (Value < 0) throw new ArgumentOutOfRangeException(nameof(Value), "StreamReadPosition cannot be negative.");
 
-        Value = value;
+        this.Value = Value;
     }
 
     public static readonly StreamReadPosition Start = new(0L);
