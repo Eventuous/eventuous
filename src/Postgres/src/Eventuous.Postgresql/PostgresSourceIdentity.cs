@@ -16,5 +16,18 @@ static class PostgresSourceIdentity {
     public static object Get(NpgsqlDataSource source)
         => Identities.TryGetValue(source, out var identity) ? identity : source;
 
-    sealed record Identity(object Registration, string ConnectionString);
+    // The connection string can contain credentials: compare it, but never expose or format it.
+    sealed class Identity(object registration, string connectionString) : IEquatable<Identity> {
+        readonly object _registration     = registration;
+        readonly string _connectionString = connectionString;
+
+        public bool Equals(Identity? other)
+            => other is not null && ReferenceEquals(_registration, other._registration) && _connectionString == other._connectionString;
+
+        public override bool Equals(object? obj) => Equals(obj as Identity);
+
+        public override int GetHashCode() => HashCode.Combine(_registration, _connectionString);
+
+        public override string ToString() => $"{nameof(PostgresSourceIdentity)} {{ redacted }}";
+    }
 }

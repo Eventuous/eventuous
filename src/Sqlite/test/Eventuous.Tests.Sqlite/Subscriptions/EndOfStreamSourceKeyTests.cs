@@ -64,6 +64,16 @@ public class EndOfStreamSourceKeyTests {
     }
 
     [Test]
+    public async Task Keys_do_not_expose_connection_string() {
+        await using var all = All("first", "Password=secret", "schema");
+        var key = all.EndOfStreamSourceKey.ShouldNotBeNull();
+        key.ToString()!.ShouldNotContain("secret");
+        $"{key}".ShouldNotContain("secret");
+        key.GetType().GetProperties().ShouldBeEmpty();
+        key.GetType().GetFields().ShouldBeEmpty();
+    }
+
+    [Test]
     public async Task Derived_subscriptions_are_independent_unless_they_opt_in() {
         await using var all = new CustomQuery(new() { SubscriptionId = "custom-a", ConnectionString = "connection" }, new NoOpCheckpointStore(), new());
         await using var stream = new DerivedStream();

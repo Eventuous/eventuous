@@ -146,6 +146,94 @@ public class SubscriptionGapMetricsTests {
         services.GetServices<MeasuredSubscription>().Sum(x => x.Reads).ShouldBe(1);
     }
 
+    [Test]
+    public async Task Invalid_measure_does_not_drop_other_measurements() {
+        GetSubscriptionEndOfStream[] measures = [Healthy("before"), _ => default, _ => throw new InvalidOperationException("Unavailable source"), Healthy("after")];
+        using var metrics = new SubscriptionMetrics(measures);
+        using var listener = Listen(out var values);
+        listener.RecordObservableInstruments();
+        await Assert.That(values.Keys.Order()).IsEquivalentTo(["after", "before"]);
+
+        return;
+
+        static GetSubscriptionEndOfStream Healthy(string id) => _ => new(new EndOfStream(id, 10, DateTime.UtcNow));
+    }
+
+    [Test]
+    public async Task Failing_source_key_does_not_drop_other_measurements() {
+        await using var services = CreateServices(("first", "shared"), ("second", "shared"));
+        GetSubscriptionEndOfStream broken = new RegisteredSubscriptionMeasure(
+            "broken", new ThrowingKey(), _ => new(new EndOfStream("broken", 10, DateTime.UtcNow))
+        ).GetEndOfStream;
+        using var metrics = new SubscriptionMetrics([broken, .. services.GetServices<GetSubscriptionEndOfStream>()]);
+        using var listener = Listen(out var values);
+        listener.RecordObservableInstruments();
+        await Assert.That(values.Keys.Order()).IsEquivalentTo(["first", "second"]);
+    }
+
+    [Test]
+    public async Task Overlapping_collections_do_not_mix_timestamps(CancellationToken cancellationToken) {
+        var tail = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var checkpoint = tail;
+        var source = new object();
+        using var paused = new ManualResetEventSlim();
+        using var resume = new ManualResetEventSlim();
+        var slowReads = 0;
+
+        GetSubscriptionEndOfStream slow = _ => {
+            if (Interlocked.Increment(ref slowReads) == 1) {
+                paused.Set();
+                resume.Wait(cancellationToken);
+            }
+
+            return new(EndOfStream.Invalid);
+        };
+        using var metrics = new SubscriptionMetrics([Shared("first"), slow, Shared("second")]);
+        using var diagnostic = new DiagnosticListener(CheckpointCommitHandler.DiagnosticName);
+        foreach (var id in new[] { "first", "second" })
+            diagnostic.Write(CheckpointCommitHandler.CommitOperation, new CheckpointCommitHandler.CommitEvent(id, new(3, 0, checkpoint), null));
+
+        using var olderListener = Listen(out _);
+        using var newerListener = Listen(out _);
+        tail = checkpoint.AddSeconds(5);
+        var older = Task.Run(() => olderListener.RecordObservableInstruments(), cancellationToken);
+
+        try {
+            paused.Wait(cancellationToken);
+            tail = checkpoint.AddSeconds(15);
+            newerListener.RecordObservableInstruments();
+        } finally {
+            resume.Set();
+        }
+
+        await older;
+
+        Dictionary<string, double> times = new();
+        using var timeListener = new MeterListener {
+            InstrumentPublished = (instrument, owner) => {
+                if (instrument.Meter.Name == SubscriptionMetrics.MeterName && instrument.Name == SubscriptionMetrics.GapTimeMetricName)
+                    owner.EnableMeasurementEvents(instrument);
+            }
+        };
+        timeListener.SetMeasurementEventCallback<double>((_, value, tags, _) =>
+            times[(string)tags.ToArray().Single(x => x.Key == SubscriptionMetrics.SubscriptionIdTag).Value!] = value);
+        timeListener.Start();
+        timeListener.RecordObservableInstruments();
+
+        await Assert.That(times["first"]).IsEqualTo(-15);
+        await Assert.That(times["second"]).IsEqualTo(-15);
+
+        return;
+
+        GetSubscriptionEndOfStream Shared(string id)
+            => new RegisteredSubscriptionMeasure(id, source, _ => new(new EndOfStream(id, 10, tail))).GetEndOfStream;
+    }
+
+    sealed class ThrowingKey {
+        public override bool Equals(object? obj) => throw new InvalidOperationException("Broken key");
+        public override int GetHashCode() => throw new InvalidOperationException("Broken key");
+    }
+
     static ServiceProvider CreateServices(params (string Id, string? Key)[] subscriptions) {
         var services = new ServiceCollection();
         foreach (var (id, key) in subscriptions)

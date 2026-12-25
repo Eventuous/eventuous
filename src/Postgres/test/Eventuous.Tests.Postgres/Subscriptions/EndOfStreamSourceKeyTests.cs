@@ -80,6 +80,18 @@ public class EndOfStreamSourceKeyTests {
     }
 
     [Test]
+    public async Task Keys_do_not_expose_connection_string() {
+        var services = new ServiceCollection();
+        services.AddEventuousPostgres("Host=localhost;Database=one;Password=secret", dataSourceLifetime: ServiceLifetime.Transient);
+        await using var provider = services.BuildServiceProvider();
+        await using var all = All(provider.GetRequiredService<NpgsqlDataSource>(), "first", "schema");
+        var key = all.EndOfStreamSourceKey!;
+        await Assert.That(key.ToString()!).DoesNotContain("secret");
+        await Assert.That(key.GetType().GetProperties()).IsEmpty();
+        await Assert.That(key.GetType().GetFields()).IsEmpty();
+    }
+
+    [Test]
     public async Task Derived_subscriptions_keep_independent_reads() {
         await using var source = NpgsqlDataSource.Create("Host=localhost;Database=one");
         await using var all = new DerivedAll(source);

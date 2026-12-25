@@ -331,6 +331,13 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
     /// <summary>Override to share end-of-stream reads for subscriptions with the same source.</summary>
     public virtual object? EndOfStreamSourceKey => null;
 
+    /// <summary>
+    /// Creates an opaque source key from the given parts. Keys are equal when all their parts are equal.
+    /// The parts can be sensitive, as the key doesn't expose them.
+    /// </summary>
+    /// <param name="parts">Everything that identifies the source, like the connection, schema, and stream</param>
+    protected static object CreateEndOfStreamSourceKey(params object?[] parts) => new EndOfStreamSourceKey([.. parts]);
+
     GetSubscriptionEndOfStream IMeasuredSubscription.GetMeasure() => GetSubscriptionEndOfStream;
 
     /// <summary>

@@ -35,7 +35,7 @@ public abstract class SqliteSubscriptionBase<T> : SqlSubscriptionBase<T, SqliteC
 
     // The concrete type also isolates custom subscriptions that change the end-of-stream query.
     protected object GetEndOfStreamSourceKey(string? streamName)
-        => (GetType(), _connectionString, Schema.MessagesTable, streamName);
+        => CreateEndOfStreamSourceKey(GetType(), _connectionString, Schema.MessagesTable, streamName);
 
     protected override async ValueTask<SqliteConnection> OpenConnection(CancellationToken cancellationToken)
         => await ConnectionFactory.GetConnection(_connectionString, cancellationToken).NoContext();

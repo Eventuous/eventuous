@@ -1,7 +1,6 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using Eventuous.Diagnostics;
@@ -38,7 +37,11 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
     public SubscriptionMetrics(IEnumerable<GetSubscriptionEndOfStream> measures) {
         var getGaps = measures.ToArray();
 
-        ConcurrentDictionary<string, EndOfStream> streams = new();
+        // Replaced as a whole and never mutated, so gap time always sees the result of complete collections.
+        IReadOnlyDictionary<string, EndOfStream> streams = new Dictionary<string, EndOfStream>();
+        var  publishLock         = new object();
+        long lastCollection      = 0;
+        long publishedCollection = 0;
 
         ObserveMetric<long> observeGapValues = () => ObserveGapValues(getGaps);
 
@@ -71,42 +74,63 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
         return;
 
         IEnumerable<Measurement<double>> ObserveTimeValues()
-            => streams.Values.Select(
+            => Volatile.Read(ref streams).Values.Select(
                 x => Measure(Math.Round((_checkpointMetrics.GetLastTimestamp(x.SubscriptionId) - x.Timestamp).TotalSeconds), x.SubscriptionId)
             );
 
         IEnumerable<Measurement<long>> ObserveGapValues(GetSubscriptionEndOfStream[] getEndOfStreams) {
+            var collection = Interlocked.Increment(ref lastCollection);
+
             // Collection-local: neither successful reads nor failures survive into the next scrape.
-            Dictionary<object, EndOfStream> sources = new();
-            List<Measurement<long>> values = [];
+            Dictionary<object, EndOfStream> sources  = new();
+            Dictionary<string, EndOfStream> observed = new();
+            List<Measurement<long>>         values   = [];
 
             foreach (var measure in getEndOfStreams) {
-                var registration = measure.Target as RegisteredSubscriptionMeasure;
-                EndOfStream endOfStream;
+                try {
+                    var endOfStream = GetEndOfStream(measure, sources);
 
-                if (registration is null) {
-                    endOfStream = ReadEndOfStream(measure);
-                } else {
-                    if (!sources.TryGetValue(registration.SourceKey, out endOfStream)) {
-                        endOfStream = ReadEndOfStream(measure);
-                        sources.Add(registration.SourceKey, endOfStream);
-                    }
+                    if (endOfStream == EndOfStream.Invalid) continue;
 
-                    if (endOfStream != EndOfStream.Invalid)
-                        endOfStream = endOfStream with { SubscriptionId = registration.SubscriptionId };
+                    var lastProcessed = _checkpointMetrics.GetLastCommitPosition(endOfStream.SubscriptionId);
+                    // Checkpoints can advance beyond the shared tail while other sources are read.
+                    // Such a subscription is caught up to this observation, not negatively behind.
+                    var gap = endOfStream.Position > lastProcessed ? endOfStream.Position - lastProcessed : 0;
+                    values.Add(Measure((long)gap, endOfStream.SubscriptionId));
+                    observed[endOfStream.SubscriptionId] = endOfStream;
+                } catch (Exception e) {
+                    // One broken measure, such as a custom source key that throws, must not affect the others.
+                    Log.MetricCollectionFailed("Subscription Gap", e);
                 }
-
-                if (endOfStream == EndOfStream.Invalid) continue;
-
-                streams[endOfStream.SubscriptionId] = endOfStream;
-                var lastProcessed = _checkpointMetrics.GetLastCommitPosition(endOfStream.SubscriptionId);
-                // Checkpoints can advance beyond the shared tail while other sources are read.
-                // Such a subscription is caught up to this observation, not negatively behind.
-                var gap = endOfStream.Position > lastProcessed ? endOfStream.Position - lastProcessed : 0;
-                values.Add(Measure((long)gap, endOfStream.SubscriptionId));
             }
 
+            Publish(collection, observed);
+
             return values;
+        }
+
+        EndOfStream GetEndOfStream(GetSubscriptionEndOfStream measure, Dictionary<object, EndOfStream> sources) {
+            if (measure.Target is not RegisteredSubscriptionMeasure registration) return ReadEndOfStream(measure);
+
+            if (!sources.TryGetValue(registration.SourceKey, out var endOfStream)) {
+                endOfStream = ReadEndOfStream(measure);
+                sources.Add(registration.SourceKey, endOfStream);
+            }
+
+            return endOfStream == EndOfStream.Invalid ? endOfStream : endOfStream with { SubscriptionId = registration.SubscriptionId };
+        }
+
+        void Publish(long collection, Dictionary<string, EndOfStream> observed) {
+            lock (publishLock) {
+                // Collections can overlap when there are several metric readers. A newer one has already published.
+                if (collection < publishedCollection) return;
+
+                // Subscriptions that could not be read this time keep their last known tail.
+                foreach (var (id, endOfStream) in streams) observed.TryAdd(id, endOfStream);
+
+                publishedCollection = collection;
+                Volatile.Write(ref streams, observed);
+            }
         }
 
         Measurement<T> Measure<T>(T value, string subscriptionId) where T : struct {
@@ -141,7 +165,10 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
             try {
                 var t = getEndOfStream(cts.Token);
 
-                return t.IsCompletedSuccessfully ? t.Result : t.NoContext().GetAwaiter().GetResult();
+                var endOfStream = t.IsCompletedSuccessfully ? t.Result : t.NoContext().GetAwaiter().GetResult();
+
+                // Custom measures can return a default value, which has no subscription ID.
+                return string.IsNullOrEmpty(endOfStream.SubscriptionId) ? EndOfStream.Invalid : endOfStream;
             } catch (Exception e) {
                 Log.MetricCollectionFailed("Subscription Gap", e);
 
