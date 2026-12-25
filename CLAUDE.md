@@ -12,7 +12,7 @@ Eventuous is a production-grade Event Sourcing library for .NET implementing DDD
 # Build the entire solution
 dotnet build Eventuous.slnx
 
-# Run all tests (all target frameworks: net8.0, net9.0, net10.0)
+# Run all tests (all target frameworks: net8.0, net9.0, net10.0, net11.0)
 dotnet test Eventuous.slnx
 
 # Run tests for a specific framework
@@ -25,7 +25,7 @@ dotnet test src/Core/test/Eventuous.Tests/Eventuous.Tests.csproj
 dotnet test src/Core/test/Eventuous.Tests/Eventuous.Tests.csproj --filter "FullyQualifiedName~TestClassName"
 
 # CI configuration (used in pull requests)
-dotnet test -c "Debug CI" -f net10.0
+dotnet test <project> -c "Debug CI" -f net11.0
 ```
 
 The solution file is `Eventuous.slnx` (new .slnx format, not .sln). The test runner is Microsoft.Testing.Platform with TUnit as the test framework (not xUnit or NUnit). Test results output as TRX to `test-results/`.
@@ -104,7 +104,7 @@ When making public API changes or adding new components, the following separate 
 
 ## Code Style
 
-- Targets .NET 10/9/8 (`TargetFrameworks: net10.0;net9.0;net8.0`)
+- Targets .NET 11/10/9/8 (`TargetFrameworks: net11.0;net10.0;net9.0;net8.0`)
 - C# preview language features (`LangVersion: preview`)
 - Nullable reference types enabled
 - Implicit usings enabled
