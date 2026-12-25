@@ -20,30 +20,37 @@ public abstract class MetricsTestsBase(IMetricsSubscriptionFixtureBase fixture) 
         await gapCount.CheckTag(fixture.DefaultTagKey, fixture.DefaultTagValue);
     }
 
-    // [Fact]
-    // [Trait("Category", "Diagnostics")]
-    // public void ShouldMeasureSubscriptionDuration() {
-    //     Fixture.Output?.WriteLine($"Stream {Fixture.Stream}");
-    //     Assert.NotNull(_values);
-    //     var duration = GetValue(_values, SubscriptionMetrics.ProcessingRateName)!;
-    //
-    //     duration.Should().NotBeNull();
-    //     duration.CheckTag(SubscriptionMetrics.SubscriptionIdTag, Fixture.SubscriptionId);
-    //     duration.CheckTag(Fixture.DefaultTagKey, Fixture.DefaultTagValue);
-    //     duration.CheckTag(SubscriptionMetrics.MessageTypeTag, TestEvent.TypeName);
-    // }
+    protected async Task ShouldMeasureSubscriptionDurationBase() {
+        TestContext.Current?.OutputWriter.WriteLine($"Stream {fixture.Stream}");
+        await Assert.That(_values).IsNotNull();
+        var duration = GetValue(_values!, SubscriptionMetrics.ProcessingRateName);
+
+        await Assert.That(duration).IsNotNull();
+        await duration!.CheckTag(SubscriptionMetrics.SubscriptionIdTag, fixture.SubscriptionId);
+        await duration.CheckTag(fixture.DefaultTagKey, fixture.DefaultTagValue);
+        await duration.CheckTag(SubscriptionMetrics.MessageTypeTag, TestEvent.TypeName);
+    }
 
     static MetricValue? GetValue(MetricValue[] values, string metric) => values.FirstOrDefault(x => x.Name == metric);
 
     [Before(Test)]
-    public async Task InitializeAsync() {
+    public async Task InitializeAsync(CancellationToken cancellationToken) {
         var testEvents = TestEvent.CreateMany(fixture.Count);
-        await fixture.Producer.Produce(fixture.Stream, testEvents, new());
+        await fixture.Producer.Produce(fixture.Stream, testEvents, new(), cancellationToken: cancellationToken);
 
-        while (fixture.Counter.Count < fixture.Count / 2) {
-            await Task.Delay(100);
+        var expectedCount = fixture.Count / 2;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(TimeSpan.FromSeconds(30));
+
+        try {
+            while (fixture.Counter.Count < expectedCount) {
+                await Task.Delay(100, cts.Token);
+            }
+        } catch (OperationCanceledException ex) when (cts.IsCancellationRequested && !cancellationToken.IsCancellationRequested) {
+            throw new TimeoutException($"Expected at least {expectedCount} consumed events within 30 seconds, but observed {fixture.Counter.Count}.", ex);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         fixture.Exporter.Collect(Timeout.Infinite);
         _values = fixture.Exporter.CollectValues();
 

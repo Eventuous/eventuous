@@ -277,7 +277,7 @@ public abstract class SqlEventStoreBase<TConnection, TTransaction>(IEventSeriali
     protected abstract bool IsConflict(Exception exception);
 
     /// <inheritdoc />
-    public async Task TruncateStream(
+    public virtual async Task TruncateStream(
             StreamName             stream,
             StreamTruncatePosition truncatePosition,
             ExpectedStreamVersion  expectedVersion,

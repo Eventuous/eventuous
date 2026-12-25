@@ -14,7 +14,7 @@ namespace Eventuous.Tests.Subscriptions;
 /// </summary>
 public class ResubscribeConcurrencyTests {
     /// <summary>
-    /// A whole page of messages fails at once, so Dropped is called once per message, all in one drop window.
+    /// A whole page is queued before any handler fails, including messages dequeued after the run fails.
     /// </summary>
     [Test]
     public async Task Burst_of_nacks_produces_a_single_resubscribe(CancellationToken ct) {
@@ -22,9 +22,10 @@ public class ResubscribeConcurrencyTests {
 
         const int messageCount = 8;
 
-        var handler = new DeferringHandler(_ => true);
+        var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler   = new BurstFailingHandler(ct);
 
-        var subscription = new PumpingSubscription(
+        await using var subscription = new PumpingSubscription(
             new() {
                 SubscriptionId            = "burst-of-nacks",
                 ThrowOnError              = true,
@@ -39,28 +40,42 @@ public class ResubscribeConcurrencyTests {
             pump: async (sub, transport, start, run) => {
                 if (transport.Index == 0) {
                     for (var i = 0; i < messageCount; i++) await sub.Deliver(run, start + (ulong)i).NoContext();
+
+                    delivered.TrySetResult();
                 }
 
                 await Task.Delay(Timeout.Infinite, run.Token).NoContext();
             }
         ) { ResubscribeDelay = TimeSpan.FromMilliseconds(500) };
 
-        await subscription.Subscribe(_ => { }, (_, _, _) => { }, ct);
+        try {
+            await subscription.Subscribe(_ => { }, (_, _, _) => { }, ct);
 
-        // All of them have to fail before the resubscribe fires, or this proves nothing about concurrent drops.
-        (await Wait.Until(() => handler.HandledCount >= messageCount, TimeSpan.FromSeconds(5)))
-            .ShouldBeTrue($"all {messageCount} messages should have been handled and nacked, got {handler.HandledCount}");
+            // Queue the whole page before a nack can cancel the pump, keeping half the messages behind the four workers.
+            try {
+                await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct).NoContext();
+            } catch (TimeoutException exception) {
+                throw new TimeoutException($"Timed out after 5 seconds waiting for the pump to queue all {messageCount} messages.", exception);
+            }
 
-        (await Wait.Until(() => subscription.SubscribeCalls > 1, TimeSpan.FromSeconds(5))).ShouldBeTrue("the subscription should have resubscribed");
+            handler.Release();
 
-        // Give any extra resubscribes scheduled by the other nacks time to show up before asserting.
-        await Task.Delay(TimeSpan.FromSeconds(1), ct);
+            (await Wait.Until(() => handler.FailedCount == messageCount, TimeSpan.FromSeconds(5)))
+                .ShouldBeTrue($"all {messageCount} queued messages should have failed, got {handler.FailedCount}");
 
-        await subscription.Unsubscribe(_ => { }, ct);
+            (await Wait.Until(() => subscription.SubscribeCalls > 1, TimeSpan.FromSeconds(5))).ShouldBeTrue("the subscription should have resubscribed");
 
-        subscription.SubscribeCalls.ShouldBe(2, "one initial subscribe plus exactly one resubscribe for the whole drop cycle");
-        logs.Count("Resubscribing").ShouldBe(1, "a burst of nacks is one drop cycle, so it gets one 'Resubscribing' line");
-        logs.Count("Dropped:").ShouldBe(1, "the drop is reported once per cycle, not once per failing message");
+            // Give any extra resubscribes scheduled by the other nacks time to show up before asserting.
+            await Task.Delay(TimeSpan.FromSeconds(1), ct);
+
+            await subscription.Unsubscribe(_ => { }, ct);
+
+            subscription.SubscribeCalls.ShouldBe(2, "one initial subscribe plus exactly one resubscribe for the whole drop cycle");
+            logs.Count("Resubscribing").ShouldBe(1, "a burst of nacks is one drop cycle, so it gets one 'Resubscribing' line");
+            logs.Count("Dropped:").ShouldBe(1, "the drop is reported once per cycle, not once per failing message");
+        } finally {
+            handler.Release();
+        }
     }
 
     /// <summary>
@@ -802,6 +817,26 @@ public class ResubscribeConcurrencyTests {
 
                 if (observed >= live) return;
             } while (Interlocked.CompareExchange(ref _maxLivePumps, live, observed) != observed);
+        }
+    }
+
+    /// <summary>
+    /// Holds all deliveries until the test releases the burst of failures.
+    /// </summary>
+    sealed class BurstFailingHandler(CancellationToken testCancellation) : BaseEventHandler {
+        readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int _failed;
+
+        public int FailedCount => Volatile.Read(ref _failed);
+
+        public void Release() => _release.TrySetResult();
+
+        public override async ValueTask<EventHandlingStatus> HandleEvent(IMessageConsumeContext context) {
+            // Queued messages must fail too, even if the first nack has already cancelled their subscription run.
+            await _release.Task.WaitAsync(testCancellation).NoContext();
+            Interlocked.Increment(ref _failed);
+
+            throw new InvalidOperationException($"Precondition not met for {context.Stream}:{context.GlobalPosition}");
         }
     }
 
