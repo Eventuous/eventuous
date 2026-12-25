@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Diagnostics.Metrics;
-using System.Net.Http;
 using Eventuous.KurrentDB.Subscriptions;
 using Eventuous.Subscriptions.Diagnostics;
 using Eventuous.Subscriptions.Registrations;

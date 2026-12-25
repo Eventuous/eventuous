@@ -2,8 +2,6 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Eventuous.KurrentDB.Subscriptions;
-using Eventuous.Subscriptions;
-using Eventuous.Subscriptions.Checkpoints;
 using KurrentDBClient = global::KurrentDB.Client.KurrentDBClient;
 using KurrentDBPersistentSubscriptionsClient = global::KurrentDB.Client.KurrentDBPersistentSubscriptionsClient;
 using KurrentDBClientSettings = global::KurrentDB.Client.KurrentDBClientSettings;
