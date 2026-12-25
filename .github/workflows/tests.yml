@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dotnet-version: [ '8.0', '9.0', '10.0' ]
+        dotnet-version: [ '8.0', '9.0', '10.0', '11.0' ]
     steps:
       -
         name: Checkout
@@ -29,6 +29,7 @@ jobs:
             8.0.x
             9.0.x
             10.0.x
+            11.0.x
       -
         name: Run tests
         run: |
@@ -119,9 +120,10 @@ jobs:
             8.0.x
             9.0.x
             10.0.x
+            11.0.x
       -
         name: Run tests
-        run: dotnet test "${{ matrix.suite.project }}" -c "Debug CI" -f net10.0
+        run: dotnet test "${{ matrix.suite.project }}" -c "Debug CI" -f net11.0
       -
         name: Upload Test Results
         if: always()
