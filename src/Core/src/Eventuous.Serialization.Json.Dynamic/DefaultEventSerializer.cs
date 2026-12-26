@@ -7,7 +7,7 @@ using static Eventuous.DeserializationResult;
 namespace Eventuous;
 
 [PublicAPI]
-public class DefaultEventSerializer : IEventSerializer {
+public class DefaultEventSerializer : IEventSerializer, IUseTypeMapper {
     const string DynamicSerializationMessage =
         "DefaultEventSerializer uses reflection-based System.Text.Json serialization. Use DefaultStaticEventSerializer with a JsonSerializerContext in trimmed or AOT applications.";
 
@@ -18,6 +18,8 @@ public class DefaultEventSerializer : IEventSerializer {
 
     readonly JsonSerializerOptions _options;
     readonly ITypeMapper           _typeMapper;
+
+    ITypeMapper IUseTypeMapper.TypeMapper => _typeMapper;
 
     [RequiresUnreferencedCode(DynamicSerializationMessage)]
     [RequiresDynamicCode(DynamicSerializationMessage)]

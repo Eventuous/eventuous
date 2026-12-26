@@ -1,34 +1,42 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 // ReSharper disable CognitiveComplexity
 
 namespace Eventuous.Shared.Generators;
 
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
-public sealed class EventUsageAnalyzer : DiagnosticAnalyzer {
+public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
     public const string DiagnosticId = "EVTC001";
 
-    static readonly DiagnosticDescriptor MissingEventTypeAttribute = new(
+    const string DeferDomainChecksOption = "eventuous_defer_event_checks";
+
+    static readonly DiagnosticDescriptor MissingEventTypeName = new(
         id: DiagnosticId,
-        title: "Event type is not decorated with [EventType]",
-        messageFormat: "Event type '{0}' is used as a domain event but isn't annotated with [EventType]",
+        title: "Event type has no registered name",
+        messageFormat: "Event type '{0}' isn't annotated with [EventType], added to a type mapper, or declared in an event map for this usage",
         category: "Eventuous",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
-        description: "Domain events should be annotated with [EventType] so they can be resolved by the type mapper."
+        description: "Events are stored under a type name. Annotate the type with [EventType], add it to a type mapper, or declare it in an event map. "
+      + "A domain event that a map only reads can be handled by a state, but it can't be stored, and subscriptions get the stored contract. "
+      + "If another project declares the event maps, set " + DeferDomainChecksOption + " = true in the global analyzer config "
+      + "to leave checking domain events to the application startup.",
+        // The reporting action needs all the registrations of the compilation
+        customTags: WellKnownDiagnosticTags.CompilationEnd
     );
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => [MissingEventTypeAttribute];
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => [MissingEventTypeName, EventMapNameConflict, StreamHelperIgnoresDeclaration];
 
     public override void Initialize(AnalysisContext context) {
-        context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
+        // Registrations in generated code count, but nothing is reported there
+        context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.Analyze);
         context.EnableConcurrentExecution();
 
         context.RegisterCompilationStartAction(compilationContext => {
@@ -36,14 +44,23 @@ public sealed class EventUsageAnalyzer : DiagnosticAnalyzer {
             var compilation = compilationContext.Compilation;
             var knownTypes = new KnownTypeSymbols(compilation);
 
+            RegisterStreamHelperCheck(compilationContext, knownTypes);
+
             // Without these two, annotations and explicit registrations cannot be checked,
-            // so any diagnostic would be an unverifiable false positive — stay silent instead
+            // so any diagnostic about event types would be an unverifiable false positive — stay silent instead
             if (knownTypes.EventTypeAttribute == null || knownTypes.TypeMapper == null) return;
 
-            compilationContext.RegisterOperationAction(ctx => AnalyzeInvocation(ctx, knownTypes), OperationKind.Invocation);
-            compilationContext.RegisterOperationAction(ctx => AnalyzeObjectCreation(ctx, knownTypes), OperationKind.ObjectCreation);
+            var events = new EventTypes(knownTypes, ShouldDeferDomainChecks(compilationContext.Options));
+
+            compilationContext.RegisterOperationAction(ctx => AnalyzeInvocation(ctx, knownTypes, events), OperationKind.Invocation);
+            compilationContext.RegisterOperationAction(ctx => AnalyzeObjectCreation(ctx, knownTypes, events), OperationKind.ObjectCreation);
+            compilationContext.RegisterCompilationEndAction(events.ReportMissingNames);
         });
     }
+
+    static bool ShouldDeferDomainChecks(AnalyzerOptions options)
+        => options.AnalyzerConfigOptionsProvider.GlobalOptions.TryGetValue(DeferDomainChecksOption, out var value)
+        && string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Cache of well-known type symbols resolved from the compilation.
@@ -52,15 +69,19 @@ public sealed class EventUsageAnalyzer : DiagnosticAnalyzer {
     /// are pinned by tests against the real Eventuous assemblies.
     /// </summary>
     sealed class KnownTypeSymbols(Compilation compilation) {
-        public INamedTypeSymbol? EventTypeAttribute      { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.EventTypeAttribute);
-        public INamedTypeSymbol? TypeMapper              { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.TypeMapper);
-        public INamedTypeSymbol? Aggregate               { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.Aggregate);
-        public INamedTypeSymbol? State                   { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.State);
-        public INamedTypeSymbol? CommandHandlerBuilder   { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.CommandHandlerBuilder);
-        public INamedTypeSymbol? IDefineExecution        { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.IDefineExecution);
-        public INamedTypeSymbol? ICommandHandlerBuilder  { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.ICommandHandlerBuilder);
-        public INamedTypeSymbol? IDefineStoreOrExecution { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.IDefineStoreOrExecution);
-        public INamedTypeSymbol? BaseEventHandler        { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.BaseEventHandler);
+        public INamedTypeSymbol? EventTypeAttribute       { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.EventTypeAttribute);
+        public INamedTypeSymbol? TypeMapper               { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.TypeMapper);
+        public INamedTypeSymbol? Aggregate                { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.Aggregate);
+        public INamedTypeSymbol? State                    { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.State);
+        public INamedTypeSymbol? CommandHandlerBuilder    { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.CommandHandlerBuilder);
+        public INamedTypeSymbol? IDefineExecution         { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.IDefineExecution);
+        public INamedTypeSymbol? ICommandHandlerBuilder   { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.ICommandHandlerBuilder);
+        public INamedTypeSymbol? IDefineStoreOrExecution  { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.IDefineStoreOrExecution);
+        public INamedTypeSymbol? BaseEventHandler         { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.BaseEventHandler);
+        public INamedTypeSymbol? EventMap                 { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.EventMap);
+        public INamedTypeSymbol? EventMapBuilder          { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.EventMapBuilder);
+        public INamedTypeSymbol? FunctionalCommandService { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.FunctionalCommandService);
+        public INamedTypeSymbol? StreamBuilder            { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.StreamBuilder);
 
         // GetTypeByMetadataName returns null not only when the type is missing but also when more than
         // one referenced assembly defines it; in the ambiguous case pick the single accessible candidate
@@ -84,54 +105,105 @@ public sealed class EventUsageAnalyzer : DiagnosticAnalyzer {
         }
     }
 
-    static ImmutableHashSet<ITypeSymbol> GetExplicitRegistrations(OperationAnalysisContext ctx, KnownTypeSymbols knownTypes) {
-        var model = ctx.Operation.SemanticModel;
-        if (model == null || knownTypes.TypeMapper == null) return ImmutableHashSet<ITypeSymbol>.Empty;
-        var root = ctx.Operation.Syntax.SyntaxTree.GetRoot();
-        var set = ImmutableHashSet.CreateBuilder<ITypeSymbol>(SymbolEqualityComparer.Default);
+    enum UsageKind {
+        /// <summary>A domain event to be stored</summary>
+        Write,
+        /// <summary>A domain event handled by a state</summary>
+        Replay,
+        /// <summary>A stored contract handled by a subscription</summary>
+        Subscription,
+    }
 
-        foreach (var invSyntax in root.DescendantNodes().OfType<InvocationExpressionSyntax>()) {
-            if (model.GetOperation(invSyntax) is not IInvocationOperation op) continue;
-            var m = op.TargetMethod;
+    readonly struct Usage(ITypeSymbol type, UsageKind kind, Location location) {
+        public ITypeSymbol Type     { get; } = type;
+        public UsageKind   Kind     { get; } = kind;
+        public Location    Location { get; } = location;
+    }
 
-            if (m.Name != "AddType") continue;
-            if (!SymbolEqualityComparer.Default.Equals(m.ContainingType, knownTypes.TypeMapper)) continue;
+    /// <summary>
+    /// A rule declared by <c>EventMapBuilder</c>. The stored and domain types are the same if the event is stored as is.
+    /// </summary>
+    readonly struct EventMapRule(ITypeSymbol storedType, ITypeSymbol domainType, bool isWritten, bool hasName) {
+        public ITypeSymbol StoredType { get; } = storedType;
+        public ITypeSymbol DomainType { get; } = domainType;
+        public bool        IsWritten  { get; } = isWritten;
+        /// <summary>Without a name, the stored contract must get it elsewhere</summary>
+        public bool        HasName    { get; } = hasName;
+    }
 
-            if (m.TypeArguments.Length == 1) {
-                set.Add(m.TypeArguments[0]);
-                continue;
-            }
+    /// <summary>
+    /// Registrations and usages of event types in one compilation. Collected concurrently, and matched when the compilation ends.
+    /// It isn't known which event map a host selects, so any of them counts.
+    /// </summary>
+    sealed class EventTypes(KnownTypeSymbols knownTypes, bool deferDomainChecks) {
+        readonly ConcurrentDictionary<ITypeSymbol, bool> _named   = new(SymbolEqualityComparer.Default);
+        readonly ConcurrentDictionary<ITypeSymbol, bool> _stored  = new(SymbolEqualityComparer.Default);
+        readonly ConcurrentDictionary<ITypeSymbol, bool> _written = new(SymbolEqualityComparer.Default);
+        readonly ConcurrentDictionary<ITypeSymbol, bool> _read    = new(SymbolEqualityComparer.Default);
+        readonly ConcurrentBag<Usage>                    _usages  = [];
 
-            if (op.Arguments.Length > 0 && op.Arguments[0].Value is ITypeOfOperation typeOfOp) {
-                set.Add(typeOfOp.TypeOperand);
+        public void AddNamedType(ITypeSymbol type) => _named.TryAdd(type, true);
+
+        public void AddRule(EventMapRule rule) {
+            if (rule.HasName) AddNamedType(rule.StoredType);
+            _stored.TryAdd(rule.StoredType, true);
+            (rule.IsWritten ? _written : _read).TryAdd(rule.DomainType, true);
+        }
+
+        public void AddUsage(ITypeSymbol? type, UsageKind kind, SyntaxNode syntax) {
+            if (deferDomainChecks && kind != UsageKind.Subscription) return;
+            if (type == null || !IsConcreteEvent(type) || GetEventTypeAttribute(type, knownTypes) != null) return;
+
+            _usages.Add(new(type, kind, syntax.GetLocation()));
+        }
+
+        public void ReportMissingNames(CompilationAnalysisContext ctx) {
+            // An event passed to State.When inside an Act handler is found twice in the same place
+            var reported = new HashSet<Location>();
+
+            foreach (var usage in _usages) {
+                if (IsCovered(usage) || !reported.Add(usage.Location)) continue;
+
+                ctx.ReportDiagnostic(Diagnostic.Create(MissingEventTypeName, usage.Location, usage.Type.ToDisplayString()));
             }
         }
 
-        return set.ToImmutable();
+        bool IsCovered(Usage usage)
+            => _named.ContainsKey(usage.Type)
+            || usage.Kind switch {
+                UsageKind.Write  => _written.ContainsKey(usage.Type) || _stored.ContainsKey(usage.Type),
+                UsageKind.Replay => _written.ContainsKey(usage.Type) || _stored.ContainsKey(usage.Type) || _read.ContainsKey(usage.Type),
+                _                => false,
+            };
     }
 
-    static bool IsExplicitlyRegistered(ITypeSymbol type, OperationAnalysisContext ctx, KnownTypeSymbols knownTypes) {
-        var set = GetExplicitRegistrations(ctx, knownTypes);
-        return set.Contains(type);
-    }
-
-    static void AnalyzeInvocation(OperationAnalysisContext ctx, KnownTypeSymbols knownTypes) {
+    static void AnalyzeInvocation(OperationAnalysisContext ctx, KnownTypeSymbols knownTypes, EventTypes events) {
         if (ctx.Operation is not IInvocationOperation inv) return;
 
         var method = inv.TargetMethod;
 
+        if (GetExplicitlyRegisteredType(inv, knownTypes) is { } registeredType) {
+            events.AddNamedType(registeredType);
+
+            return;
+        }
+
+        if (GetEventMapRule(method, knownTypes) is { } rule) {
+            events.AddRule(rule);
+
+            return;
+        }
+
+        if (IsEventMapCreate(method, knownTypes)) {
+            ReportNameConflicts(ctx, inv, knownTypes);
+
+            return;
+        }
+
         switch (method) {
             // Case 1: Aggregate<T>.Apply<TEvent>(TEvent evt)
             case { Name: "Apply", TypeArguments.Length: 1, Parameters.Length: 1 }: {
-                var containing = method.ContainingType;
-
-                if (IsAggregate(containing, knownTypes)) {
-                    var eventType = method.TypeArguments[0];
-
-                    if (IsConcreteEvent(eventType) && !HasEventTypeAttribute(eventType, knownTypes) && !IsExplicitlyRegistered(eventType, ctx, knownTypes)) {
-                        ctx.ReportDiagnostic(Diagnostic.Create(MissingEventTypeAttribute, inv.Syntax.GetLocation(), eventType.ToDisplayString()));
-                    }
-                }
+                if (IsAggregate(method.ContainingType, knownTypes)) events.AddUsage(method.TypeArguments[0], UsageKind.Write, inv.Syntax);
 
                 return;
             }
@@ -150,25 +222,20 @@ public sealed class EventUsageAnalyzer : DiagnosticAnalyzer {
                     _                                                    => arg?.Type
                 };
 
-                if (eventType != null && IsConcreteEvent(eventType) && !HasEventTypeAttribute(eventType, knownTypes) && !IsExplicitlyRegistered(eventType, ctx, knownTypes)) {
-                    var location = arg?.Syntax.GetLocation() ?? inv.Syntax.GetLocation();
-                    ctx.ReportDiagnostic(Diagnostic.Create(MissingEventTypeAttribute, location, eventType.ToDisplayString()));
-                }
+                events.AddUsage(eventType, UsageKind.Replay, arg?.Syntax ?? inv.Syntax);
 
                 return;
             }
             // Case 1c: State<T>.On<TEvent>(...) handler registrations
             case { Name: "On", TypeArguments.Length: 1 } when IsState(method.ContainingType, knownTypes):
-            // Case 1d: EventHandler.On<T>(...) handler registrations
-            case { Name: "On", TypeArguments.Length: 1 } when IsEventHandler(method.ContainingType, knownTypes): {
-                var eventType = method.TypeArguments[0];
-
-                if (IsConcreteEvent(eventType) && !HasEventTypeAttribute(eventType, knownTypes) && !IsExplicitlyRegistered(eventType, ctx, knownTypes)) {
-                    ctx.ReportDiagnostic(Diagnostic.Create(MissingEventTypeAttribute, inv.Syntax.GetLocation(), eventType.ToDisplayString()));
-                }
+                events.AddUsage(method.TypeArguments[0], UsageKind.Replay, inv.Syntax);
 
                 return;
-            }
+            // Case 1d: EventHandler.On<T>(...) handler registrations
+            case { Name: "On", TypeArguments.Length: 1 } when IsEventHandler(method.ContainingType, knownTypes):
+                events.AddUsage(method.TypeArguments[0], UsageKind.Subscription, inv.Syntax);
+
+                return;
         }
 
         // Case 2: Functional service: Act/ActAsync handlers
@@ -176,56 +243,122 @@ public sealed class EventUsageAnalyzer : DiagnosticAnalyzer {
             // Heuristic: only consider the overloads that accept a delegate and are defined in CommandHandlerBuilder interfaces/classes
             if (!IsFunctionalServiceAct(method, knownTypes)) return;
 
-            // If the argument is a lambda, analyze its body for created event instances.
-            // Lambdas passed as delegate arguments surface as IDelegateCreationOperation, possibly wrapped in a conversion.
-            foreach (var value in inv.Arguments.Select(arg => arg.Value)) {
-                var lambda = value switch {
-                    IAnonymousFunctionOperation anon                                                              => anon,
-                    IDelegateCreationOperation { Target: IAnonymousFunctionOperation anon }                       => anon,
-                    IConversionOperation { Operand: IAnonymousFunctionOperation anon }                            => anon,
-                    IConversionOperation { Operand: IDelegateCreationOperation { Target: IAnonymousFunctionOperation anon } } => anon,
-                    _                                                                                             => null
-                };
-
-                if (lambda != null) AnalyzeDelegateBodyForEventCreations(ctx, lambda.Body, knownTypes);
+            foreach (var arg in inv.Arguments) {
+                if (GetLambda(arg.Value) is { } lambda) AnalyzeDelegateBodyForEventCreations(lambda.Body, events);
             }
         }
     }
 
-    static void AnalyzeDelegateBodyForEventCreations(OperationAnalysisContext ctx, IBlockOperation? body, KnownTypeSymbols knownTypes) {
+    // Lambdas passed as delegate arguments surface as IDelegateCreationOperation, possibly wrapped in a conversion
+    static IAnonymousFunctionOperation? GetLambda(IOperation value)
+        => value switch {
+            IAnonymousFunctionOperation anon                                                                         => anon,
+            IDelegateCreationOperation { Target: IAnonymousFunctionOperation anon }                                  => anon,
+            IConversionOperation { Operand: IAnonymousFunctionOperation anon }                                       => anon,
+            IConversionOperation { Operand: IDelegateCreationOperation { Target: IAnonymousFunctionOperation anon } } => anon,
+            _                                                                                                        => null
+        };
+
+    // Finds event instances created in the body of a command handler
+    static void AnalyzeDelegateBodyForEventCreations(IBlockOperation? body, EventTypes events) {
         if (body is null) return;
 
         foreach (var op in body.Descendants()) {
-            if (op is IObjectCreationOperation create) {
-                var created = create.Type;
-
-                if (created != null && IsConcreteEvent(created) && !HasEventTypeAttribute(created, knownTypes) && !IsExplicitlyRegistered(created, ctx, knownTypes)) {
-                    ctx.ReportDiagnostic(Diagnostic.Create(MissingEventTypeAttribute, create.Syntax.GetLocation(), created.ToDisplayString()));
-                }
-            }
+            if (op is IObjectCreationOperation create && IsEventCreation(create)) events.AddUsage(create.Type, UsageKind.Write, create.Syntax);
         }
     }
 
-    static void AnalyzeObjectCreation(OperationAnalysisContext ctx, KnownTypeSymbols knownTypes) {
+    static ITypeSymbol? GetExplicitlyRegisteredType(IInvocationOperation inv, KnownTypeSymbols knownTypes) {
+        var method = inv.TargetMethod;
+
+        if (method.Name != "AddType" || !SymbolEqualityComparer.Default.Equals(method.ContainingType, knownTypes.TypeMapper)) return null;
+
+        return method.TypeArguments.Length == 1
+            ? method.TypeArguments[0]
+            : inv.Arguments.Select(x => x.Value).OfType<ITypeOfOperation>().FirstOrDefault()?.TypeOperand;
+    }
+
+    static EventMapRule? GetEventMapRule(IMethodSymbol method, KnownTypeSymbols knownTypes) {
+        if (!SymbolEqualityComparer.Default.Equals(method.ContainingType, knownTypes.EventMapBuilder)) return null;
+
+        var types   = method.TypeArguments;
+        var hasName = method.Parameters.Any(x => x.Type.SpecialType == SpecialType.System_String);
+
+        return (method.Name, types.Length) switch {
+            ("Map", 1)  => new(types[0], types[0], isWritten: true, hasName),
+            ("Map", 2)  => new(types[1], types[0], isWritten: true, hasName),
+            ("Read", 2) => new(types[0], types[1], isWritten: false, hasName),
+            _           => null
+        };
+    }
+
+    static void AnalyzeObjectCreation(OperationAnalysisContext ctx, KnownTypeSymbols knownTypes, EventTypes events) {
         // Global safety net for method groups passed into Act where we couldn't traverse the body via the invocation site.
         // If the object creation is within a method that appears to be an Act handler (returns NewEvents/ IEnumerable<object>), warn.
         if (ctx.Operation is not IObjectCreationOperation create) return;
 
-        var created = create.Type;
-
-        if (created is null || !IsConcreteEvent(created)) return;
-
-        var method = GetEnclosingMethod(ctx.Operation);
-
-        if (method == null) return;
+        // This runs for all the code in the project, so the cheap check goes first
+        if (GetEnclosingMethod(create) is not { } method || !ReturnsNewEvents(method)) return;
 
         // Creations inside lambdas passed to Act/ActAsync are reported by the invocation traversal; skip them here
-        if (ReturnsNewEvents(method) && !IsWithinFunctionalActInvocation(create, knownTypes)) {
-            if (!HasEventTypeAttribute(created, knownTypes) && !IsExplicitlyRegistered(created, ctx, knownTypes)) {
-                ctx.ReportDiagnostic(Diagnostic.Create(MissingEventTypeAttribute, create.Syntax.GetLocation(), created.ToDisplayString()));
-            }
+        if (!IsWithinFunctionalActInvocation(create, knownTypes) && IsEventCreation(create)) {
+            events.AddUsage(create.Type, UsageKind.Write, create.Syntax);
         }
     }
+
+    static bool IsEventCreation(IObjectCreationOperation create) => IsEvent(create) && !IsPartOfEvent(create);
+
+    static bool IsEvent(IObjectCreationOperation create) => create.Type is { } type && IsConcreteEvent(type) && !IsBatch(create, type);
+
+    // A collection supplies the events, unless it's used as one of them
+    static bool IsBatch(IObjectCreationOperation create, ITypeSymbol type)
+        => IsCollection(type) && !GetUses(create).Any(x => x.Type is { SpecialType: SpecialType.System_Object });
+
+    // An object created in the arguments or the initializer of an event is its value, such as Money in new Deposited(new Money(5)).
+    // The value can also be in a local variable or a collection first. If it's used anywhere else, it can be an event.
+    static bool IsPartOfEvent(IOperation value) => GetUses(value).All(IsInsideEvent);
+
+    static bool IsInsideEvent(IOperation value) {
+        for (var p = value.Parent; p is not (null or IAnonymousFunctionOperation or ILocalFunctionOperation); p = p.Parent) {
+            switch (p) {
+                case IObjectCreationOperation create when IsEvent(create):
+                    return true;
+                case IObjectCreationOperation or IArrayCreationOperation:
+                    return IsPartOfEvent(p);
+            }
+        }
+
+        return false;
+    }
+
+    // Follows the value through conversions, branches and local variables to where it's used
+    static IEnumerable<IOperation> GetUses(IOperation value) {
+        while (IsSameValue(value, value.Parent)) value = value.Parent!;
+
+        if (value.Parent is not IVariableInitializerOperation { Parent: IVariableDeclaratorOperation { Symbol: var local } }) return [value];
+
+        var root = value;
+
+        while (root.Parent != null) root = root.Parent;
+
+        var references = root.Descendants()
+            .OfType<ILocalReferenceOperation>()
+            .Where(x => SymbolEqualityComparer.Default.Equals(x.Local, local))
+            .ToArray();
+
+        return references.Length == 0 ? [value] : references.SelectMany(GetUses);
+    }
+
+    static bool IsSameValue(IOperation value, IOperation? parent)
+        => parent switch {
+            IConversionOperation or IParenthesizedOperation or ICoalesceOperation => true,
+            IConditionalOperation conditional                                     => conditional.Condition != value && conditional.Type != null,
+            ISwitchExpressionArmOperation arm                                     => arm.Value == value,
+            ISwitchExpressionOperation switchExpression                           => switchExpression.Value != value,
+            _                                                                     => false,
+        };
+
+    static bool IsCollection(ITypeSymbol type) => type.AllInterfaces.Any(x => x.SpecialType == SpecialType.System_Collections_IEnumerable);
 
     static bool IsWithinFunctionalActInvocation(IOperation op, KnownTypeSymbols knownTypes) {
         for (var p = op.Parent; p != null; p = p.Parent) {
@@ -322,7 +455,6 @@ public sealed class EventUsageAnalyzer : DiagnosticAnalyzer {
         return false;
     }
 
-    static bool HasEventTypeAttribute(ITypeSymbol type, KnownTypeSymbols knownTypes)
-        => knownTypes.EventTypeAttribute != null
-        && type.GetAttributes().Any(a => SymbolEqualityComparer.Default.Equals(a.AttributeClass, knownTypes.EventTypeAttribute));
+    static AttributeData? GetEventTypeAttribute(ITypeSymbol type, KnownTypeSymbols knownTypes)
+        => type.GetAttributes().FirstOrDefault(a => SymbolEqualityComparer.Default.Equals(a.AttributeClass, knownTypes.EventTypeAttribute));
 }

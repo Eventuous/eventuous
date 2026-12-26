@@ -8,13 +8,15 @@ using static Eventuous.DeserializationResult;
 namespace Eventuous;
 
 [PublicAPI]
-public class DefaultStaticEventSerializer(JsonSerializerContext context, ITypeMapper? typeMapper = null) : IEventSerializer {
+public class DefaultStaticEventSerializer(JsonSerializerContext context, ITypeMapper? typeMapper = null) : IEventSerializer, IUseTypeMapper {
     // Failure results are immutable, so one instance per error kind is shared instead of allocating per event
     static readonly FailedToDeserialize UnknownType         = new(DeserializationError.UnknownType);
     static readonly FailedToDeserialize ContentTypeMismatch = new(DeserializationError.ContentTypeMismatch);
     static readonly FailedToDeserialize PayloadEmpty        = new(DeserializationError.PayloadEmpty);
 
     readonly ITypeMapper _typeMapper = typeMapper ?? TypeMap.Instance;
+
+    ITypeMapper IUseTypeMapper.TypeMapper => _typeMapper;
 
     public DeserializationResult DeserializeEvent(ReadOnlySpan<byte> data, string eventType, string contentType) {
         var typeMapped = _typeMapper.TryGetType(eventType, out var dataType);

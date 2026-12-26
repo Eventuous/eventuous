@@ -1,12 +1,9 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using Eventuous.Shared.Generators;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.Diagnostics;
+using static Eventuous.Tests.Shared.Analyzers.AnalyzerRunner;
 
 namespace Eventuous.Tests.Shared.Analyzers;
 
@@ -17,9 +14,8 @@ public class Analyzer_Ev001_Tests {
         var source = LoadAnalyzedSource();
 
         var compilation = CreateCompilation(source);
-        var analyzer    = new EventUsageAnalyzer();
 
-        var diagnostics = await GetAnalyzerDiagnosticsAsync(compilation, analyzer);
+        var diagnostics = await GetAnalyzerDiagnostics(compilation);
 
         // We expect at least three EV001 diagnostics:
         // - State<TestState>.On<Events.RoomBooked>(...)
@@ -40,9 +36,8 @@ public class Analyzer_Ev001_Tests {
         var source = LoadAnalyzedSource();
 
         var compilation = CreateCompilation(source);
-        var analyzer    = new EventUsageAnalyzer();
 
-        var diagnostics = await GetAnalyzerDiagnosticsAsync(compilation, analyzer);
+        var diagnostics = await GetAnalyzerDiagnostics(compilation);
 
         var objectDiagnostics = diagnostics.Where(d => d.GetMessage().Contains("'object'")).ToArray();
 
@@ -56,9 +51,8 @@ public class Analyzer_Ev001_Tests {
         var source = LoadAnalyzedSource();
 
         var compilation = CreateCompilation(source);
-        var analyzer    = new EventUsageAnalyzer();
 
-        var diagnostics = await GetAnalyzerDiagnosticsAsync(compilation, analyzer);
+        var diagnostics = await GetAnalyzerDiagnostics(compilation);
 
         await Assert.That(diagnostics.Any(d => d.GetMessage().Contains("BookingCancelled"))).IsTrue();
     }
@@ -70,9 +64,8 @@ public class Analyzer_Ev001_Tests {
         var source = LoadAnalyzedSource();
 
         var compilation = CreateCompilation(source);
-        var analyzer    = new EventUsageAnalyzer();
 
-        var diagnostics = await GetAnalyzerDiagnosticsAsync(compilation, analyzer);
+        var diagnostics = await GetAnalyzerDiagnostics(compilation);
 
         await Assert.That(diagnostics.Any(d => d.GetMessage().Contains("RoomRegistered"))).IsFalse();
     }
@@ -83,9 +76,8 @@ public class Analyzer_Ev001_Tests {
         var source = LoadAnalyzedSource();
 
         var compilation = CreateCompilation(source);
-        var analyzer    = new EventUsageAnalyzer();
 
-        var diagnostics = await GetAnalyzerDiagnosticsAsync(compilation, analyzer);
+        var diagnostics = await GetAnalyzerDiagnostics(compilation);
 
         await Assert.That(diagnostics.Any(d => d.GetMessage().Contains("List"))).IsFalse();
     }
@@ -96,11 +88,79 @@ public class Analyzer_Ev001_Tests {
         var source = LoadAnalyzedSource();
 
         var compilation = CreateCompilation(source);
-        var analyzer    = new EventUsageAnalyzer();
 
-        var diagnostics = await GetAnalyzerDiagnosticsAsync(compilation, analyzer);
+        var diagnostics = await GetAnalyzerDiagnostics(compilation);
 
         await Assert.That(diagnostics.Count(d => d.GetMessage().Contains("TableBooked"))).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("new object[] { new Deposited(new Money(5)) }")]
+    [Arguments("new object[] { new Deposited(new Money(5)) { Fee = new Money(1) } }")]
+    [Arguments("new object[] { new Deposited(new Money(5)) { Notes = new List<Note> { new Note(new Money(1)) } } }")]
+    [Arguments("new List<object> { new Deposited(new Money(5)) }")]
+    public async Task Should_warn_only_for_event_that_contains_value_objects(string events) {
+        var expected = events[events.IndexOf("new Deposited", StringComparison.Ordinal)..^2];
+
+        await AssertFindings([CreateService($"_ => {events}")], new Finding(EventUsageAnalyzer.DiagnosticId, "Deposited", expected));
+        await AssertFindings([CreateService("Handle", $"return {events};")], new Finding(EventUsageAnalyzer.DiagnosticId, "Deposited", expected));
+    }
+
+    [Test]
+    [Arguments("var price = new Money(5); return new object[] { new Deposited(price) };", "new Deposited(price)")]
+    [Arguments("var price = new Money(5); return new object[] { new Deposited(default) { Fee = price } };", "new Deposited(default) { Fee = price }")]
+    [Arguments("var price = cmd.Amount > 5 ? new Money(0) : new Money(5); return new object[] { new Deposited(price) };", "new Deposited(price)")]
+    [Arguments("var price = cmd.Amount switch { 0 => new Money(0), _ => new Money(5) }; return new object[] { new Deposited(price) };", "new Deposited(price)")]
+    [Arguments("var price = new Money(5); var same = price; return new object[] { new Deposited(same) };", "new Deposited(same)")]
+    [Arguments("var notes = new List<Note> { new Note(new Money(1)) }; return new object[] { new Deposited(default) { Notes = notes } };", "new Deposited(default) { Notes = notes }")]
+    [Arguments("var deposited = new Deposited(new Money(5)); return new object[] { deposited };", "new Deposited(new Money(5))")]
+    [Arguments("return new EventBatch { new Deposited(new Money(5)) };", "new Deposited(new Money(5))")]
+    [Arguments("var batch = new EventBatch { new Deposited(new Money(5)) }; return batch;", "new Deposited(new Money(5))")]
+    public async Task Should_warn_only_for_event_when_values_and_collections_are_separate(string body, string expected) {
+        const string batch = "public class EventBatch : System.Collections.Generic.List<object>;";
+
+        var finding = new Finding(EventUsageAnalyzer.DiagnosticId, "Deposited", expected);
+
+        await AssertFindings([CreateService($"cmd => {{ {body} }}"), batch], finding);
+        await AssertFindings([CreateService("Handle", body), batch], finding);
+    }
+
+    [Test]
+    [Arguments("return new object[] { new NotesAdded { new Note(new Money(1)) } };")]
+    [Arguments("return new List<object> { new NotesAdded { new Note(new Money(1)) } };")]
+    [Arguments("var added = new NotesAdded { new Note(new Money(1)) }; return new object[] { added };")]
+    [Arguments("var notes = new List<object>(); notes.Add(new NotesAdded { new Note(new Money(1)) }); return notes;")]
+    public async Task Should_warn_for_collection_used_as_event(string body) {
+        const string type = "public class NotesAdded : System.Collections.Generic.List<Note>;";
+
+        var finding = new Finding(EventUsageAnalyzer.DiagnosticId, "NotesAdded", "new NotesAdded { new Note(new Money(1)) }");
+
+        await AssertFindings([CreateService($"_ => {{ {body} }}"), type], finding);
+        await AssertFindings([CreateService("Handle", body), type], finding);
+    }
+
+    [Test]
+    public async Task Should_warn_for_value_that_is_also_returned() {
+        const string body = "{ var price = new Money(5); return new object[] { new Deposited(price), price }; }";
+
+        await AssertFindings(
+            [CreateService($"_ => {body}")],
+            new Finding(EventUsageAnalyzer.DiagnosticId, "Money", "new Money(5)"),
+            new Finding(EventUsageAnalyzer.DiagnosticId, "Deposited", "new Deposited(price)")
+        );
+    }
+
+    [Test]
+    public async Task Should_warn_for_event_created_by_function_passed_to_another_creation() {
+        const string events = "new object[] { new Lazy(() => new object[] { new Deposited(default) }) }";
+
+        Finding[] expected = [
+            new(EventUsageAnalyzer.DiagnosticId, "Lazy", "new Lazy(() => new object[] { new Deposited(default) })"),
+            new(EventUsageAnalyzer.DiagnosticId, "Deposited", "new Deposited(default)"),
+        ];
+
+        await AssertFindings([CreateService($"_ => {events}")], expected);
+        await AssertFindings([CreateService("Handle", $"return {events};")], expected);
     }
 
     [Test]
@@ -110,9 +170,8 @@ public class Analyzer_Ev001_Tests {
         var source = LoadAnalyzedSource();
 
         var compilation = CreateCompilation(source, includeSharedAssembly: false);
-        var analyzer    = new EventUsageAnalyzer();
 
-        var diagnostics = await GetAnalyzerDiagnosticsAsync(compilation, analyzer, allowCompilationErrors: true);
+        var diagnostics = await GetAnalyzerDiagnostics(compilation, allowCompilationErrors: true);
 
         await Assert.That(diagnostics.Length).IsEqualTo(0);
     }
@@ -128,60 +187,32 @@ public class Analyzer_Ev001_Tests {
         await Assert.That(unresolved).IsEmpty();
     }
 
-    static async Task<Diagnostic[]> GetAnalyzerDiagnosticsAsync(Compilation compilation, EventUsageAnalyzer analyzer, bool allowCompilationErrors = false) {
-        if (!allowCompilationErrors) {
-            var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
-            await Assert.That(errors).IsEmpty();
-        }
+    // The handler is a lambda, or the name of the local function that has the given body
+    static string CreateService(string handler, string body = "return new object[0];")
+        => $$"""
+             using System;
+             using System.Collections.Generic;
+             using Eventuous;
 
-        var withAnalyzers = compilation.WithAnalyzers([analyzer]);
-        var diagnostics   = await withAnalyzers.GetAnalyzerDiagnosticsAsync().ConfigureAwait(false);
+             public readonly record struct Money(decimal Value);
+             public record Note(Money Price);
+             public record Deposited(Money Amount) { public Money Fee { get; init; } public List<Note> Notes { get; init; } }
+             public record Lazy(Func<object[]> Create);
+             public record Deposit(decimal Amount);
+             public record AccountState : State<AccountState>;
 
-        // Fail on unexpected diagnostics, including analyzer failures such as AD0001.
-        await Assert.That(diagnostics.Where(d => d.Id != EventUsageAnalyzer.DiagnosticId)).IsEmpty();
-        return [.. diagnostics];
-    }
+             public class AccountService : CommandService<AccountState> {
+                 public AccountService(IEventStore store) : base(store) {
+                     On<Deposit>().InState(ExpectedState.New).GetStream(_ => new StreamName("Account-42")).Act({{handler}});
+
+                     static IEnumerable<object> Handle(Deposit cmd) { {{body}} }
+                 }
+             }
+             """;
 
     static string LoadAnalyzedSource([CallerFilePath] string? caller = null) {
         var dir = Path.GetDirectoryName(caller!)!;
         var path = Path.Combine(dir, "Analyzed.cs");
         return File.ReadAllText(path);
-    }
-
-    static CSharpCompilation CreateCompilation(string source, bool includeSharedAssembly = true) {
-        var syntaxTree = CSharpSyntaxTree.ParseText(source, new(LanguageVersion.Preview));
-
-        var refs = new List<MetadataReference> {
-            MetadataReference.CreateFromFile(typeof(object).GetTypeInfo().Assembly.Location),
-            MetadataReference.CreateFromFile(typeof(Enumerable).GetTypeInfo().Assembly.Location),
-            MetadataReference.CreateFromFile(typeof(State<>).Assembly.Location),
-            MetadataReference.CreateFromFile(typeof(Aggregate<>).Assembly.Location),
-            MetadataReference.CreateFromFile(typeof(JetBrains.Annotations.UsedImplicitlyAttribute).Assembly.Location)
-        };
-
-        if (includeSharedAssembly) {
-            refs.Add(MetadataReference.CreateFromFile(typeof(EventTypeAttribute).Assembly.Location));
-            refs.Add(MetadataReference.CreateFromFile(typeof(Eventuous.Subscriptions.EventHandler).Assembly.Location));
-            refs.Add(MetadataReference.CreateFromFile(typeof(ExpectedState).Assembly.Location));
-            refs.Add(MetadataReference.CreateFromFile(typeof(IEventStore).Assembly.Location));
-        }
-
-        // Add runtime assemblies to resolve core types (DateTime, ValueTask, etc.)
-        var runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
-        refs.AddRange(Directory.GetFiles(runtimeDir, "System.*.dll").Select(dll => MetadataReference.CreateFromFile(dll)).Cast<MetadataReference>());
-
-        refs.Add(MetadataReference.CreateFromFile(Path.Combine(runtimeDir, "netstandard.dll")));
-
-        var compilation = CSharpCompilation.Create(
-            assemblyName: "Analyzer_Ev001_Tests_Assembly",
-            syntaxTrees: [syntaxTree],
-            references: refs,
-            options: new(OutputKind.DynamicallyLinkedLibrary,
-                optimizationLevel: OptimizationLevel.Debug,
-                specificDiagnosticOptions: [new("CS1701", ReportDiagnostic.Suppress)]
-            )
-        );
-
-        return compilation;
     }
 }

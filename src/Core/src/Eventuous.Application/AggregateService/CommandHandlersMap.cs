@@ -13,8 +13,7 @@ record RegisteredHandler<TAggregate, TState, TId>(
         ExpectedState                            ExpectedState,
         GetIdFromUntypedCommand<TId>             GetId,
         HandleUntypedCommand<TAggregate, TState> Handler,
-        ResolveReaderFromCommand                 ResolveReader,
-        ResolveWriterFromCommand                 ResolveWriter,
+        ResolveEndpointsFromCommand              ResolveEndpoints,
         AmendEventFromCommand?                   AmendEvent
     ) where TAggregate : Aggregate<TState> where TId : Id where TState : State<TState>, new() {
     public AmendAppend? AmendAppend { get; set; }

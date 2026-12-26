@@ -13,15 +13,19 @@ namespace Eventuous.Shared.Generators;
 /// it against the current Eventuous assemblies, so renaming a type fails CI in the same change.
 /// </summary>
 public static class WellKnownTypeNames {
-    public const string EventTypeAttribute      = Constants.EventTypeAttrFqcn;
-    public const string TypeMapper              = $"{Constants.BaseNamespace}.TypeMapper";
-    public const string Aggregate               = $"{Constants.BaseNamespace}.Aggregate`1";
-    public const string State                   = $"{Constants.BaseNamespace}.State`1";
-    public const string CommandHandlerBuilder   = $"{Constants.BaseNamespace}.CommandHandlerBuilder`2";
-    public const string IDefineExecution        = $"{Constants.BaseNamespace}.IDefineExecution`2";
-    public const string ICommandHandlerBuilder  = $"{Constants.BaseNamespace}.ICommandHandlerBuilder`2";
-    public const string IDefineStoreOrExecution = $"{Constants.BaseNamespace}.IDefineStoreOrExecution`2";
-    public const string BaseEventHandler        = "Eventuous.Subscriptions.BaseEventHandler";
+    public const string EventTypeAttribute       = Constants.EventTypeAttrFqcn;
+    public const string TypeMapper               = $"{Constants.BaseNamespace}.TypeMapper";
+    public const string Aggregate                = $"{Constants.BaseNamespace}.Aggregate`1";
+    public const string State                    = $"{Constants.BaseNamespace}.State`1";
+    public const string CommandHandlerBuilder    = $"{Constants.BaseNamespace}.CommandHandlerBuilder`2";
+    public const string IDefineExecution         = $"{Constants.BaseNamespace}.IDefineExecution`2";
+    public const string ICommandHandlerBuilder   = $"{Constants.BaseNamespace}.ICommandHandlerBuilder`2";
+    public const string IDefineStoreOrExecution  = $"{Constants.BaseNamespace}.IDefineStoreOrExecution`2";
+    public const string BaseEventHandler         = "Eventuous.Subscriptions.BaseEventHandler";
+    public const string EventMap                 = $"{Constants.BaseNamespace}.EventMap";
+    public const string EventMapBuilder          = $"{Constants.BaseNamespace}.EventMapBuilder";
+    public const string FunctionalCommandService = $"{Constants.BaseNamespace}.CommandService`1";
+    public const string StreamBuilder            = $"{Constants.BaseNamespace}.StreamBuilder`1";
 
     public static readonly ImmutableArray<string> All = [
         EventTypeAttribute,
@@ -32,6 +36,10 @@ public static class WellKnownTypeNames {
         IDefineExecution,
         ICommandHandlerBuilder,
         IDefineStoreOrExecution,
-        BaseEventHandler
+        BaseEventHandler,
+        EventMap,
+        EventMapBuilder,
+        FunctionalCommandService,
+        StreamBuilder,
     ];
 }

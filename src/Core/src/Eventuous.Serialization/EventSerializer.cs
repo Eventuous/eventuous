@@ -13,6 +13,11 @@ public static class EventSerializer {
     static IEventSerializer? defaultSerializer;
 
     /// <summary>
+    /// Gets the default event serializer, or null if not configured.
+    /// </summary>
+    internal static IEventSerializer? Current => defaultSerializer;
+
+    /// <summary>
     /// Gets the default event serializer. Throws if not configured.
     /// </summary>
     public static IEventSerializer Default => defaultSerializer

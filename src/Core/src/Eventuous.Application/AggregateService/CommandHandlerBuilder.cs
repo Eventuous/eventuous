@@ -156,6 +156,7 @@ public class CommandHandlerBuilder<TCommand, [DynamicallyAccessedMembers(Dynamic
     where TId : Id {
     GetIdFromUntypedCommand<TId>?               _getId;
     HandleUntypedCommand<TAggregate, TState>?   _action;
+    Func<TCommand, IEventStore>?                _store;
     Func<TCommand, IEventReader>?               _reader;
     Func<TCommand, IEventWriter>?               _writer;
     AmendEvent<TCommand>?                       _amendEvent;
@@ -205,9 +206,9 @@ public class CommandHandlerBuilder<TCommand, [DynamicallyAccessedMembers(Dynamic
     }
 
     IDefineExecution<TCommand, TAggregate, TState> IDefineStore<TCommand, TAggregate, TState>.ResolveStore(Func<TCommand, IEventStore> resolveStore) {
-        Ensure.NotNull(resolveStore);
-        _reader = resolveStore;
-        _writer = resolveStore;
+        _store  = Ensure.NotNull(resolveStore);
+        _reader = null;
+        _writer = null;
 
         return this;
     }
@@ -239,8 +240,9 @@ public class CommandHandlerBuilder<TCommand, [DynamicallyAccessedMembers(Dynamic
             _expectedState,
             Ensure.NotNull(_getId, $"Function to get the aggregate id from {typeof(TCommand).Name} is not defined"),
             Ensure.NotNull(_action, $"Function to act on the aggregate for command {typeof(TCommand).Name} is not defined"),
-            (_reader ?? DefaultResolveReader()).AsResolveReader(),
-            (_writer ?? DefaultResolveWriter()).AsResolveWriter(),
+            _store != null && _reader == null && _writer == null
+                ? _store.AsResolveEndpoints()
+                : (_reader ?? _store ?? DefaultResolveReader()).AsResolveEndpoints(_writer ?? _store ?? DefaultResolveWriter()),
             _amendEvent?.AsAmendEvent()
         );
 

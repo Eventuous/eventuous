@@ -3,6 +3,7 @@
 
 using Eventuous.Diagnostics.Tracing;
 using Eventuous.Diagnostics;
+using static Microsoft.Extensions.DependencyInjection.ServiceCollectionExtensions;
 
 // ReSharper disable once CheckNamespace
 namespace Microsoft.Extensions.DependencyInjection;
@@ -21,16 +22,25 @@ public static class StoreWithArchiveRegistrations {
         <[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] THotStore,
             [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TArchiveStore>()
             where THotStore : class, IEventStore
-            where TArchiveStore : class, IEventReader {
-            ServiceCollectionExtensions.EnsureNotRegistered(services, typeof(TieredEventStore), typeof(IEventReader), typeof(IEventWriter), typeof(IEventStore));
+            where TArchiveStore : class, IEventReader
+            => AddStores<THotStore, TArchiveStore>(services, null);
 
-            services.TryAddSingleton<THotStore>();
-            services.TryAddSingleton<TArchiveStore>();
-            services.AddSingleton(sp => new TieredEventStore(sp.GetRequiredService<THotStore>(), sp.GetRequiredService<TArchiveStore>()));
-            AddReaderWriter(services);
-
-            return services;
-        }
+        /// <summary>
+        /// Registers an event store service as reader, writer, and event store under a key.
+        /// Registrations without a key or with another key are neither used nor affected.
+        /// </summary>
+        /// <param name="key">Store key, use the same key in <c>AddPersistence</c> to declare streams and states of the store</param>
+        /// <typeparam name="THotStore">Implementation of <see cref="IEventStore"/> that points to the hot store</typeparam>
+        /// <typeparam name="TArchiveStore">Implementation of <see cref="IEventReader"/> that points to the archive</typeparam>
+        /// <returns></returns>
+        /// <exception cref="ArgumentException">The key is null, empty or blank</exception>
+        /// <exception cref="InvalidOperationException">An event store, reader, or writer is already registered under the same key</exception>
+        public IServiceCollection AddEventStore
+        <[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] THotStore,
+            [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TArchiveStore>(string key)
+            where THotStore : class, IEventStore
+            where TArchiveStore : class, IEventReader
+            => AddStores<THotStore, TArchiveStore>(services, EnsureKey(key));
 
         /// <summary>
         /// Registers an event store service as reader, writer, and event store
@@ -46,25 +56,68 @@ public static class StoreWithArchiveRegistrations {
                 Func<IServiceProvider, TArchiveStore> getArchive
             )
             where THotStore : class, IEventStore
+            where TArchiveStore : class, IEventReader
+            => AddTieredStore(services, null, sp => new(getHotStore(sp), getArchive(sp)));
+
+        /// <summary>
+        /// Registers an event store service as reader, writer, and event store under a key.
+        /// Registrations without a key or with another key are neither used nor affected.
+        /// </summary>
+        /// <remarks>The container doesn't dispose the stores returned by the functions.</remarks>
+        /// <param name="key">Store key, use the same key in <c>AddPersistence</c> to declare streams and states of the store</param>
+        /// <param name="getHotStore">Function to create an instance of <see cref="IEventStore"/> that points to the hot store</param>
+        /// <param name="getArchive">Function to create an instance of <see cref="IEventReader"/> that points to the archive store</param>
+        /// <typeparam name="THotStore">Implementation of <see cref="IEventStore"/> that points to the hot store</typeparam>
+        /// <typeparam name="TArchiveStore">Implementation of <see cref="IEventReader"/> that points to the archive</typeparam>
+        /// <returns></returns>
+        /// <exception cref="ArgumentException">The key is null, empty or blank</exception>
+        /// <exception cref="InvalidOperationException">An event store, reader, or writer is already registered under the same key</exception>
+        public IServiceCollection AddEventStore<THotStore, TArchiveStore>(
+                string                                key,
+                Func<IServiceProvider, THotStore>     getHotStore,
+                Func<IServiceProvider, TArchiveStore> getArchive
+            )
+            where THotStore : class, IEventStore
             where TArchiveStore : class, IEventReader {
-            ServiceCollectionExtensions.EnsureNotRegistered(services, typeof(TieredEventStore), typeof(IEventReader), typeof(IEventWriter), typeof(IEventStore));
+            EnsureKey(key);
+            ArgumentNullException.ThrowIfNull(getHotStore);
+            ArgumentNullException.ThrowIfNull(getArchive);
 
-            services.AddSingleton(sp => new TieredEventStore(getHotStore(sp), getArchive(sp)));
-            AddReaderWriter(services);
-
-            return services;
+            return AddTieredStore(services, key, sp => new(getHotStore(sp), getArchive(sp)));
         }
     }
 
-    static void AddReaderWriter(IServiceCollection services) {
+    // The key is null for the default store
+
+    static IServiceCollection AddStores
+    <[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] THotStore,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TArchiveStore>(IServiceCollection services, string? key)
+        where THotStore : class, IEventStore
+        where TArchiveStore : class, IEventReader {
+        EnsureNotRegistered(services, key, typeof(TieredEventStore), StoreInterfaces);
+        services.TryAdd(Describe<THotStore>(key));
+        services.TryAdd(Describe<TArchiveStore>(key));
+
+        return AddTieredStore(services, key, sp => new(GetStore<THotStore>(sp, key), GetStore<TArchiveStore>(sp, key)));
+    }
+
+    static IServiceCollection AddTieredStore(IServiceCollection services, string? key, Func<IServiceProvider, TieredEventStore> getStore) {
+        EnsureNotRegistered(services, key, typeof(TieredEventStore), StoreInterfaces);
+
+        var persistence = PersistenceRegistrations.For(services);
+        services.Add(Describe(key, getStore));
+
         if (EventuousDiagnostics.Enabled) {
-            services.AddSingleton(sp => TracedEventStore.Trace(sp.GetRequiredService<TieredEventStore>()));
+            persistence.AddInterface(services, key, sp => TracedEventStore.Trace(GetStore<TieredEventStore>(sp, key)));
         }
         else {
-            services.AddSingleton<IEventStore>(sp => sp.GetRequiredService<TieredEventStore>());
+            persistence.AddInterface<IEventStore>(services, key, sp => GetStore<TieredEventStore>(sp, key));
         }
 
-        services.AddSingleton<IEventReader>(sp => sp.GetRequiredService<IEventStore>());
-        services.AddSingleton<IEventWriter>(sp => sp.GetRequiredService<IEventStore>());
+        persistence.AddInterface<IEventReader>(services, key, sp => GetStore<IEventStore>(sp, key));
+        persistence.AddInterface<IEventWriter>(services, key, sp => GetStore<IEventStore>(sp, key));
+        persistence.AddEndpoint(services, key, null, StoreInterfaces);
+
+        return services;
     }
 }
