@@ -22,11 +22,6 @@ BEGIN
         ;THROW 50001, 'StreamNotFound', 1;
     END;
 
-    IF @current_version < @position
-    BEGIN
-        RETURN;
-    END;
-
     IF @expected_version != -2 AND @expected_version != @current_version
     BEGIN
         DECLARE @customMessage NVARCHAR(4000);
