@@ -90,7 +90,7 @@ public static class PersistenceRegistrationExtensions {
         if (!registrations.HasDeclarations) {
             services.AddSingleton(registrations.Build);
             services.AddHostedService<PersistenceCatalogInitializer>();
-            registrations.BindCommandServices(services);
+            registrations.ReplaceRegistrations(services);
         }
         else if (!services.Any(x => x.ServiceType == typeof(PersistenceCatalog) && !x.IsKeyedService)) {
             // Without the catalog, stores in this collection would silently ignore the declarations
@@ -121,7 +121,7 @@ sealed class PersistenceRegistrations {
     readonly object           _lock         = new();
 
     // Registrations made before the first declaration
-    readonly List<CommandServiceRegistration> _commandServices = [];
+    readonly List<ReplaceableRegistration> _replaceable = [];
 
     PersistenceCatalogBuilder? _builder;
 
@@ -151,29 +151,43 @@ sealed class PersistenceRegistrations {
     /// </summary>
     public void AddCommandService<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>(IServiceCollection services) where T : class {
         var bound = ServiceDescriptor.Singleton(sp => BindService(sp, ActivatorUtilities.CreateInstance<T>(sp)));
+        AddReplaceable(services, ServiceDescriptor.Singleton<T, T>(), bound);
+    }
 
+    /// <summary>
+    /// Adds the bound registration if there are declarations. Otherwise, adds the plain one, which the first declaration replaces with the bound one.
+    /// </summary>
+    /// <param name="services">Service collection</param>
+    /// <param name="plain">Registration without declarations</param>
+    /// <param name="bound">Registration with declarations</param>
+    /// <param name="addDependencies">Function to add other registrations that the bound one needs</param>
+    public void AddReplaceable(IServiceCollection services, ServiceDescriptor plain, ServiceDescriptor bound, Action<IServiceCollection>? addDependencies = null) {
         if (HasDeclarations) {
             services.Add(bound);
+            addDependencies?.Invoke(services);
 
             return;
         }
 
-        var plain = ServiceDescriptor.Singleton<T, T>();
         services.Add(plain);
-        _commandServices.Add(new(plain, bound));
+        _replaceable.Add(new(plain, bound, addDependencies));
     }
 
     /// <summary>
-    /// Makes command services registered before the first declaration use the catalog. Registrations that were removed since then stay removed.
+    /// Makes services registered before the first declaration use the catalog. Registrations that were removed since then stay removed.
     /// </summary>
-    public void BindCommandServices(IServiceCollection services) {
-        foreach (var (plain, bound) in _commandServices) {
+    public void ReplaceRegistrations(IServiceCollection services) {
+        foreach (var (plain, bound, addDependencies) in _replaceable) {
             // Descriptors are compared by reference, so it never finds other registrations of the same service
             var index = services.IndexOf(plain);
-            if (index >= 0) services[index] = bound;
+
+            if (index < 0) continue;
+
+            services[index] = bound;
+            addDependencies?.Invoke(services);
         }
 
-        _commandServices.Clear();
+        _replaceable.Clear();
     }
 
     public LogicalStoreBuilder Declare(string? key) {
@@ -197,6 +211,11 @@ sealed class PersistenceRegistrations {
 
         throw new ArgumentException($"{typeof(T)} is not an event store, reader or writer interface", nameof(endpoint));
     }
+
+    /// <summary>
+    /// Checks if the store is already bound because of the declarations.
+    /// </summary>
+    public bool IsBound(object store) => HasDeclarations && store is IPersistenceBound;
 
     /// <summary>
     /// Supplies the catalog to a command service if it can use one and there are declarations.
@@ -271,7 +290,7 @@ sealed class PersistenceRegistrations {
 
     readonly record struct Endpoint(string? Key, StoreRoles Roles);
 
-    readonly record struct CommandServiceRegistration(ServiceDescriptor Plain, ServiceDescriptor Bound);
+    readonly record struct ReplaceableRegistration(ServiceDescriptor Plain, ServiceDescriptor Bound, Action<IServiceCollection>? AddDependencies);
 }
 
 /// <summary>

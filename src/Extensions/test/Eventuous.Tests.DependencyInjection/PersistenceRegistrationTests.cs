@@ -157,6 +157,130 @@ public class PersistenceRegistrationTests {
         store.Disposals.ShouldBe(1);
     }
 
+    // Factories that return a store interface
+
+    [Test]
+    [MatrixDataSource]
+    public async Task InterfaceFactorySuppliesBoundEndpoints(
+            [Matrix(true, false)] bool tracing,
+            [Matrix(true, false)] bool declareFirst,
+            [Matrix] InterfaceFactory  registration
+        ) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        using var traces      = new TraceCounter();
+        var       raw         = new DisposableStore();
+        var       services    = new ServiceCollection();
+        if (declareFirst) Declare(services);
+        services.AddInterfaceFactory(registration, null, _ => raw);
+        if (!declareFirst) Declare(services);
+
+        await using (var provider = Build(services)) {
+            var catalog = provider.GetRequiredService<PersistenceCatalog>();
+            foreach (var type in registration.GetInterfaces()) provider.GetService(type).ShouldNotBeNull(type.Name);
+
+            // Binding returns the same instance only when it's already bound to the same store
+            if (provider.GetService<IEventStore>() is { } store) store.WithPersistence(catalog).ShouldBeSameAs(store);
+
+            if (provider.GetService<IEventWriter>() is { } writer) {
+                writer.WithPersistence(catalog).ShouldBeSameAs(writer);
+                await Append(writer, new DepositV2(5));
+                traces.Take().ShouldBe(tracing ? 1 : 0);
+            }
+            else {
+                await Append(raw, new DepositV2(5));
+            }
+
+            (await ReadPayloads(raw)).ShouldBe([new DepositV2(5)]);
+
+            if (provider.GetService<IEventReader>() is { } reader) {
+                reader.WithPersistence(catalog).ShouldBeSameAs(reader);
+                traces.Take();
+                await ReadPayloads(reader);
+                traces.Take().ShouldBe(tracing ? 1 : 0);
+                (await reader.LoadState<AccountState, AccountId>(Id)).State.Balance.ShouldBe(new(5));
+            }
+        }
+
+        raw.Disposals.ShouldBe(1);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task CommandUsesTheStoreFromInterfaceFactory(
+            [Matrix(true, false)] bool tracing,
+            [Matrix(true, false)] bool declareFirst,
+            [Matrix(true, false)] bool separate
+        ) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       raw         = new DisposableStore();
+        var       services    = new ServiceCollection().AddCommandService<AccountService, AccountState>();
+        if (declareFirst) Declare(services);
+        if (separate) services.AddEventReader<IEventStore>(_ => raw).AddEventWriter<IEventStore>(_ => raw);
+        else services.AddEventStore<IEventStore>(_ => raw);
+        if (!declareFirst) Declare(services);
+
+        await using (var provider = Build(services)) {
+            await DepositOk(provider.GetRequiredService<ICommandService<AccountState>>(), 10);
+            (await ReadPayloads(raw)).ShouldBe([new DepositV2(10)]);
+        }
+
+        raw.Disposals.ShouldBe(1);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task InterfaceFactoryIsUnchangedWithoutDeclarations([Matrix(true, false)] bool tracing, [Matrix] InterfaceFactory registration) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       raw         = new DisposableStore();
+        var       services    = new ServiceCollection().AddInterfaceFactory(registration, null, _ => raw);
+
+        // The factory result is registered as the type that the factory returns
+        var returned = registration switch {
+            InterfaceFactory.Reader => typeof(IEventReader),
+            InterfaceFactory.Writer => typeof(IEventWriter),
+            _                       => typeof(IEventStore),
+        };
+        var expected = registration.GetInterfaces().Append(returned).Distinct().ToList();
+        if (tracing && registration == InterfaceFactory.Store) expected.Add(typeof(TracedEventStore));
+
+        await using (var provider = Build(services)) {
+            services.Select(x => x.ServiceType).Where(x => x.Name != "PersistenceRegistrations").ShouldBe(expected, ignoreOrder: true);
+            services.ShouldAllBe(x => !x.IsKeyedService);
+            provider.GetRequiredService(returned).ShouldBeSameAs(raw);
+            foreach (var type in expected.Where(x => x != returned)) provider.GetRequiredService(type).ShouldNotBeSameAs(raw);
+        }
+
+        raw.Disposals.ShouldBe(1);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task StoreRegisteredByUserIsUsedInsteadOfInterfaceFactory([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool declareFirst) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       own         = new InMemoryEventStore();
+        var       services    = new ServiceCollection().AddSingleton<IEventStore>(own);
+        if (declareFirst) Declare(services);
+        services.AddEventReader<IEventStore>(_ => throw new InvalidOperationException());
+        if (!declareFirst) Declare(services);
+        await using var provider = Build(services);
+        await Append(own, new DepositV2(3));
+
+        provider.GetServices<IEventStore>().ShouldHaveSingleItem().ShouldBeSameAs(own);
+        (await provider.GetRequiredService<IEventReader>().LoadState<AccountState, AccountId>(Id)).State.Balance.ShouldBe(new(3));
+    }
+
+    [Test]
+    public async Task InterfaceFactoryRemovedByUserIsNotRestored() {
+        var services = new ServiceCollection().AddEventReader<IEventReader>(_ => throw new InvalidOperationException());
+        services.RemoveAll<IEventReader>();
+        var own = new InMemoryEventStore();
+        services.AddSingleton<IEventReader>(own);
+
+        await using var provider = Build(Declare(services));
+
+        provider.GetServices<IEventReader>().ShouldHaveSingleItem().ShouldBeSameAs(own);
+    }
+
     // Command services
 
     [Test]

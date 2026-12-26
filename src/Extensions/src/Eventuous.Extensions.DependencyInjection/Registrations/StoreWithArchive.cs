@@ -74,8 +74,13 @@ public static class StoreWithArchiveRegistrations {
                 Func<IServiceProvider, TArchiveStore> getArchive
             )
             where THotStore : class, IEventStore
-            where TArchiveStore : class, IEventReader
-            => AddTieredStore(services, EnsureKey(key), sp => new(getHotStore(sp), getArchive(sp)));
+            where TArchiveStore : class, IEventReader {
+            EnsureKey(key);
+            ArgumentNullException.ThrowIfNull(getHotStore);
+            ArgumentNullException.ThrowIfNull(getArchive);
+
+            return AddTieredStore(services, key, sp => new(getHotStore(sp), getArchive(sp)));
+        }
     }
 
     // The key is null for the default store

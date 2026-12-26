@@ -165,6 +165,190 @@ public class KeyedStoreTests {
         (await provider.GetRequiredKeyedService<IEventStore>(Retail).LoadState<AccountState>(Stream)).State.Balance.ShouldBe(new(12.5m));
     }
 
+    // Factories that return a store interface
+
+    [Test]
+    [MatrixDataSource]
+    public async Task InterfaceFactorySuppliesBoundEndpoints(
+            [Matrix(true, false)] bool tracing,
+            [Matrix(true, false)] bool declareFirst,
+            [Matrix] InterfaceFactory  registration
+        ) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        using var traces      = new TraceCounter();
+        var       raw         = new DisposableStore();
+        var       services    = new ServiceCollection();
+        if (declareFirst) DeclareAccounts(services, Retail);
+        services.AddInterfaceFactory(registration, Retail, _ => raw);
+        if (!declareFirst) DeclareAccounts(services, Retail);
+        await using var provider = Build(services);
+        var catalog    = provider.GetRequiredService<PersistenceCatalog>();
+        var interfaces = registration.GetInterfaces();
+
+        foreach (var type in new[] { typeof(IEventStore), typeof(IEventReader), typeof(IEventWriter) }) {
+            (provider.GetKeyedService(type, Retail) != null).ShouldBe(interfaces.Contains(type), type.Name);
+            provider.GetKeyedServices(type, KeyedService.AnyKey).ShouldNotContain(raw);
+        }
+
+        // Binding returns the same instance only when it's already bound to the same store
+        if (provider.GetKeyedService<IEventStore>(Retail) is { } store) store.WithPersistence(catalog, Retail).ShouldBeSameAs(store);
+
+        if (provider.GetKeyedService<IEventWriter>(Retail) is { } writer) {
+            writer.WithPersistence(catalog, Retail).ShouldBeSameAs(writer);
+            await Append(writer, Stream, new DepositV2(5));
+            traces.Take().ShouldBe(tracing ? 1 : 0);
+        }
+        else {
+            await Append(raw, Stream, new DepositV2(5));
+        }
+
+        (await ReadPayloads(raw, Stream)).ShouldBe([new DepositV2(5)]);
+
+        if (provider.GetKeyedService<IEventReader>(Retail) is { } reader) {
+            reader.WithPersistence(catalog, Retail).ShouldBeSameAs(reader);
+            traces.Take();
+            await ReadPayloads(reader, Stream);
+            traces.Take().ShouldBe(tracing ? 1 : 0);
+            (await LoadBalance(reader)).ShouldBe(5);
+        }
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task CommandUsesTheStoreFromInterfaceFactory(bool tracing) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       retail      = new InMemoryEventStore();
+        var       business    = new InMemoryEventStore();
+
+        var services = new ServiceCollection()
+            .AddEventStore<IEventStore>(Retail, _ => retail)
+            .AddEventStore<IEventStore>(Business, _ => business)
+            .AddCommandService<RoutingService, AccountState>();
+        DeclareAccounts(services, Retail);
+        DeclareAccounts(services, Business, "Ledger");
+        await using var provider = Build(services);
+        var service = provider.GetRequiredService<ICommandService<AccountState>>();
+
+        (await service.Handle(new RoutedDeposit(Retail, Id, 10), default)).ThrowIfError();
+        (await service.Handle(new RoutedDeposit(Business, Id, 20), default)).ThrowIfError();
+
+        (await ReadPayloads(retail, Stream)).ShouldBe([new DepositV2(10)]);
+        (await ReadPayloads(business, Ledger)).ShouldBe([new DepositV2(20)]);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task InterfaceFactoriesOfOneKeyKeepTheirStores(
+            [Matrix(true, false)] bool tracing,
+            [Matrix(true, false)] bool readerFirst,
+            [Matrix(true, false)] bool declare
+        ) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       replica     = new InMemoryEventStore();
+        var       primary     = new InMemoryEventStore();
+        await Append(replica, Stream, new DepositV2(1));
+        var services = new ServiceCollection();
+        if (readerFirst) services.AddEventReader<IEventStore>(Retail, _ => replica);
+        services.AddEventWriter<IEventStore>(Retail, _ => primary);
+        if (!readerFirst) services.AddEventReader<IEventStore>(Retail, _ => replica);
+        if (declare) DeclareAccounts(services, Retail);
+        await using var provider = Build(services);
+
+        await Append(provider.GetRequiredKeyedService<IEventWriter>(Retail), Stream, new DepositV2(2));
+
+        (await ReadPayloads(provider.GetRequiredKeyedService<IEventReader>(Retail), Stream)).ShouldBe([new DepositV2(1)]);
+        (await ReadPayloads(primary, Stream)).ShouldBe([new DepositV2(2)]);
+        provider.GetKeyedService<IEventStore>(Retail).ShouldBeNull();
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task StoreFromInterfaceFactoryIsDisposedOnce(
+            [Matrix(true, false)] bool tracing,
+            [Matrix(true, false)] bool asyncDisposal,
+            [Matrix(true, false)] bool declare,
+            [Matrix] InterfaceFactory  registration
+        ) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        List<ICountDisposals> stores   = [];
+        var                   services = new ServiceCollection().AddInterfaceFactory(registration, Retail, _ => Create());
+        if (declare) DeclareAccounts(services, Retail);
+
+        await using (var provider = Build(services)) {
+            ResolveAll(provider, Retail);
+            ResolveAll(provider, Retail);
+        }
+
+        stores.ShouldHaveSingleItem().Disposals.ShouldBe(1);
+
+        IEventStore Create() {
+            InMemoryEventStore store = asyncDisposal ? new AsyncDisposableStore() : new DisposableStore();
+            stores.Add((ICountDisposals)store);
+
+            return store;
+        }
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task StoreSharedByInterfaceFactoriesIsDisposedOnce([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool asyncDisposal) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        InMemoryEventStore shared   = asyncDisposal ? new AsyncDisposableStore() : new DisposableStore();
+        var                services = new ServiceCollection()
+            .AddEventReader<IEventReader>(Retail, _ => shared)
+            .AddEventWriter<IEventStore>(Retail, _ => shared)
+            .AddEventStore<IEventStore>(Business, _ => shared);
+
+        await using (var provider = Build(services)) {
+            ResolveAll(provider, Retail);
+            ResolveAll(provider, Business);
+            await Append(provider.GetRequiredKeyedService<IEventWriter>(Business), Stream, "shared");
+            (await ReadPayloads(provider.GetRequiredKeyedService<IEventReader>(Retail), Stream)).ShouldBe(["shared"]);
+        }
+
+        ((ICountDisposals)shared).Disposals.ShouldBe(1);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task ExistingInterfacesArePreservedByInterfaceFactory([Matrix(true, false)] bool tracing, [Matrix] InterfaceFactory registration) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       existing    = new InMemoryEventStore();
+        IServiceCollection services = new ServiceCollection();
+        foreach (var type in registration.GetInterfaces()) services.Add(new(type, Retail, existing));
+
+        services.AddInterfaceFactory(registration, Retail, _ => throw new InvalidOperationException());
+        await using var provider = Build(services);
+
+        foreach (var type in registration.GetInterfaces()) provider.GetRequiredKeyedService(type, Retail).ShouldBeSameAs(existing);
+    }
+
+    [Test]
+    public void InterfaceFactoryRejectsNonSingletonInterface() {
+        var services = new ServiceCollection().AddKeyedScoped<IEventStore, InMemoryEventStore>(Retail);
+
+        var exception = Should.Throw<InvalidOperationException>(() => services.AddEventReader<IEventStore>(Retail, _ => new InMemoryEventStore()));
+
+        exception.Message.ShouldContain($"{typeof(IEventStore)} is already registered as scoped with key 'retail'");
+        services.Count.ShouldBe(1);
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task DuplicateRolesOfInterfaceFactoriesAreRejected(bool tracing) {
+        using var diagnostics    = new DiagnosticsSetting(tracing);
+        await using var provider = Build(
+            DeclareAccounts(new ServiceCollection(), Retail)
+                .AddEventReaderWriter<IEventStore>(Retail, _ => new InMemoryEventStore())
+                .AddEventWriter<IEventWriter>(Retail, _ => new InMemoryEventStore())
+        );
+
+        Should.Throw<PersistenceConfigurationException>(() => provider.GetRequiredService<PersistenceCatalog>())
+            .Message.ShouldContain("Event writer is registered more than once for store 'retail'");
+    }
+
     // Rejected setup
 
     [Test]
@@ -447,6 +631,19 @@ public class KeyedStoreTests {
             };
     }
 
+    [Test]
+    [Arguments("getHotStore")]
+    [Arguments("getArchive")]
+    public void MissingArchiveStoreFactoryIsRejected(string parameter) {
+        var                                  services = new ServiceCollection();
+        Func<IServiceProvider, IEventStore>  hot      = parameter == "getHotStore" ? null! : _ => new InMemoryEventStore();
+        Func<IServiceProvider, IEventReader> archive  = parameter == "getArchive" ? null! : _ => new InMemoryEventStore();
+
+        Should.Throw<ArgumentNullException>(() => services.AddEventStore(Retail, hot, archive)).ParamName.ShouldBe(parameter);
+
+        services.ShouldBeEmpty();
+    }
+
     static IServiceCollection DeclareAccounts(IServiceCollection services, string key, string prefix = "Account") {
         services.AddPersistence(key).Stream<AccountId>(prefix, AccountEventMap.Create(), stream => stream.For<AccountState>());
 
@@ -498,7 +695,7 @@ public class KeyedStoreTests {
         => services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
 
     // The first event is only in the archive
-    static async Task<(InMemoryEventStore Hot, InMemoryEventStore Archive)> CreateTiers() {
+    static async Task<(IEventStore Hot, IEventReader Archive)> CreateTiers() {
         var hot     = new InMemoryEventStore();
         var archive = new InMemoryEventStore();
         await Append(hot, Stream, new DepositV1(1250));
