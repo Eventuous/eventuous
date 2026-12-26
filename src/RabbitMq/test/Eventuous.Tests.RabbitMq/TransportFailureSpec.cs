@@ -31,6 +31,7 @@ public class TransportFailureSpec(RabbitMqFixture fixture) {
     RabbitMqSubscription? _subscription;
 #pragma warning restore TUnit0023
     int _subscribed;
+    int _recoveries;
 
     [Test]
     public async Task Resubscribes_when_the_broker_cancels_the_consumer(CancellationToken cancellationToken) {
@@ -75,12 +76,50 @@ public class TransportFailureSpec(RabbitMqFixture fixture) {
         await AssertRecovered(cancellationToken);
         await Assert.That(connections).IsEqualTo(0);
 
+        // Also rules out a recovery that came and went before the count above.
+        await Assert.That(Volatile.Read(ref _recoveries)).IsEqualTo(0);
+
         return;
 
         async Task WhileDropping() {
             // Ten recovery intervals.
             await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
             connections = await fixture.CountConnections(_queue, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Deliveries the client had buffered when the connection went away still reach the subscription, and the
+    /// broker sends them again to the replacement.
+    /// </summary>
+    [Test]
+    public async Task Leaves_buffered_deliveries_to_the_replacement(CancellationToken cancellationToken) {
+        var serializer   = new BlockingSerializer();
+        var deserialized = -1;
+
+        await Subscribe(whileDropping: WhileDropping, serializer: serializer);
+
+        // Both fit in the prefetch, and the client reads them before it reads the close that follows.
+        TestEvent[] events = [TestEvent.Create(), TestEvent.Create()];
+        foreach (var evt in events) await Produce(evt, cancellationToken);
+        await WaitUntil(async () => await GetReadyCount(cancellationToken) == 0, cancellationToken);
+        await serializer.Entered.WaitAsync(Deadline, cancellationToken);
+
+        await fixture.CloseAllConnections(cancellationToken);
+
+        await WaitUntil(() => Task.FromResult(Volatile.Read(ref _subscribed) >= 2), cancellationToken);
+        await WaitUntil(() => Task.FromResult(_handler.Handled.Contains(events[1])), cancellationToken);
+        await Assert.That(deserialized).IsEqualTo(1);
+        await Assert.That(_handler.Handled.Count(x => x == events[1])).IsEqualTo(1);
+
+        return;
+
+        async Task WhileDropping() {
+            serializer.Release();
+
+            // Long enough for the second delivery to follow the first.
+            await Task.Delay(500, cancellationToken);
+            deserialized = serializer.Count;
         }
     }
 
@@ -154,6 +193,13 @@ public class TransportFailureSpec(RabbitMqFixture fixture) {
         return await channel.ConsumerCountAsync(_queue, cancellationToken);
     }
 
+    async Task<uint> GetReadyCount(CancellationToken cancellationToken) {
+        await using var connection = await fixture.ConnectionFactory.CreateConnectionAsync(cancellationToken);
+        await using var channel    = await connection.CreateChannelAsync(cancellationToken: cancellationToken);
+
+        return await channel.MessageCountAsync(_queue, cancellationToken);
+    }
+
     // A producer per call, so closing all connections never takes one down along with the subscription.
     async Task Produce(TestEvent evt, CancellationToken cancellationToken) {
         var producer = new RabbitMqProducer(fixture.ConnectionFactory);
@@ -168,14 +214,22 @@ public class TransportFailureSpec(RabbitMqFixture fixture) {
     async Task Subscribe(
             bool                                               automaticRecovery = true,
             RabbitMqSubscription.HandleEventProcessingFailure? failureHandler    = null,
-            Func<Task>?                                        whileDropping     = null
+            Func<Task>?                                        whileDropping     = null,
+            IEventSerializer?                                  serializer        = null
         ) {
         _subscription = new(
             new ConnectionFactory {
                 Uri                      = fixture.ConnectionFactory.Uri,
                 ClientProvidedName       = _queue,
                 AutomaticRecoveryEnabled = automaticRecovery,
-                NetworkRecoveryInterval  = TimeSpan.FromMilliseconds(100)
+                NetworkRecoveryInterval  = TimeSpan.FromMilliseconds(100),
+                TopologyRecoveryFilter   = new() {
+                    ExchangeFilter = _ => {
+                        Interlocked.Increment(ref _recoveries);
+
+                        return true;
+                    }
+                }
             },
             new RabbitMqSubscriptionOptions {
                 SubscriptionId = _queue,
@@ -184,7 +238,8 @@ public class TransportFailureSpec(RabbitMqFixture fixture) {
                 FailureHandler = failureHandler
             },
             new ConsumePipe().AddDefaultConsumer(_handler),
-            _loggerFactory
+            _loggerFactory,
+            serializer
         );
 
         await _subscription.Subscribe(
@@ -200,6 +255,32 @@ public class TransportFailureSpec(RabbitMqFixture fixture) {
     [After(Test)]
     public async ValueTask DisposeAsync() {
         if (_subscription is not null) await _subscription.DisposeAsync();
+    }
+
+    /// <summary>
+    /// Holds the client's dispatcher on the first delivery, so the ones behind it stay buffered.
+    /// </summary>
+    sealed class BlockingSerializer : IEventSerializer {
+        readonly TaskCompletionSource _entered  = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        int _count;
+
+        public Task Entered => _entered.Task;
+
+        public int Count => Volatile.Read(ref _count);
+
+        public void Release() => _released.TrySetResult();
+
+        public DeserializationResult DeserializeEvent(ReadOnlySpan<byte> data, string eventType, string contentType) {
+            Interlocked.Increment(ref _count);
+            _entered.TrySetResult();
+            _released.Task.Wait(Deadline);
+
+            return EventSerializer.Default.DeserializeEvent(data, eventType, contentType);
+        }
+
+        public SerializationResult SerializeEvent(object evt) => EventSerializer.Default.SerializeEvent(evt);
     }
 
     sealed record Drop(DropReason Reason, Exception? Exception);

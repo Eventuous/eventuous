@@ -89,6 +89,8 @@ public class RabbitMqSubscription : EventSubscription<RabbitMqSubscriptionOption
     ) { }
 
     protected override async ValueTask Connect(SubscriptionRun run) {
+        Task? closingLostConnection = null;
+
         // Registered as each handle opens, so a partial Connect still leaves teardown able to close what
         // it opened, channel before connection.
         var connection = await _connectionFactory.CreateConnectionAsync(run.Token).NoContext();
@@ -157,9 +159,12 @@ public class RabbitMqSubscription : EventSubscription<RabbitMqSubscriptionOption
         // Any shutdown ends the run, including one the client's automatic recovery could heal: the supervisor
         // owns recovery. The client's own attempt is stopped here rather than left to teardown, which can come
         // late or already be waiting on the channel, and an attempt under way would get in the way of both.
-        async Task HandleConnectionShutdown(object sender, ShutdownEventArgs args) {
-            await HandleShutdown(sender, args).NoContext();
-            await EnsureConnectionClosed(CancellationToken.None).NoContext();
+        // Started once and left for teardown to await: closing waits for the recovery to stop, and a recovery
+        // that is stopped half way waits for this handler.
+        Task HandleConnectionShutdown(object sender, ShutdownEventArgs args) {
+            closingLostConnection ??= EnsureConnectionClosed(CancellationToken.None);
+
+            return HandleShutdown(sender, args);
         }
 
         Task HandleShutdown(object _, ShutdownEventArgs args) => FailRun(new OperationInterruptedException(args));
@@ -189,14 +194,14 @@ public class RabbitMqSubscription : EventSubscription<RabbitMqSubscriptionOption
         async ValueTask CloseConnection(CancellationToken cancellationToken) {
             try {
                 connection.ConnectionShutdownAsync -= HandleConnectionShutdown;
-                await EnsureConnectionClosed(cancellationToken).NoContext();
+                await (closingLostConnection?.WaitAsync(cancellationToken) ?? EnsureConnectionClosed(cancellationToken)).NoContext();
             } finally {
                 connection.Dispose();
             }
         }
 
         // Also ends the client's automatic recovery, if there is one.
-        async ValueTask EnsureConnectionClosed(CancellationToken cancellationToken) {
+        async Task EnsureConnectionClosed(CancellationToken cancellationToken) {
             try {
                 await connection.CloseAsync(cancellationToken: cancellationToken).NoContext();
             } catch (AlreadyClosedException) {
@@ -211,6 +216,10 @@ public class RabbitMqSubscription : EventSubscription<RabbitMqSubscriptionOption
     /// subscription kept running as if nothing had happened.
     /// </summary>
     async Task HandleReceived(SubscriptionRun run, IChannel channel, BasicDeliverEventArgs received) {
+        // The client still hands over what it had buffered when the run ended. Left undecided, those deliveries go
+        // to the replacement run.
+        if (run.Ended.IsCompleted) return;
+
         Logger.Current = Log;
 
         try {
