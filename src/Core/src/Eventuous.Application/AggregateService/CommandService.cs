@@ -83,13 +83,14 @@ public abstract partial class CommandService<[DynamicallyAccessedMembers(Dynamic
 
         try {
             var target = StreamResolver.ForId<TState, TId>(
-                _catalog,
-                resolvedReader,
-                resolvedWriter,
-                aggregateId,
-                _streamNameMap,
-                () => _streamNameMap.GetStreamName<TAggregate, TState, TId>(aggregateId)
-            );
+                    _catalog,
+                    resolvedReader,
+                    resolvedWriter,
+                    aggregateId,
+                    _streamNameMap,
+                    () => _streamNameMap.GetStreamName<TAggregate, TState, TId>(aggregateId)
+                )
+                .RequireEndpoints(resolvedReader, resolvedWriter);
 
             var aggregate = registeredHandler.ExpectedState switch {
                 ExpectedState.Any      => await Load(resolvedReader, target, false).NoContext(),

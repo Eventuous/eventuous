@@ -73,6 +73,26 @@ public class AggregateStoreByIdTests {
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    public async Task ShouldRejectUnboundEndpointForStreamName(bool boundReader, CancellationToken cancellationToken) {
+        var             bound  = _raw.WithPersistence(Catalog);
+        IAggregateStore store  = boundReader ? new AggregateStore(bound, _raw) : new AggregateStore(_raw, bound);
+        var             reason = $"{(boundReader ? "writer" : "reader")} InMemoryEventStore is not bound";
+
+        await AssertRejected(() => store.Store<BankAccount, AccountState>(Declared, Deposit(10), cancellationToken));
+        await AssertRejected(() => store.Load<BankAccount, AccountState>(Declared, cancellationToken));
+        await AssertRejected(() => store.LoadOrNew<BankAccount, AccountState>(Declared, cancellationToken));
+        await Assert.That(await _raw.StreamExists(Declared, cancellationToken)).IsFalse();
+
+        return;
+
+        // The operation can fail before it returns a task
+        async Task AssertRejected(Func<Task> action)
+            => await Assert.That(async () => await action()).Throws<PersistenceConfigurationException>().WithMessageContaining(reason);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     public async Task ShouldKeepLegacyNamesWithoutDeclarations(bool withArchive, CancellationToken cancellationToken) {
         var store = CreateStore(_raw, withArchive);
 

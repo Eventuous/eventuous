@@ -128,6 +128,24 @@ public class PersistenceCatalogTests {
     }
 
     [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ShouldUseNameFromTheMapOfAnotherStore(bool namedFirst) {
+        var typeMapper = new TypeMapper();
+        var nameless   = EventMap.Create(m => m.Read<DepositV1, Deposited>(e => new(new Money(e.Cents / 100m))));
+
+        PersistenceCatalog.Create(
+            c => {
+                c.Store("first").State<FraudDetectionState>(namedFirst ? Map : nameless);
+                c.Store("second").State<FraudDetectionState>(namedFirst ? nameless : Map);
+            },
+            typeMapper
+        );
+
+        await Assert.That(typeMapper.GetTypeName<DepositV1>()).IsEqualTo("account.deposited.v1");
+    }
+
+    [Test]
     public async Task ShouldWrapTypeRegistrationConflict() {
         var typeMapper = new TypeMapper();
         typeMapper.AddType<UnknownEvent>("account.deposited.v2");
