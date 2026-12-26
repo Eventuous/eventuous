@@ -103,6 +103,7 @@ public sealed class EventMap {
     /// <summary>
     /// Registers the names of stored contracts. A <see cref="TypeMapper"/> gets the types added,
     /// any other mapper is only checked to know them already.
+    /// The operation isn't atomic: types added before a conflict is found stay registered.
     /// </summary>
     /// <param name="typeMapper">Type mapper used by the event serializer</param>
     /// <exception cref="ArgumentException">Thrown if a name or a type conflicts with an existing registration,

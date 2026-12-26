@@ -62,10 +62,14 @@ public abstract partial class CommandService<[DynamicallyAccessedMembers(Dynamic
     /// <summary>
     /// The command handler. Call this function from your edge (API).
     /// </summary>
+    /// <remarks>
+    /// A missing handler, and any failure to load, execute or store, is returned as an error result. A failure of the functions that get
+    /// the aggregate ID, the reader and the writer from the command is thrown instead, before anything is read or written.
+    /// </remarks>
     /// <param name="command">Command to execute</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns><see cref="Result{TState}"/> of the execution</returns>
-    /// <exception cref="Exceptions.CommandHandlerNotFound{TCommand}"></exception>
+    /// <exception cref="ArgumentNullException">Thrown if the handler doesn't resolve a reader or a writer, and the service has no default one</exception>
     public async Task<Result<TState>> Handle<TCommand>(TCommand command, CancellationToken cancellationToken) where TCommand : class {
         if (!_handlers.TryGet<TCommand>(out var registeredHandler)) {
             Log.CommandHandlerNotFound<TCommand>();
