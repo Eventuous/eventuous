@@ -17,10 +17,11 @@ public interface IEventStore : IEventReader, IEventWriter {
     Task<bool> StreamExists(StreamName stream, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Truncate a stream at a given position
+    /// Truncate a stream by deleting all the events before a given position. The event at that position is kept.
+    /// A position after the last event deletes every event, but the stream still exists and keeps its version.
     /// </summary>
     /// <param name="stream">Stream name</param>
-    /// <param name="truncatePosition">Where to truncate the stream</param>
+    /// <param name="truncatePosition">Position of the first event to keep</param>
     /// <param name="expectedVersion">Expected stream version (could be Any)</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns></returns>

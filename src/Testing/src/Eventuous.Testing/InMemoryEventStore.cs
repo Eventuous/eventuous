@@ -133,7 +133,7 @@ class InMemoryStream(StreamName name) {
 
     public void Truncate(ExpectedStreamVersion version, StreamTruncatePosition position) {
         CheckVersion(version);
-        _events.RemoveAll(x => x.Position <= position.Value);
+        _events.RemoveAll(x => x.Position < position.Value);
     }
 }
 

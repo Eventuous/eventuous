@@ -21,10 +21,6 @@ begin
         raise exception 'WrongExpectedVersion %, current version %', _expected_version, _current_version;
     end if;
 
-    if _current_version < _position then
-        return;
-    end if;
-
     delete from __schema__.messages m where m.stream_id = _stream_id and m.stream_position < _position;
 end;
 
