@@ -62,7 +62,7 @@ public sealed class PersistenceCatalogBuilder {
             if (!hasOtherName && !hasOtherType) continue;
 
             throw new PersistenceConfigurationException(
-                $"{type.FullName} is declared as {name}, but the event serializer uses another type mapper, where "
+                $"{type.FullName} is stored as {name}, but the event serializer uses another type mapper, where "
               + (hasOtherName ? $"its name is {otherName}" : $"this name belongs to {otherType!.FullName}")
               + ". Use the same type mapper for the event serializer and the persistence declarations"
             );
@@ -170,7 +170,13 @@ public sealed class LogicalStoreBuilder {
         }
     }
 
-    internal IEnumerable<Type> StoredTypes => _maps.SelectMany(x => x.StoredTypes);
+    /// <summary>
+    /// Stored contracts of the event maps, and the events that the states handle as they are stored.
+    /// </summary>
+    internal IEnumerable<Type> StoredTypes
+        => _maps.SelectMany(x => x.StoredTypes)
+            .Concat(_states.Values.SelectMany(x => x.HandledEventTypes.Where(e => !IsMapped(x.Profile.Events, e))))
+            .Distinct();
 
     internal void RegisterTypes(ITypeMapper typeMapper, bool named) {
         foreach (var map in _maps) {
@@ -193,7 +199,7 @@ public sealed class LogicalStoreBuilder {
     static void EnsureCanHandle(StateProfile profile, Type eventType, ITypeMapper typeMapper) {
         var events = profile.Events;
 
-        if (events.CanWrite(eventType) || events.Produces(eventType)) return;
+        if (IsMapped(events, eventType)) return;
 
         // The contract is registered, but the state never gets it because it's converted on read
         if (events.GetDomainType(eventType) is { } domainType) {
@@ -208,6 +214,8 @@ public sealed class LogicalStoreBuilder {
             );
         }
     }
+
+    static bool IsMapped(EventMap events, Type eventType) => events.CanWrite(eventType) || events.Produces(eventType);
 
     string DisplayName => StoreEntry.GetDisplayName(Key);
 
