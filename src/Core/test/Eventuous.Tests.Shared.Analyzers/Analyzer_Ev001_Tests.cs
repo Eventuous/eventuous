@@ -95,6 +95,31 @@ public class Analyzer_Ev001_Tests {
     }
 
     [Test]
+    [Arguments("new object[] { new Deposited(new Money(5)) }")]
+    [Arguments("new object[] { new Deposited(new Money(5)) { Fee = new Money(1) } }")]
+    [Arguments("new object[] { new Deposited(new Money(5)) { Notes = new List<Note> { new Note(new Money(1)) } } }")]
+    [Arguments("new List<object> { new Deposited(new Money(5)) }")]
+    public async Task Should_warn_only_for_event_that_contains_value_objects(string events) {
+        var expected = events[events.IndexOf("new Deposited", StringComparison.Ordinal)..^2];
+
+        await AssertFindings([CreateService($"_ => {events}")], new Finding(EventUsageAnalyzer.DiagnosticId, "Deposited", expected));
+        await AssertFindings([CreateService("Handle", events)], new Finding(EventUsageAnalyzer.DiagnosticId, "Deposited", expected));
+    }
+
+    [Test]
+    public async Task Should_warn_for_event_created_by_function_passed_to_another_creation() {
+        const string events = "new object[] { new Lazy(() => new object[] { new Deposited(default) }) }";
+
+        Finding[] expected = [
+            new(EventUsageAnalyzer.DiagnosticId, "Lazy", "new Lazy(() => new object[] { new Deposited(default) })"),
+            new(EventUsageAnalyzer.DiagnosticId, "Deposited", "new Deposited(default)"),
+        ];
+
+        await AssertFindings([CreateService($"_ => {events}")], expected);
+        await AssertFindings([CreateService("Handle", events)], expected);
+    }
+
+    [Test]
     public async Task Should_stay_silent_when_event_type_attribute_cannot_be_resolved() {
         // Without the assembly defining [EventType] and TypeMapper, neither annotations nor explicit
         // registrations can be checked — the analyzer must stay silent rather than risk false positives
@@ -117,6 +142,29 @@ public class Analyzer_Ev001_Tests {
 
         await Assert.That(unresolved).IsEmpty();
     }
+
+    // The handler is a lambda, or the name of the local function that returns the given events
+    static string CreateService(string handler, string returned = "new object[0]")
+        => $$"""
+             using System;
+             using System.Collections.Generic;
+             using Eventuous;
+
+             public readonly record struct Money(decimal Value);
+             public record Note(Money Price);
+             public record Deposited(Money Amount) { public Money Fee { get; init; } public List<Note> Notes { get; init; } }
+             public record Lazy(Func<object[]> Create);
+             public record Deposit(decimal Amount);
+             public record AccountState : State<AccountState>;
+
+             public class AccountService : CommandService<AccountState> {
+                 public AccountService(IEventStore store) : base(store) {
+                     On<Deposit>().InState(ExpectedState.New).GetStream(_ => new StreamName("Account-42")).Act({{handler}});
+
+                     static IEnumerable<object> Handle(Deposit cmd) => {{returned}};
+                 }
+             }
+             """;
 
     static string LoadAnalyzedSource([CallerFilePath] string? caller = null) {
         var dir = Path.GetDirectoryName(caller!)!;
