@@ -20,6 +20,11 @@ public interface IEventStore : IEventReader, IEventWriter {
     /// Truncate a stream by deleting all the events before a given position. The event at that position is kept.
     /// A position after the last event deletes every event, but the stream still exists and keeps its version.
     /// </summary>
+    /// <remarks>
+    /// When every event is deleted, the state can't be loaded from this store, and commands for that stream fail with a version conflict.
+    /// Subscriptions that haven't processed the deleted events yet will miss them. In relational stores, subscriptions to all streams
+    /// can also pause at the deleted positions. A tiered store only truncates its hot store, so archived events can still be read.
+    /// </remarks>
     /// <param name="stream">Stream name</param>
     /// <param name="truncatePosition">Position of the first event to keep</param>
     /// <param name="expectedVersion">Expected stream version (could be Any)</param>
