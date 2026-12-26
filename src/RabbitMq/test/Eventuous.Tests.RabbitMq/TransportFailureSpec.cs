@@ -121,6 +121,7 @@ public class TransportFailureSpec(RabbitMqFixture fixture) {
         // Teardown waits for the client to hand over everything it had buffered, so the failed run is done by now.
         await Assert.That(serializer.Deserialized.Count(x => x.Equals(events[0]))).IsEqualTo(2);
         await Assert.That(serializer.Deserialized.Count(x => x.Equals(events[1]))).IsEqualTo(1);
+        await Assert.That(_handler.Handled.Count(x => x == events[1])).IsEqualTo(1);
     }
 
     [Test]

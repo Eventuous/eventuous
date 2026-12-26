@@ -197,10 +197,13 @@ public class RabbitMqSubscription : EventSubscription<RabbitMqSubscriptionOption
             try {
                 connection.ConnectionShutdownAsync -= HandleConnectionShutdown;
 
-                // Only waited for, as the close below reports whatever is still wrong.
-                if (closingLostConnection is { } closing) await closing.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-
-                await EnsureConnectionClosed(cancellationToken).NoContext();
+                try {
+                    if (closingLostConnection is { } closing) await closing.NoContext();
+                } catch (OperationCanceledException) when (run.Token.IsCancellationRequested) {
+                    // Teardown cut the wait for the client's recovery short, as intended.
+                } finally {
+                    await EnsureConnectionClosed(cancellationToken).NoContext();
+                }
             } finally {
                 connection.Dispose();
             }
