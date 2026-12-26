@@ -241,7 +241,7 @@ public static partial class ServiceCollectionExtensions {
         // It can throw, and a rejected store must not be recorded
         var needed      = NeedsStore<T>(services, key, interfaces);
         var persistence = PersistenceRegistrations.For(services);
-        persistence.AddEndpoint(key, roles);
+        persistence.AddEndpoint(key, roles, interfaces);
 
         if (!needed) return null;
 
@@ -292,19 +292,19 @@ public static partial class ServiceCollectionExtensions {
     }
 
     // The container uses the last registration
-    static ServiceDescriptor? FindRegistration(IServiceCollection services, string? key, Type serviceType)
+    internal static ServiceDescriptor? FindRegistration(IServiceCollection services, string? key, Type serviceType)
         => services.LastOrDefault(x => x.ServiceType == serviceType && Equals(x.ServiceKey, key));
 
     static void MapReader<T>(IServiceCollection services, string? key, Func<IServiceProvider, T> getStore) where T : class, IEventReader {
         var persistence = PersistenceRegistrations.For(services);
         var wrap        = GetReaderWrapper();
-        services.TryAdd(Describe(key, sp => persistence.Bind(sp, key, WrapOnce(persistence, key, getStore(sp), wrap))));
+        persistence.TryAddInterface(services, Describe(key, sp => persistence.Bind(sp, key, WrapOnce(persistence, key, getStore(sp), wrap))));
     }
 
     static void MapWriter<T>(IServiceCollection services, string? key, Func<IServiceProvider, T> getStore) where T : class, IEventWriter {
         var persistence = PersistenceRegistrations.For(services);
         var wrap        = GetWriterWrapper();
-        services.TryAdd(Describe(key, sp => persistence.Bind(sp, key, WrapOnce(persistence, key, getStore(sp), wrap))));
+        persistence.TryAddInterface(services, Describe(key, sp => persistence.Bind(sp, key, WrapOnce(persistence, key, getStore(sp), wrap))));
     }
 
     static void MapStore<T>(IServiceCollection services, string? key, Func<IServiceProvider, T> getStore) where T : class, IEventStore {
@@ -319,9 +319,9 @@ public static partial class ServiceCollectionExtensions {
             getWrapped = sp => WrapOnce<IEventStore>(persistence, key, getStore(sp), ForwardingEventStore.Wrap);
         }
 
-        services.TryAdd(Describe(key, sp => persistence.Bind(sp, key, getWrapped(sp))));
-        services.TryAdd(Describe(key, sp => persistence.Bind<IEventReader>(sp, key, getWrapped(sp))));
-        services.TryAdd(Describe(key, sp => persistence.Bind<IEventWriter>(sp, key, getWrapped(sp))));
+        persistence.TryAddInterface(services, Describe(key, sp => persistence.Bind(sp, key, getWrapped(sp))));
+        persistence.TryAddInterface(services, Describe(key, sp => persistence.Bind<IEventReader>(sp, key, getWrapped(sp))));
+        persistence.TryAddInterface(services, Describe(key, sp => persistence.Bind<IEventWriter>(sp, key, getWrapped(sp))));
     }
 
     /// <summary>

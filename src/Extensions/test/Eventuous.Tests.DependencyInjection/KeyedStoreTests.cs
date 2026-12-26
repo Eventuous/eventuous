@@ -399,6 +399,39 @@ public class KeyedStoreTests {
     }
 
     [Test]
+    [MatrixDataSource]
+    public async Task DirectRegistrationOfDeclaredKeyIsRejected([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool directFirst) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+
+        using var host = CreateHost(services => {
+                if (directFirst) services.AddKeyedSingleton<IEventStore, InMemoryEventStore>(Retail);
+                DeclareAccounts(services.AddEventStore<InMemoryEventStore>(Retail), Retail);
+                if (!directFirst) services.AddKeyedSingleton<IEventStore, InMemoryEventStore>(Retail);
+            }
+        );
+
+        var exception = await Should.ThrowAsync<PersistenceConfigurationException>(() => host.StartAsync());
+
+        exception.Message.ShouldContain("IEventStore of store 'retail' is registered directly");
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task DirectRegistrationOfAnotherKeyIsAccepted(bool tracing) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+
+        using var host = CreateHost(services => DeclareAccounts(services.AddEventStore<InMemoryEventStore>(Retail), Retail)
+            .AddEventStore<InMemoryEventStore>(Business)
+            .AddKeyedSingleton<IEventStore, InMemoryEventStore>(Business)
+            .AddSingleton<IEventStore, InMemoryEventStore>()
+        );
+
+        await host.StartAsync();
+        await host.StopAsync();
+    }
+
+    [Test]
     [Arguments(true)]
     [Arguments(false)]
     public async Task DuplicateRolesAreAllowedInStoresWithoutDeclarations(bool tracing) {
