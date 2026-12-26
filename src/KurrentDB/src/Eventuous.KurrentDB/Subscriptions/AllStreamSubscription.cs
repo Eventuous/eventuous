@@ -242,7 +242,7 @@ public class AllStreamSubscription : KurrentDBCatchUpSubscriptionBase<AllStreamS
             run.NextSequence(),
             re.Event.Created,
             evt,
-            MetadataSerializer.DeserializeMeta(Options, re.Event.Metadata, re.Event.EventStreamId),
+            evt is null ? null : MetadataSerializer.DeserializeMeta(Options, re.Event.Metadata, re.Event.EventStreamId),
             SubscriptionId,
             cancellationToken
         );
@@ -276,6 +276,11 @@ public class AllStreamSubscription : KurrentDBCatchUpSubscriptionBase<AllStreamS
 
         return HandleInternal(run, context).AsTask();
     }
+
+    /// <inheritdoc/>
+    // Derived subscriptions must opt in explicitly: their measure may read a different source.
+    public virtual object? EndOfStreamSourceKey
+        => GetType() == typeof(AllStreamSubscription) ? (typeof(AllStreamSubscriptionMeasure), (object)Client) : null;
 
     /// <summary>
     /// Returns a measure delegate for the subscription

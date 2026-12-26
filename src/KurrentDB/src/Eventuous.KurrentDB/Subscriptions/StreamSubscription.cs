@@ -137,12 +137,14 @@ public class StreamSubscription : KurrentDBCatchUpSubscriptionBase<StreamSubscri
             re.Event.EventNumber
         );
 
-        var meta = MetadataSerializer.DeserializeMeta(
-            Options,
-            re.Event.Metadata,
-            re.Event.EventStreamId,
-            re.Event.EventNumber
-        );
+        var meta = evt is null
+            ? null
+            : MetadataSerializer.DeserializeMeta(
+                Options,
+                re.Event.Metadata,
+                re.Event.EventStreamId,
+                re.Event.EventNumber
+            );
 
         return new(
             re.Event.EventId.ToString(),
@@ -160,6 +162,11 @@ public class StreamSubscription : KurrentDBCatchUpSubscriptionBase<StreamSubscri
             cancellationToken
         );
     }
+
+    /// <inheritdoc/>
+    // Derived subscriptions must opt in explicitly: their measure may read a different source.
+    public virtual object? EndOfStreamSourceKey
+        => GetType() == typeof(StreamSubscription) ? (typeof(StreamSubscriptionMeasure), (object)Client, Options.StreamName) : null;
 
     /// <summary>
     /// Returns a measure delegate for this subscription

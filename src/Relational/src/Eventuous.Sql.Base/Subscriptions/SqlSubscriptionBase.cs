@@ -40,8 +40,6 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
     : EventSubscriptionWithCheckpoint<TOptions>(options, checkpointStore, consumePipe, concurrencyLimit, kind, loggerFactory, eventSerializer, metaSerializer),
         IMeasuredSubscription
     where TOptions : SqlSubscriptionOptionsBase where TConnection : DbConnection {
-    readonly IMetadataSerializer _metaSerializer = DefaultMetadataSerializer.Instance;
-
     /// <summary>
     /// Create and open the SQL connection
     /// </summary>
@@ -177,8 +175,14 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
         }
     }
 
+    /// <summary>
+    /// Global position of the first event in an empty store. A subscription that starts from the beginning waits for
+    /// this position, so the value must match the identity seed of the messages table. Default is 1.
+    /// </summary>
+    protected virtual long FirstGlobalPosition => 1;
+
     DetectedGap? DetectGap(long start, PersistedEvent persistedEvent, DetectedGap? previousGap) {
-        var expectedNext = start < 0 ? 1 : start + 1; // global position identity starts at 1
+        var expectedNext = start < 0 ? FirstGlobalPosition : start + 1;
 
         if (persistedEvent.GlobalPosition <= expectedNext) return null;
 
@@ -215,13 +219,14 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
         var checkpoint = await GetCheckpoint(run).NoContext();
         var position   = checkpoint.Position;
 
-        if (position == null && Options.StartFrom == InitialPosition.Latest) {
-            var endOfStream = await GetSubscriptionEndOfStream(run.Token).NoContext();
-            if (endOfStream == EndOfStream.Invalid) {
-                throw new InvalidOperationException($"Could not get the end of the stream for subscription {SubscriptionId}");
+        if (position == null && Options.StartFrom == InitialPosition.Latest && !_startedOnEmpty) {
+            position = await GetLatestPosition(run.Token).NoContext();
+
+            if (position.HasValue) {
+                await CheckpointStore.StoreCheckpoint(new(SubscriptionId, position), true, run.Token).NoContext();
+            } else {
+                _startedOnEmpty = true;
             }
-            await CheckpointStore.StoreCheckpoint(new(SubscriptionId, endOfStream.Position), true, run.Token).NoContext();
-            position = endOfStream.Position;
         }
 
         // Local rather than a field: a later Connect on this instance must not move the position under a
@@ -247,6 +252,25 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
         run.OnDisconnect(_ => new(pumping));
     }
 
+    // Set when the subscription started from the latest position with nothing to read, and there is no position before
+    // the first event to store as a checkpoint. Everything that appears later is new, so if the subscription reconnects
+    // before it stores a checkpoint, it must read from the beginning instead of looking for the latest position again.
+    bool _startedOnEmpty;
+
+    /// <summary>
+    /// Returns the position to start after, or null when the subscription must read from the very first event.
+    /// </summary>
+    async Task<ulong?> GetLatestPosition(CancellationToken cancellationToken) {
+        var last = await ReadLastPosition(cancellationToken).NoContext();
+
+        if (last.HasValue) return (ulong)last.Value;
+
+        // Nothing to read yet. Zero can be the position of the first event, so it can't be used to say "no events".
+        var first = Kind == SubscriptionKind.All ? FirstGlobalPosition : 0;
+
+        return first > 0 ? (ulong)(first - 1) : null;
+    }
+
     /// <summary>
     /// This function is called before the subscription starts.
     /// </summary>
@@ -264,7 +288,10 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
 
         var data = DeserializeData(ContentType, evt.MessageType, Encoding.UTF8.GetBytes(evt.JsonData), evt.StreamName!, (ulong)evt.StreamPosition);
 
-        var meta = evt.JsonMetadata == null ? new() : _metaSerializer.Deserialize(Encoding.UTF8.GetBytes(evt.JsonMetadata!));
+        // A payload-less context is acknowledged without entering the pipe, so its metadata would never be read
+        var meta = data is null ? null
+            : evt.JsonMetadata == null ? new()
+            : MetadataSerializer.DeserializeMeta(Options, Encoding.UTF8.GetBytes(evt.JsonMetadata), evt.StreamName!, (ulong)evt.StreamPosition);
 
         return AsContext(run, evt, data, meta, cancellationToken);
     }
@@ -327,6 +354,16 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
     [StructLayout(LayoutKind.Auto)]
     readonly record struct PollingResult(bool Continue, bool Retry, int ReceivedEvents);
 
+    /// <summary>Override to share end-of-stream reads for subscriptions with the same source.</summary>
+    public virtual object? EndOfStreamSourceKey => null;
+
+    /// <summary>
+    /// Creates an opaque source key from the given parts. Keys are equal when all their parts are equal.
+    /// The parts can be sensitive, as the key doesn't expose them.
+    /// </summary>
+    /// <param name="parts">Everything that identifies the source, like the connection, schema, and stream</param>
+    protected static object CreateEndOfStreamSourceKey(params object?[] parts) => new EndOfStreamSourceKey([.. parts]);
+
     GetSubscriptionEndOfStream IMeasuredSubscription.GetMeasure() => GetSubscriptionEndOfStream;
 
     /// <summary>
@@ -344,21 +381,28 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
 
     async ValueTask<EndOfStream> GetSubscriptionEndOfStream(CancellationToken cancellationToken) {
         try {
-            await using var connection = await OpenConnection(cancellationToken).NoContext();
-            await using var cmd        = PrepareEndOfStreamCommand(connection);
-            await using var reader     = await cmd.ExecuteReaderAsync(cancellationToken).NoContext();
+            var position = await ReadLastPosition(cancellationToken).NoContext();
 
-            // MAX(...) returns NULL on an empty table, and providers may return the position column as either
-            // Int32 or Int64, so guard against DBNull and convert rather than calling the strict GetInt64.
-            var position = await reader.ReadAsync(cancellationToken).NoContext() && reader[0] is not DBNull
-                ? Convert.ToInt64(reader[0])
-                : 0;
-
-            return new(SubscriptionId, (ulong)position, DateTime.UtcNow);
+            return new(SubscriptionId, (ulong)(position ?? 0), DateTime.UtcNow);
         } catch (Exception e) {
             Log.WarnLog?.Log(e, "Failed to get end of stream");
 
             return EndOfStream.Invalid;
         }
+    }
+
+    /// <summary>
+    /// Reads the position of the last event, or null when there are no events.
+    /// </summary>
+    async Task<long?> ReadLastPosition(CancellationToken cancellationToken) {
+        await using var connection = await OpenConnection(cancellationToken).NoContext();
+        await using var cmd        = PrepareEndOfStreamCommand(connection);
+        await using var reader     = await cmd.ExecuteReaderAsync(cancellationToken).NoContext();
+
+        // MAX(...) returns NULL on an empty table, and providers may return the position column as either
+        // Int32 or Int64, so guard against DBNull and convert rather than calling the strict GetInt64.
+        return await reader.ReadAsync(cancellationToken).NoContext() && reader[0] is not DBNull
+            ? Convert.ToInt64(reader[0])
+            : null;
     }
 }

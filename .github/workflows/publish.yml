@@ -21,15 +21,12 @@ jobs:
 #      DOTNET_INSTALL_DIR: "/mnt/cache/.dotnet"
     steps:
       -
-        name: Setup Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: 3.8
-      -
         name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
       -
         name: Checkout code
         uses: actions/checkout@v7
@@ -43,6 +40,7 @@ jobs:
           username: ${{ secrets.DOCKER_USER }}
           password: ${{ secrets.DOCKER_TOKEN }}
       -
+        # The Spyglass tests and KurrentDB sample only target net10.0, so it's the only framework all tests share
         name: Run tests
         run: dotnet test --framework net10.0
       -
@@ -54,13 +52,31 @@ jobs:
             test-results/**/*.xml
             test-results/**/*.trx
       -
+        name: Create NuGet packages
+        run: dotnet pack -c Release -o nuget -p:IncludeSymbols=true -p:SymbolPackageFormat=snupkg
+      -
+        # MinVer ignores tags it can't parse (like v1.2.3) and falls back to a prerelease version that the preview
+        # workflow has already published. The push would then skip every package as a duplicate and still succeed.
+        name: Verify package versions match the tag
+        run: |
+          total=$(find nuget -name '*.nupkg' | wc -l)
+          mismatched=$(find nuget -name '*.nupkg' ! -name "*.$GITHUB_REF_NAME.nupkg")
+          if [ "$total" -eq 0 ]; then
+            echo "::error::No packages were created"
+            exit 1
+          fi
+          if [ -n "$mismatched" ]; then
+            echo "::error::Package versions don't match the tag $GITHUB_REF_NAME"
+            echo "$mismatched"
+            exit 1
+          fi
+          echo "All $total packages have version $GITHUB_REF_NAME"
+      -
         name: NuGet trusted publishing login
         id: nuget-login
         uses: NuGet/login@v1
         with:
           user: ${{ secrets.NUGET_USER }}
       -
-        name: Create and push NuGet package
-        run: |
-          dotnet pack -c Release -o nuget -p:IncludeSymbols=true -p:SymbolPackageFormat=snupkg
-          dotnet nuget push nuget/**/*.nupkg --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
+        name: Push NuGet packages
+        run: dotnet nuget push nuget/**/*.nupkg --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate

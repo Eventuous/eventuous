@@ -3,10 +3,6 @@
 
 namespace Eventuous.Spyglass;
 
-#if NET8_0
-using Lock = object;
-#endif
-
 public delegate StreamName SpyglassGetStreamName(StreamNameMap? map, string entityId);
 
 public delegate Task<SpyglassLoadResult?> SpyglassLoadDelegate(IEventStore eventStore, StreamName streamName, int version);
