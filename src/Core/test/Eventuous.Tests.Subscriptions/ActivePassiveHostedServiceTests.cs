@@ -127,6 +127,50 @@ public class ActivePassiveHostedServiceTests {
     }
 
     [Test]
+    public async Task Persistent_subscribe_failure_keeps_the_health_report_between_attempts() {
+        var group  = new ActivePassiveGroup("test");
+        var sub    = new FakeSubscription("sub1") { FailNextSubscribes = int.MaxValue };
+        var store  = new FakeLeaseStore();
+        var health = new FakeHealth();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider(store);
+        var service = CreateService(group, sp, health);
+
+        await service.StartAsync(CancellationToken.None);
+
+        // Several acquire attempts cycle through failure and teardown; the report must survive them all.
+        await WaitFor(() => store.AcquireCalls >= 3, "the group retries acquisition after each failure");
+        await WaitFor(() => health.Unhealthy.Contains("sub1"), "a Subscribe that throws is reported unhealthy");
+
+        health.Removed.ShouldNotContain("sub1");
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task Recovery_after_failure_overwrites_the_kept_health_report() {
+        var group  = new ActivePassiveGroup("test");
+        var sub    = new FakeSubscription("sub1") { FailNextSubscribes = 2 };
+        var store  = new FakeLeaseStore();
+        var health = new FakeHealth();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider(store);
+        var service = CreateService(group, sp, health);
+
+        await service.StartAsync(CancellationToken.None);
+
+        await WaitFor(() => health.Healthy.Contains("sub1"), "a later successful attempt reports healthy again");
+
+        health.Removed.ShouldNotContain("sub1");
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
     public async Task Shutdown_removes_health_reports() {
         var group  = new ActivePassiveGroup("test");
         var sub    = new FakeSubscription("sub1");

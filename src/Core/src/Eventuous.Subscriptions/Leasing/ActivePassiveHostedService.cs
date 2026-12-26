@@ -118,6 +118,7 @@ public class ActivePassiveHostedService : IHostedService {
 
         var startup   = Task.CompletedTask;
         var leaseLost = false;
+        var failed    = false;
 
         try {
             _log?.LogInformation("Acquired lease {Group}, starting {Count} subscription(s)", _group.GroupName, subscriptions.Count);
@@ -128,23 +129,32 @@ public class ActivePassiveHostedService : IHostedService {
 
             var end = await HoldGroup(startup, leaseStore, leaseDuration, renewInterval, ct).NoContext();
 
-            leaseLost = end != GroupEnd.Terminated;
-
             switch (end) {
                 case GroupEnd.LeaseLostDuringStartup:
+                    leaseLost = true;
                     _log?.LogWarning("Lost lease {Group} during startup, stopping subscriptions", _group.GroupName);
                     break;
                 case GroupEnd.Terminated:
+                    failed = true;
                     _log?.LogWarning("A subscription in group {Group} terminated, stopping the group", _group.GroupName);
                     break;
                 default:
+                    leaseLost = true;
                     _log?.LogWarning("Lost lease {Group}, stopping subscriptions", _group.GroupName);
                     break;
             }
+        } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+            // Host shutdown — a clean end, so teardown removes the health reports.
+            throw;
+        } catch (Exception) {
+            // The phase ended in this instance's own failure — teardown keeps the health reports so
+            // the failure stays visible until a later attempt succeeds.
+            failed = true;
+            throw;
         } finally {
             _group.MarkInactive();
 
-            await Teardown(subscriptions, startup, activeCts, leaseLost, leaseStore).NoContext();
+            await Teardown(subscriptions, startup, activeCts, leaseLost, leaseStore, removeHealthReports: !failed).NoContext();
         }
     }
 
@@ -180,7 +190,7 @@ public class ActivePassiveHostedService : IHostedService {
     // doesn't race an in-flight Subscribe, whose Unsubscribe would no-op on an unpublished session),
     // stop the subscriptions bounded by the lease deadline, then release the lease — which is not
     // proof the subscriptions stopped if the deadline hit first.
-    async Task Teardown(List<IMessageSubscription> subscriptions, Task startup, CancellationTokenSource activeCts, bool leaseLost, ILeaseStore leaseStore) {
+    async Task Teardown(List<IMessageSubscription> subscriptions, Task startup, CancellationTokenSource activeCts, bool leaseLost, ILeaseStore leaseStore, bool removeHealthReports) {
         _terminalSignal = null;
 
         await activeCts.CancelAsync().NoContext();
@@ -196,6 +206,8 @@ public class ActivePassiveHostedService : IHostedService {
         using var teardownCts = TeardownDeadline(leaseLost);
 
         await StopSubscriptions(subscriptions, teardownCts.Token).NoContext();
+
+        if (removeHealthReports) RemoveHealthReports(subscriptions);
 
         if (teardownCts.IsCancellationRequested) {
             _log?.LogWarning(
@@ -254,9 +266,14 @@ public class ActivePassiveHostedService : IHostedService {
             } catch (Exception e) {
                 _log?.LogWarning(e, "Failed to unsubscribe {SubscriptionId}", subscription.SubscriptionId);
             }
+        }
+    }
 
-            // The group no longer runs this subscription on this instance; drop its report so a
-            // demoted standby doesn't keep showing stale state.
+    // Clean demotion (lease lost to a successor, host shutdown): drop the reports so the standby
+    // shows no stale state. After this instance's own failure the reports stay — they are the
+    // evidence that something is wrong, and a later successful attempt overwrites them.
+    private void RemoveHealthReports(List<IMessageSubscription> subscriptions) {
+        foreach (var subscription in subscriptions) {
             _health?.Remove(subscription.SubscriptionId);
         }
     }
