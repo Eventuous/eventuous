@@ -15,8 +15,6 @@ namespace Eventuous.Tests.DependencyInjection;
 // Diagnostics is process-wide. No other tests may observe the temporary setting.
 [NotInParallel]
 public class PersistenceRegistrationTests {
-    const string TwoWriters  = "Event writer is registered more than once for the default store";
-    const string TwoReaders  = "Event reader is registered more than once for the default store";
     const string NoEndpoints = "No event store, reader or writer is registered for the default store";
     const string LegacyMap   = "has both a stream declaration and a rule in StreamNameMap";
 
@@ -237,7 +235,7 @@ public class PersistenceRegistrationTests {
 
     [Test]
     [MatrixDataSource]
-    public async Task SecondFactoryOfTheSameTypeIsRejected(
+    public void SecondFactoryOfTheSameTypeIsRejected(
             [Matrix(true, false)] bool tracing,
             [Matrix(true, false)] bool declareFirst,
             [Matrix(true, false)] bool readerFirst,
@@ -246,41 +244,11 @@ public class PersistenceRegistrationTests {
         using var diagnostics = new DiagnosticsSetting(tracing);
         var       services    = new ServiceCollection();
         if (declareFirst) Declare(services);
-        AddReaderAndWriter(services, new(), new(), readerFirst, first);
-        if (!declareFirst) Declare(services);
-        await using var provider = Build(services);
 
-        // The outcome must not depend on the attempt
-        for (var i = 0; i < 2; i++) {
-            Should.Throw<PersistenceConfigurationException>(() => provider.GetRequiredService<IEventWriter>()).Message.ShouldSatisfyAllConditions(
-                x => x.ShouldContain($"creates the event {(readerFirst ? "writer" : "reader")} of the default store has no effect"),
-                x => x.ShouldContain((first == FirstRegistration.InterfaceFactory ? typeof(IEventStore) : typeof(InMemoryEventStore)).FullName!),
-                x => x.ShouldContain(nameof(ServiceCollectionExtensions.AddEventReaderWriter))
-            );
-        }
-    }
-
-    [Test]
-    [MatrixDataSource]
-    public async Task SecondFactoryOfTheSameTypeIsIgnoredWithoutDeclarations(
-            [Matrix(true, false)] bool tracing,
-            [Matrix(true, false)] bool readerFirst,
-            [Matrix(true, false)] bool byInterface
-        ) {
-        using var diagnostics = new DiagnosticsSetting(tracing);
-        var       reader      = new InMemoryEventStore();
-        var       writer      = new InMemoryEventStore();
-        var       services    = new ServiceCollection();
-        AddReaderAndWriter(services, reader, writer, readerFirst, byInterface ? FirstRegistration.InterfaceFactory : FirstRegistration.Factory);
-        // Declarations of another store don't change it
-        services.AddEventStore<InMemoryEventStore>("retail").AddPersistence("retail");
-        await using var provider = Build(services);
-        provider.GetRequiredService<PersistenceCatalog>();
-
-        await Append(provider.GetRequiredService<IEventWriter>(), new DepositV2(1));
-
-        (await ReadPayloads(readerFirst ? reader : writer)).ShouldBe([new DepositV2(1)]);
-        (await (readerFirst ? writer : reader).StreamExists(Stream, default)).ShouldBeFalse();
+        Should.Throw<InvalidOperationException>(() => AddReaderAndWriter(services, new(), new(), readerFirst, first)).Message.ShouldSatisfyAllConditions(
+            x => x.ShouldContain("the factory for it would be ignored"),
+            x => x.ShouldContain((first == FirstRegistration.InterfaceFactory ? typeof(IEventStore) : typeof(InMemoryEventStore)).FullName!)
+        );
     }
 
     [Test]
@@ -388,7 +356,7 @@ public class PersistenceRegistrationTests {
         if (declare) Declare(services);
 
         services.RemoveAll<IEventStore>().RemoveAll<IEventReader>().RemoveAll<IEventWriter>();
-        if (sameType) services.AddEventStore(_ => replacement);
+        if (sameType) services.RemoveAll<InMemoryEventStore>().AddEventStore(_ => replacement);
         else services.AddEventStore<IEventStore>(_ => replacement);
         await using var provider = Build(services);
 
@@ -397,6 +365,22 @@ public class PersistenceRegistrationTests {
         (await ReadPayloads(replacement)).ShouldBe([new DepositV2(1)]);
         (await ReadPayloads(provider.GetRequiredService<IEventReader>())).ShouldBe([new DepositV2(1)]);
         (await ReadPayloads(provider.GetRequiredService<IEventStore>())).ShouldBe([new DepositV2(1)]);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task ReaderWithoutFunctionSharesTheStoreOfTheWriter([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool declareFirst) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       raw         = new InMemoryEventStore();
+        var       services    = new ServiceCollection();
+        if (declareFirst) Declare(services);
+        services.AddEventWriter<IEventStore>(_ => raw).AddEventReader<IEventStore>();
+        if (!declareFirst) Declare(services);
+        await using var provider = Build(services);
+
+        await Append(provider.GetRequiredService<IEventStore>(), new DepositV2(1));
+
+        (await provider.GetRequiredService<IEventReader>().LoadState<AccountState, AccountId>(Id)).State.Balance.ShouldBe(new(1));
     }
 
     [Test]
@@ -419,27 +403,6 @@ public class PersistenceRegistrationTests {
         (await ReadPayloads(primary)).ShouldBe([new DepositV2(2)]);
 
         IEventStore GetReplica(IServiceProvider _) => replica;
-    }
-
-    [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task ProviderBuiltBeforeReplacementFails(bool tracing) {
-        using var diagnostics = new DiagnosticsSetting(tracing);
-        var       replica     = new InMemoryEventStore();
-        var       services    = Declare(new ServiceCollection())
-            .AddEventReader<IEventStore>(_ => replica)
-            .AddEventWriter<IEventStore>(_ => new InMemoryEventStore());
-        await using var before = Build(services);
-
-        services.RemoveAll<IEventStore>().RemoveAll<IEventReader>().RemoveAll<IEventWriter>();
-        services.AddEventStore<InMemoryEventStore>();
-        await using var after = Build(services);
-
-        // The registrations of the first provider have a conflict, but the collection no longer has them
-        Should.Throw<PersistenceConfigurationException>(() => before.GetRequiredService<IEventWriter>()).Message.ShouldContain("was removed from the service collection");
-        await Append(after.GetRequiredService<IEventWriter>(), new DepositV2(1));
-        (await replica.StreamExists(Stream, default)).ShouldBeFalse();
     }
 
     [Test]
@@ -571,12 +534,12 @@ public class PersistenceRegistrationTests {
 
     [Test]
     [MatrixDataSource]
-    public async Task StoreRegisteredByUserIsUsedInsteadOfInterfaceFactory([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool declareFirst) {
+    public async Task StoreRegisteredByUserAsInterfaceIsUsed([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool declareFirst) {
         using var diagnostics = new DiagnosticsSetting(tracing);
         var       own         = new InMemoryEventStore();
         var       services    = new ServiceCollection().AddSingleton<IEventStore>(own);
         if (declareFirst) Declare(services);
-        services.AddEventReader<IEventStore>(_ => throw new InvalidOperationException());
+        services.AddEventReader<IEventStore>();
         if (!declareFirst) Declare(services);
         await using var provider = Build(services);
         await Append(own, new DepositV2(3));
@@ -815,11 +778,7 @@ public class PersistenceRegistrationTests {
         using var diagnostics = new DiagnosticsSetting(tracing);
         await using var provider = Build(AddInvalidSetup(new ServiceCollection(), setup));
         // There's nothing to resolve but the catalog when no endpoints are registered
-        var service = setup switch {
-            InvalidSetup.NoEndpoints                                      => typeof(PersistenceCatalog),
-            InvalidSetup.WriterAfterReaderWriter or InvalidSetup.TwoReaders => typeof(IEventReader),
-            _                                                             => typeof(IEventStore),
-        };
+        var service = setup == InvalidSetup.NoEndpoints ? typeof(PersistenceCatalog) : typeof(IEventStore);
 
         // The outcome must not depend on the attempt
         for (var i = 0; i < 2; i++) {
@@ -831,7 +790,6 @@ public class PersistenceRegistrationTests {
     [MatrixDataSource]
     public async Task DirectRegistrationIsRejected(
             [Matrix(true, false)] bool  tracing,
-            [Matrix(true, false)] bool  directFirst,
             [Matrix(true, false)] bool  declareFirst,
             [Matrix] DirectRegistration direct
         ) {
@@ -840,9 +798,8 @@ public class PersistenceRegistrationTests {
 
         using var host = CreateHost(services => {
                 if (declareFirst) Declare(services);
-                if (directFirst) AddDirectly(services, direct, raw);
                 services.AddEventStore<DisposableStore>();
-                if (!directFirst) AddDirectly(services, direct, raw);
+                AddDirectly(services, direct, raw);
                 if (!declareFirst) Declare(services);
             }
         );
@@ -860,20 +817,14 @@ public class PersistenceRegistrationTests {
 
 #pragma warning disable CS0618 // Type or member is obsolete
     [Test]
-    [MatrixDataSource]
-    public async Task AggregateStoreBeforeEventStoreIsRejected([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool factory) {
-        using var diagnostics = new DiagnosticsSetting(tracing);
+    [Arguments(true)]
+    [Arguments(false)]
+    public void AggregateStoreBeforeEventStoreIsRejected(bool factory) {
+        var services = Declare(new ServiceCollection());
+        if (factory) services.AddAggregateStore(_ => new InMemoryEventStore());
+        else services.AddAggregateStore<InMemoryEventStore>();
 
-        using var host = CreateHost(services => {
-                if (factory) services.AddAggregateStore(_ => new InMemoryEventStore());
-                else services.AddAggregateStore<InMemoryEventStore>();
-                Declare(services.AddEventStore<InMemoryEventStore>());
-            }
-        );
-
-        var exception = await Should.ThrowAsync<PersistenceConfigurationException>(() => host.StartAsync());
-
-        exception.Message.ShouldContain("IEventStore of the default store is registered directly");
+        Should.Throw<InvalidOperationException>(() => services.AddEventStore<InMemoryEventStore>()).Message.ShouldContain(nameof(IEventStore));
     }
 
     [Test]
@@ -897,33 +848,13 @@ public class PersistenceRegistrationTests {
 #pragma warning restore CS0618
 
     [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task DirectRegistrationHiddenByStoreWithArchiveIsAccepted(bool tracing) {
-        using var diagnostics = new DiagnosticsSetting(tracing);
-        var       direct      = new InMemoryEventStore();
-        var       hot         = new InMemoryEventStore();
-        // The archive overloads don't preserve existing registrations, so the direct one isn't used
-        var services = new ServiceCollection().AddSingleton<IEventStore>(direct).AddEventStore(_ => hot, _ => new InMemoryEventStore());
-        await using var provider = Build(Declare(services));
-
-        var account = new BankAccount();
-        account.Deposit(10);
-        await provider.GetRequiredService<IEventStore>().StoreAggregate<BankAccount, AccountState, AccountId>(account, Id);
-
-        (await ReadPayloads(hot)).ShouldBe([new DepositV2(10)]);
-        (await direct.StreamExists(new("BankAccount-42"), default)).ShouldBeFalse();
-    }
-
-    [Test]
     [MatrixDataSource]
-    public async Task DirectRegistrationIsKeptWithoutDeclarations([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool directFirst) {
+    public async Task DirectRegistrationIsKeptWithoutDeclarations([Matrix(true, false)] bool tracing) {
         using var diagnostics = new DiagnosticsSetting(tracing);
         var       raw         = new InMemoryEventStore();
         var       services    = new ServiceCollection();
-        if (directFirst) services.AddSingleton<IEventStore>(raw);
         services.AddEventStore<InMemoryEventStore>();
-        if (!directFirst) services.AddSingleton<IEventStore>(raw);
+        services.AddSingleton<IEventStore>(raw);
         // Declarations of another store don't change it
         Declare(services.AddEventStore<InMemoryEventStore>("retail"), "retail");
         await using var provider = Build(services);
@@ -1010,23 +941,6 @@ public class PersistenceRegistrationTests {
         provider.GetServices<IHostedService>().ShouldBeEmpty();
     }
 
-    [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task DuplicateRolesAreAllowedWithoutDeclarations(bool tracing) {
-        using var diagnostics = new DiagnosticsSetting(tracing);
-        var       first       = new InMemoryEventStore();
-        var       second      = new DisposableStore();
-
-        using var host = CreateHost(services => services.AddEventReaderWriter(_ => first).AddEventWriter(_ => second).AddEventReader(_ => second));
-        await host.StartAsync();
-
-        await Append(host.Services.GetRequiredService<IEventWriter>(), new DepositV2(1));
-
-        (await ReadPayloads(first)).ShouldBe([new DepositV2(1)]);
-        await host.StopAsync();
-    }
-
     static IServiceCollection Declare(IServiceCollection services, string? key = null) {
         var persistence = key == null ? services.AddPersistence() : services.AddPersistence(key);
         persistence.Stream<AccountId>("Account", AccountEventMap.Create(), stream => stream.For<AccountState>().For<FraudDetectionState>());
@@ -1079,15 +993,6 @@ public class PersistenceRegistrationTests {
 
     static IServiceCollection AddInvalidSetup(IServiceCollection services, InvalidSetup setup) {
         switch (setup) {
-            case InvalidSetup.WriterAfterReaderWriter:
-                services.AddEventReaderWriter<InMemoryEventStore>().AddEventWriter<DisposableStore>();
-                break;
-            case InvalidSetup.TwoReaders:
-                services.AddEventReader<InMemoryEventStore>().AddEventReader<DisposableStore>();
-                break;
-            case InvalidSetup.TwoStoresWithArchive:
-                services.AddEventStore<InMemoryEventStore>().AddEventStore<InMemoryEventStore, DisposableStore>();
-                break;
             case InvalidSetup.LegacyMap:
                 var map = new StreamNameMap();
                 map.Register<AccountId>(id => new($"Legacy-{id}"));
@@ -1100,10 +1005,8 @@ public class PersistenceRegistrationTests {
 
     static string GetReason(InvalidSetup setup)
         => setup switch {
-            InvalidSetup.WriterAfterReaderWriter => TwoWriters,
-            InvalidSetup.LegacyMap               => LegacyMap,
-            InvalidSetup.NoEndpoints             => NoEndpoints,
-            _                                    => TwoReaders,
+            InvalidSetup.LegacyMap => LegacyMap,
+            _                      => NoEndpoints,
         };
 
     static void AddCustomService(IServiceCollection services, bool factory) {
@@ -1131,7 +1034,7 @@ public class PersistenceRegistrationTests {
 
     public enum Endpoints { ReaderWriter, TieredReader, StoreWithArchive }
 
-    public enum InvalidSetup { WriterAfterReaderWriter, TwoReaders, TwoStoresWithArchive, NoEndpoints, LegacyMap }
+    public enum InvalidSetup { NoEndpoints, LegacyMap }
 
     class BankAccount : Aggregate<AccountState> {
         public void Deposit(decimal amount) => Apply(new Deposited(new(amount)));

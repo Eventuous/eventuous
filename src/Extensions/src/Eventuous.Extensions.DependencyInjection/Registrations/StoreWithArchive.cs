@@ -17,6 +17,7 @@ public static class StoreWithArchiveRegistrations {
         /// <typeparam name="THotStore">Implementation of <see cref="IEventStore"/> that points to the hot store</typeparam>
         /// <typeparam name="TArchiveStore">Implementation of <see cref="IEventReader"/> that points to the archive</typeparam>
         /// <returns></returns>
+        /// <exception cref="InvalidOperationException">An event store, reader, or writer is already registered</exception>
         public IServiceCollection AddEventStore
         <[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] THotStore,
             [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TArchiveStore>()
@@ -33,6 +34,7 @@ public static class StoreWithArchiveRegistrations {
         /// <typeparam name="TArchiveStore">Implementation of <see cref="IEventReader"/> that points to the archive</typeparam>
         /// <returns></returns>
         /// <exception cref="ArgumentException">The key is null, empty or blank</exception>
+        /// <exception cref="InvalidOperationException">An event store, reader, or writer is already registered under the same key</exception>
         public IServiceCollection AddEventStore
         <[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] THotStore,
             [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TArchiveStore>(string key)
@@ -48,6 +50,7 @@ public static class StoreWithArchiveRegistrations {
         /// <typeparam name="THotStore">Implementation of <see cref="IEventStore"/> that points to the hot store</typeparam>
         /// <typeparam name="TArchiveStore">Implementation of <see cref="IEventReader"/> that points to the archive</typeparam>
         /// <returns></returns>
+        /// <exception cref="InvalidOperationException">An event store, reader, or writer is already registered</exception>
         public IServiceCollection AddEventStore<THotStore, TArchiveStore>(
                 Func<IServiceProvider, THotStore>     getHotStore,
                 Func<IServiceProvider, TArchiveStore> getArchive
@@ -68,6 +71,7 @@ public static class StoreWithArchiveRegistrations {
         /// <typeparam name="TArchiveStore">Implementation of <see cref="IEventReader"/> that points to the archive</typeparam>
         /// <returns></returns>
         /// <exception cref="ArgumentException">The key is null, empty or blank</exception>
+        /// <exception cref="InvalidOperationException">An event store, reader, or writer is already registered under the same key</exception>
         public IServiceCollection AddEventStore<THotStore, TArchiveStore>(
                 string                                key,
                 Func<IServiceProvider, THotStore>     getHotStore,
@@ -90,6 +94,7 @@ public static class StoreWithArchiveRegistrations {
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TArchiveStore>(IServiceCollection services, string? key)
         where THotStore : class, IEventStore
         where TArchiveStore : class, IEventReader {
+        EnsureNotRegistered(services, key, typeof(TieredEventStore), StoreInterfaces);
         services.TryAdd(Describe<THotStore>(key));
         services.TryAdd(Describe<TArchiveStore>(key));
 
@@ -97,6 +102,8 @@ public static class StoreWithArchiveRegistrations {
     }
 
     static IServiceCollection AddTieredStore(IServiceCollection services, string? key, Func<IServiceProvider, TieredEventStore> getStore) {
+        EnsureNotRegistered(services, key, typeof(TieredEventStore), StoreInterfaces);
+
         var persistence = PersistenceRegistrations.For(services);
         services.Add(Describe(key, getStore));
 
@@ -109,7 +116,7 @@ public static class StoreWithArchiveRegistrations {
 
         persistence.AddInterface<IEventReader>(services, key, sp => GetStore<IEventStore>(sp, key));
         persistence.AddInterface<IEventWriter>(services, key, sp => GetStore<IEventStore>(sp, key));
-        persistence.AddEndpoint(services, key, StoreRoles.Reader | StoreRoles.Writer, null, StoreInterfaces);
+        persistence.AddEndpoint(services, key, null, StoreInterfaces);
 
         return services;
     }
