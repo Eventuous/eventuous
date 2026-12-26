@@ -102,8 +102,10 @@ public class DeclaredPersistenceTests {
     public async Task ShouldUseResolvedReaderAndWriter(ServiceType type, CancellationToken cancellationToken) {
         var hot     = new RecordingStore();
         var archive = new RecordingStore();
+        // The first event is only in the archive
         await Seed(archive, Stream, cancellationToken, new DepositV1(1250));
-        await Seed(hot, Stream, cancellationToken, new DepositV2(2));
+        await Seed(hot, Stream, cancellationToken, new DepositV1(1250), new DepositV2(2));
+        await hot.TruncateStream(Stream, new(0), new(1), cancellationToken);
 
         var service = CreateService(
             type,
@@ -114,8 +116,9 @@ public class DeclaredPersistenceTests {
             }
         );
 
-        await HandleOk(service, 5, cancellationToken);
+        var result = await HandleOk(service, 5, cancellationToken);
 
+        await Assert.That(result.State.Balance).IsEqualTo(new Money(19.5m));
         await Assert.That(_raw.Reads + _raw.Writes).IsEqualTo(0);
         await AssertStored(hot, Stream, cancellationToken, new DepositV2(2), new DepositV2(5));
     }

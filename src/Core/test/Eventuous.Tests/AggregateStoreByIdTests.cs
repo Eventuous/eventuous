@@ -63,7 +63,7 @@ public class AggregateStoreByIdTests {
         IEventReader    reader = withArchive ? new TieredEventReader(_raw, _archive) : _raw;
         IAggregateStore store  = new AggregateStore(reader.WithPersistence(Catalog), _raw);
 
-        await Assert.That(() => store.Store<BankAccount, AccountState, AccountId>(Deposit(10), Id, cancellationToken))
+        await Assert.That(async () => await store.Store<BankAccount, AccountState, AccountId>(Deposit(10), Id, cancellationToken))
             .Throws<PersistenceConfigurationException>()
             .WithMessageContaining("writer InMemoryEventStore is not bound");
         await Assert.That(await _raw.StreamExists(Legacy, cancellationToken)).IsFalse();
@@ -93,16 +93,16 @@ public class AggregateStoreByIdTests {
     public async Task ShouldNotCompareIdWithState(bool withArchive, CancellationToken cancellationToken) {
         var store = CreateStore(_raw, withArchive);
 
-        var limits = await _raw.LoadAggregate<LimitsAggregate, LimitsState, AccountId>(
+        var other = await _raw.LoadAggregate<OtherAccount, OtherState, AccountId>(
             new("another"),
             failIfNotFound: false,
             cancellationToken: cancellationToken
         );
-        limits.Change(100);
+        other.Deposit(100);
 
-        await store.Store<LimitsAggregate, LimitsState, AccountId>(limits, Id, cancellationToken);
+        await store.Store<OtherAccount, OtherState, AccountId>(other, Id, cancellationToken);
 
-        await AssertStored(new("LimitsAggregate-42"), new LimitChanged(100), cancellationToken);
+        await AssertStored(new("OtherAccount-42"), new Deposited(new(100)), cancellationToken);
     }
 
     [Test]
@@ -158,12 +158,10 @@ public class AggregateStoreByIdTests {
         public void Deposit(decimal amount) => Apply(new Deposited(new(amount)));
     }
 
-    record LimitChanged(decimal Limit);
+    record OtherState : State<OtherState, AccountId>;
 
-    record LimitsState : State<LimitsState, AccountId>;
-
-    class LimitsAggregate : Aggregate<LimitsState> {
-        public void Change(decimal limit) => Apply(new LimitChanged(limit));
+    class OtherAccount : Aggregate<OtherState> {
+        public void Deposit(decimal amount) => Apply(new Deposited(new(amount)));
     }
 
     class CustomStore : IAggregateStore {
