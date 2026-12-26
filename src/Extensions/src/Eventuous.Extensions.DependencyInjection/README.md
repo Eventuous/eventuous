@@ -53,7 +53,7 @@ services.AddCommandService<AccountService, AccountState>();
 services.AddPersistence().Stream<AccountId>("Account", AccountEvents.Map, stream => stream.For<AccountState>());
 ```
 
-The stream name for `AccountId("42")` is `Account-42`. Instead of the prefix, you can use a function that gets the stream name from the ID.
+The stream name for `AccountId("42")` is `Account-42`. The prefix can't be blank or contain a hyphen. For other names, use a function instead of the prefix, such as `id => new StreamName($"Bank-Account-{id.Value}")`.
 
 To use an event map and keep the existing stream names, declare only the state:
 
@@ -65,9 +65,12 @@ An event without a rule in the map is stored as is, so it still needs `[EventTyp
 
 ### Validation
 
-Declarations are validated when the host starts, before any hosted service starts, or earlier if a store is resolved before that. Mistakes such as conflicting declarations, or a state that handles an unknown event, cause `PersistenceConfigurationException`.
+Invalid declarations cause `PersistenceConfigurationException`:
 
-The registration order doesn't matter, but only stores registered with `AddEventStore`, `AddEventReaderWriter`, `AddEventReader` and `AddEventWriter` use the declarations. A store registered in any other way, such as `AddSingleton<IEventStore>`, isn't bound to them. The host fails to start if a key with declarations, or the default store, has no bound store.
+- The declaration call itself throws if the prefix is invalid, if the store already has a declaration for the same ID type or state, or if the state has another ID type.
+- Other checks run when the host starts, before any hosted service starts, or earlier if a store is resolved before that. They find stored type names that conflict with another map or the type mapper, states that handle unknown events, and several readers or writers registered for one declared store.
+
+The registration order doesn't matter, but only stores registered with `AddEventStore`, `AddEventReaderWriter`, `AddEventReader` and `AddEventWriter` use the declarations. A store registered in any other way, such as `AddSingleton<IEventStore>`, isn't bound to them. The host fails to start if a store has declarations, with or without a key, but no store, reader or writer is registered for it with one of these methods.
 
 ### Command services
 
