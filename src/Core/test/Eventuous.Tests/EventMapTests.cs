@@ -162,6 +162,28 @@ public partial class EventMapTests {
     }
 
     [Test]
+    public async Task ShouldRejectStoredSubtypeFromConverter() {
+        var map = EventMap.Create(m => m.Map<Deposited, DepositV2>(e => new DerivedDepositV2(e.Amount.Value), e => new(new Money(e.Amount))));
+
+        var exception = await Assert.That(() => map.ToStored(Deposit)).Throws<EventMappingException>();
+
+        await Assert.That(exception!.Message).Contains(typeof(Deposited).FullName!);
+        await Assert.That(exception.Message).Contains($"{typeof(DepositV2).FullName}:");
+        await Assert.That(exception.Message).Contains(typeof(DerivedDepositV2).FullName!);
+    }
+
+    [Test]
+    public async Task ShouldRejectDomainSubtypeFromConverter() {
+        var map = EventMap.Create(m => m.Read<DepositV2, Deposited>(e => new DerivedDeposited(new Money(e.Amount))));
+
+        var exception = await Assert.That(() => map.ToDomain(new DepositV2(1))).Throws<EventMappingException>();
+
+        await Assert.That(exception!.Message).Contains(typeof(DepositV2).FullName!);
+        await Assert.That(exception.Message).Contains($"{typeof(Deposited).FullName}:");
+        await Assert.That(exception.Message).Contains(typeof(DerivedDeposited).FullName!);
+    }
+
+    [Test]
     public async Task ShouldRegisterStoredTypes() {
         var mapper = new TypeMapper();
 
@@ -278,6 +300,10 @@ public partial class EventMapTests {
     }
 
     record Unmapped;
+
+    record DerivedDepositV2(decimal Amount) : DepositV2(Amount);
+
+    record DerivedDeposited(Money Amount) : Deposited(Amount);
 
     class ReadOnlyMapper(Dictionary<Type, string> names, Dictionary<string, Type> types) : ITypeMapper {
         public bool TryGetTypeName(Type type, [NotNullWhen(true)] out string? typeName) => names.TryGetValue(type, out typeName);
