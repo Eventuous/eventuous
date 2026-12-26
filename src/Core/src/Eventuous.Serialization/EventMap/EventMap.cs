@@ -42,8 +42,8 @@ public sealed class EventMap {
     /// </summary>
     /// <param name="domainEvent">Domain event</param>
     /// <returns>Stored contract, or the event itself if no rule converts it</returns>
-    /// <exception cref="EventMappingException">Thrown if the event type is only produced by reading a stored contract,
-    /// or if the conversion fails</exception>
+    /// <exception cref="EventMappingException">Thrown if the event is a stored contract that the map reads as another type,
+    /// if the event type is only produced by reading a stored contract, or if the conversion fails</exception>
     public object ToStored(object domainEvent) {
         ArgumentNullException.ThrowIfNull(domainEvent);
 
@@ -51,6 +51,15 @@ public sealed class EventMap {
 
         if (_writers.TryGetValue(type, out var writer)) {
             return writer.Convert == null ? domainEvent : Convert(writer.Convert, domainEvent, writer.StoredType);
+        }
+
+        // The state never handles this contract, so storing it would change the state only on the next load
+        if (_readers.TryGetValue(type, out var reader) && reader.DomainType != type) {
+            throw new EventMappingException(
+                type,
+                reader.DomainType,
+                $"it is a stored contract and cannot be emitted as an event, emit {reader.DomainType.FullName} instead"
+            );
         }
 
         if (!_produced.Contains(type)) return domainEvent;
