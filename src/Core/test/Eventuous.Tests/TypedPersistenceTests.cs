@@ -387,6 +387,36 @@ public class TypedPersistenceTests {
 
         await Assert.That(state.Balance).IsEqualTo(new Money(15));
     }
+
+    [Test]
+    public async Task ShouldFoldPagesAsTheyArriveInStateStore(CancellationToken cancellationToken) {
+        // Number of store reads made before each event was converted
+        List<int> reads = [];
+
+        var map = EventMap.Create(m => {
+                m.Map<PeriodOpened>("account.period-opened.v1");
+                m.Map<BalanceBroughtForward>("account.balance.v1");
+
+                m.Map<Deposited, DepositV2>(
+                    "account.deposited.v2",
+                    toStored: e => new(e.Amount.Value),
+                    toDomain: e => {
+                        reads.Add(_raw.Reads);
+
+                        return new(new(e.Amount));
+                    }
+                );
+            }
+        );
+        var catalog = PersistenceCatalog.Create(c => c.Store().Stream<AccountId>("Account", map, s => s.For<AccountState>()), new TypeMapper());
+        await Seed(Stream, cancellationToken, [.. Enumerable.Repeat(new DepositV2(1m), 501)]);
+
+        var state = await new StateStore(_raw.WithPersistence(catalog), Serializer).LoadState<AccountState>(Stream, cancellationToken);
+
+        await Assert.That(state.Balance).IsEqualTo(new Money(501));
+        await Assert.That(reads[0]).IsEqualTo(1);
+        await Assert.That(reads[^1]).IsEqualTo(2);
+    }
 #pragma warning restore CS0618
 
     async Task AssertRejectedBeforeAccess(Func<Task> action) {

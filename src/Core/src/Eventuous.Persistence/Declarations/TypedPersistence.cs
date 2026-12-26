@@ -28,7 +28,7 @@ static class TypedPersistence {
         var events = new object[streamEvents.Length];
 
         for (var i = 0; i < events.Length; i++) {
-            events[i] = target.Profile == null ? streamEvents[i].Payload! : ToDomain(streamEvents[i], target.Stream, target.Profile);
+            events[i] = GetPayload(streamEvents[i], target)!;
         }
 
         return new(new(streamEvents[^1].Revision), events);
@@ -71,6 +71,14 @@ static class TypedPersistence {
             throw new OptimisticConcurrencyException(stream, e);
         }
     }
+
+    /// <summary>
+    /// Gets the event to fold. Without a state profile, it is null if the event could not be deserialized.
+    /// </summary>
+    /// <exception cref="EventMappingException">Thrown if the stored event cannot be converted</exception>
+    /// <exception cref="InvalidOperationException">Thrown if the target has a profile and the event has no payload</exception>
+    public static object? GetPayload(StreamEvent streamEvent, PersistenceTarget target)
+        => target.Profile == null ? streamEvent.Payload : ToDomain(streamEvent, target.Stream, target.Profile);
 
     static object ToDomain(StreamEvent streamEvent, StreamName stream, StateProfile profile)
         => streamEvent.Payload != null
