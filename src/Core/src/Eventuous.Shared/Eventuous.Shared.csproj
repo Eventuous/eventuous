@@ -5,9 +5,6 @@
         <IsAotCompatible>true</IsAotCompatible>
     </PropertyGroup>
     <ItemGroup>
-        <PackageReference Include="System.Diagnostics.DiagnosticSource"/>
-    </ItemGroup>
-    <ItemGroup>
         <ProjectReference Include="$(LocalGenRoot)\Eventuous.Shared.Generators\Eventuous.Shared.Generators.csproj" ReferenceOutputAssembly="false" PackAsAnalyzer="true"/>
     </ItemGroup>
     <ItemGroup>

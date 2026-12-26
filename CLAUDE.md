@@ -12,7 +12,7 @@ Eventuous is a production-grade Event Sourcing library for .NET implementing DDD
 # Build the entire solution
 dotnet build Eventuous.slnx
 
-# Run all tests (all target frameworks: net8.0, net9.0, net10.0, net11.0)
+# Run all tests (all target frameworks: net10.0, net11.0)
 dotnet test Eventuous.slnx
 
 # Run tests for a specific framework
@@ -104,7 +104,7 @@ When making public API changes or adding new components, the following separate 
 
 ## Code Style
 
-- Targets .NET 11/10/9/8 (`TargetFrameworks: net11.0;net10.0;net9.0;net8.0`)
+- Targets .NET 11/10 (`TargetFrameworks: net11.0;net10.0`)
 - C# preview language features (`LangVersion: preview`)
 - Nullable reference types enabled
 - Implicit usings enabled

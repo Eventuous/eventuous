@@ -8,8 +8,6 @@
 
   <ItemGroup>
     <PackageReference Include="Azure.Messaging.ServiceBus" />
-    <!-- Azure.Messaging.ServiceBus alone resolves to a version with known vulnerabilities -->
-    <PackageReference Include="System.Text.Json" />
   </ItemGroup>
 
   <ItemGroup>
