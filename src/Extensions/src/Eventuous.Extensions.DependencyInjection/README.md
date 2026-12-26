@@ -68,7 +68,11 @@ An event without a rule in the map is stored as is, so it still needs `[EventTyp
 Invalid declarations cause `PersistenceConfigurationException`:
 
 - The declaration call itself throws if the prefix is invalid, if the store already has a declaration for the same ID type or state, or if the state has another ID type.
-- Other checks run when the host starts, before any hosted service starts, or earlier if a store is resolved before that. They find stored type names that conflict with another map or the type mapper, states that handle unknown events, and several readers or writers registered for one declared store.
+- Other checks run when the host starts, before any hosted service starts, or earlier if a store is resolved before that. They find:
+  - stored type names that conflict with another map or the type mapper;
+  - states that handle unknown events;
+  - several readers or writers registered for one declared store;
+  - different functions of the same type passed to `AddEventReader` and `AddEventWriter`. The second function has no effect, so use `AddEventReaderWriter` for one store. For two stores, use functions that return different types, such as `AddEventReader<IEventReader>(...)` and `AddEventWriter<IEventWriter>(...)`.
 
 The registration order doesn't matter, but only stores registered with `AddEventStore`, `AddEventReaderWriter`, `AddEventReader` and `AddEventWriter` use the declarations. A store registered in any other way, such as `AddSingleton<IEventStore>`, isn't bound to them. The host fails to start if a store has declarations, with or without a key, but no store, reader or writer is registered for it with one of these methods.
 

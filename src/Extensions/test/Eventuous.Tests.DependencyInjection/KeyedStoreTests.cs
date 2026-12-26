@@ -384,6 +384,23 @@ public class KeyedStoreTests {
     [Test]
     [Arguments(true)]
     [Arguments(false)]
+    public async Task SecondFactoryOfTheSameTypeAndKeyIsRejected(bool tracing) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+
+        using var host = CreateHost(services => DeclareAccounts(
+                services.AddEventReader(Retail, _ => new InMemoryEventStore()).AddEventWriter(Retail, _ => new InMemoryEventStore()),
+                Retail
+            )
+        );
+
+        var exception = await Should.ThrowAsync<PersistenceConfigurationException>(() => host.StartAsync());
+
+        exception.Message.ShouldContain("creates the event writer of store 'retail' has no effect");
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
     public async Task DuplicateRolesAreAllowedInStoresWithoutDeclarations(bool tracing) {
         using var diagnostics = new DiagnosticsSetting(tracing);
 

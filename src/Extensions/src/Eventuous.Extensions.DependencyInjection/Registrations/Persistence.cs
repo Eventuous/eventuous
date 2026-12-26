@@ -120,6 +120,10 @@ sealed class PersistenceRegistrations {
     readonly HashSet<string?> _catalogKeys  = [];
     readonly object           _lock         = new();
 
+    // Store types registered by this package, with the function that creates the store if there is one
+    readonly Dictionary<ServiceDescriptor, Delegate?> _stores          = [];
+    readonly List<UnusedFactory>                      _unusedFactories = [];
+
     // Registrations made before the first declaration
     readonly List<ReplaceableRegistration> _replaceable = [];
 
@@ -145,6 +149,37 @@ sealed class PersistenceRegistrations {
     /// Records the roles supplied by a store registration, even when the registration has no effect because the role is already taken.
     /// </summary>
     public void AddEndpoint(string? key, StoreRoles roles) => _endpoints.Add(new(key, roles));
+
+    /// <summary>
+    /// Adds the registration of a store type, which has none yet.
+    /// </summary>
+    public void AddStore(IServiceCollection services, ServiceDescriptor store, Delegate? getService) {
+        services.Add(store);
+        _stores.Add(store, getService);
+    }
+
+    /// <summary>
+    /// Adds the registration of a store interface, which has none yet. See <see cref="AddReplaceable"/>.
+    /// </summary>
+    public void AddReplaceableStore(
+            IServiceCollection         services,
+            ServiceDescriptor          plain,
+            ServiceDescriptor          bound,
+            Delegate                   getService,
+            Action<IServiceCollection> addDependencies
+        ) {
+        AddReplaceable(services, plain, bound, addDependencies);
+        _stores.Add(plain, getService);
+        _stores.Add(bound, getService);
+    }
+
+    /// <summary>
+    /// Records a function that isn't used because another call already registered the store type.
+    /// The same function for both calls creates the same store, and a store type registered by the application is used on purpose.
+    /// </summary>
+    public void RecordUnusedFactory(string? key, StoreRoles roles, ServiceDescriptor existing, Delegate getService) {
+        if (_stores.TryGetValue(existing, out var used) && !getService.Equals(used)) _unusedFactories.Add(new(key, roles, existing.ServiceType));
+    }
 
     /// <summary>
     /// Registers a command service. The container creates it as usual unless there are declarations, because only then it needs the catalog.
@@ -267,6 +302,14 @@ sealed class PersistenceRegistrations {
             RejectDuplicates(store, StoreRoles.Writer, "writer", nameof(ServiceCollectionExtensions.AddEventWriter));
         }
 
+        foreach (var factory in _unusedFactories.Where(x => _declaredKeys.Contains(x.Key))) {
+            throw new PersistenceConfigurationException(
+                $"The function that creates the event {(factory.Roles.HasFlag(StoreRoles.Writer) ? "writer" : "reader")} of {StoreEntry.GetDisplayName(factory.Key)} has no effect, "
+              + $"because another call already registered {factory.StoreType.FullName}. Use {nameof(ServiceCollectionExtensions.AddEventReaderWriter)} for one store. "
+              + $"For two stores, use functions that return different types, such as {nameof(IEventReader)} and {nameof(IEventWriter)}, or register them with different keys"
+            );
+        }
+
         foreach (var key in _declaredKeys) {
             if (_endpoints.Exists(x => x.Key == key)) continue;
 
@@ -289,6 +332,8 @@ sealed class PersistenceRegistrations {
     }
 
     readonly record struct Endpoint(string? Key, StoreRoles Roles);
+
+    readonly record struct UnusedFactory(string? Key, StoreRoles Roles, Type StoreType);
 
     readonly record struct ReplaceableRegistration(ServiceDescriptor Plain, ServiceDescriptor Bound, Action<IServiceCollection>? AddDependencies);
 }
