@@ -13,13 +13,13 @@ public static partial class ServiceCollectionExtensions {
     /// <param name="services"></param>
     extension(IServiceCollection services) {
         /// <summary>
-        /// Registers a singleton event reader, preserving existing registrations.
+        /// Registers a singleton event reader.
         /// </summary>
         /// <typeparam name="T">Implementation of <see cref="IEventReader"/></typeparam>
         /// <returns></returns>
-        /// <exception cref="InvalidOperationException">The store is needed, but <typeparamref name="T"/> is already registered as scoped or transient</exception>
+        /// <exception cref="InvalidOperationException">A requested interface is already registered, or <typeparamref name="T"/> is already registered as scoped or transient</exception>
         public IServiceCollection AddEventReader<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>() where T : class, IEventReader {
-            if (!NeedsStore<T>(services, typeof(IEventReader))) return services;
+            EnsureCanRegister<T>(services, null, typeof(IEventReader));
 
             services.TryAddSingleton<T>();
             AddReader<T>(services);
@@ -28,14 +28,14 @@ public static partial class ServiceCollectionExtensions {
         }
 
         /// <summary>
-        /// Registers a singleton event reader, preserving existing registrations.
+        /// Registers a singleton event reader.
         /// </summary>
         /// <param name="getService">Function to create an instance of <see cref="IEventReader"/></param>
         /// <typeparam name="T">Implementation of <see cref="IEventReader"/></typeparam>
         /// <returns></returns>
-        /// <exception cref="InvalidOperationException">The store is needed, but <typeparamref name="T"/> is already registered as scoped or transient</exception>
+        /// <exception cref="InvalidOperationException">A requested interface is already registered, or <typeparamref name="T"/> is already registered in a way that conflicts with this call</exception>
         public IServiceCollection AddEventReader<T>(Func<IServiceProvider, T> getService) where T : class, IEventReader {
-            if (!NeedsStore<T>(services, typeof(IEventReader))) return services;
+            EnsureCanRegister<T>(services, getService, typeof(IEventReader));
 
             services.TryAddSingleton(getService);
             AddReader<T>(services);
@@ -44,13 +44,13 @@ public static partial class ServiceCollectionExtensions {
         }
 
         /// <summary>
-        /// Registers a singleton event writer, preserving existing registrations.
+        /// Registers a singleton event writer.
         /// </summary>
         /// <typeparam name="T">Implementation of <see cref="IEventWriter"/></typeparam>
         /// <returns></returns>
-        /// <exception cref="InvalidOperationException">The store is needed, but <typeparamref name="T"/> is already registered as scoped or transient</exception>
+        /// <exception cref="InvalidOperationException">A requested interface is already registered, or <typeparamref name="T"/> is already registered as scoped or transient</exception>
         public IServiceCollection AddEventWriter<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>() where T : class, IEventWriter {
-            if (!NeedsStore<T>(services, typeof(IEventWriter))) return services;
+            EnsureCanRegister<T>(services, null, typeof(IEventWriter));
 
             services.TryAddSingleton<T>();
             AddWriter<T>(services);
@@ -59,14 +59,14 @@ public static partial class ServiceCollectionExtensions {
         }
 
         /// <summary>
-        /// Registers a singleton event writer, preserving existing registrations.
+        /// Registers a singleton event writer.
         /// </summary>
         /// <param name="getService">Function to create an instance of <see cref="IEventWriter"/></param>
         /// <typeparam name="T">Implementation of <see cref="IEventWriter"/></typeparam>
         /// <returns></returns>
-        /// <exception cref="InvalidOperationException">The store is needed, but <typeparamref name="T"/> is already registered as scoped or transient</exception>
+        /// <exception cref="InvalidOperationException">A requested interface is already registered, or <typeparamref name="T"/> is already registered in a way that conflicts with this call</exception>
         public IServiceCollection AddEventWriter<T>(Func<IServiceProvider, T> getService) where T : class, IEventWriter {
-            if (!NeedsStore<T>(services, typeof(IEventWriter))) return services;
+            EnsureCanRegister<T>(services, getService, typeof(IEventWriter));
 
             services.TryAddSingleton(getService);
             AddWriter<T>(services);
@@ -75,13 +75,13 @@ public static partial class ServiceCollectionExtensions {
         }
 
         /// <summary>
-        /// Registers a shared singleton event reader and writer, preserving existing registrations.
+        /// Registers a shared singleton event reader and writer.
         /// </summary>
         /// <typeparam name="T">Implementation of <see cref="IEventWriter"/> and <see cref="IEventReader"/></typeparam>
         /// <returns></returns>
-        /// <exception cref="InvalidOperationException">The store is needed, but <typeparamref name="T"/> is already registered as scoped or transient</exception>
+        /// <exception cref="InvalidOperationException">A requested interface is already registered, or <typeparamref name="T"/> is already registered as scoped or transient</exception>
         public IServiceCollection AddEventReaderWriter<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>() where T : class, IEventWriter, IEventReader {
-            if (!NeedsStore<T>(services, typeof(IEventReader), typeof(IEventWriter))) return services;
+            EnsureCanRegister<T>(services, null, typeof(IEventReader), typeof(IEventWriter));
 
             services.TryAddSingleton<T>();
             AddReader<T>(services);
@@ -91,16 +91,16 @@ public static partial class ServiceCollectionExtensions {
         }
 
         /// <summary>
-        /// Registers a shared singleton event reader and writer, preserving existing registrations.
+        /// Registers a shared singleton event reader and writer.
         /// </summary>
         /// <param name="getService">Function to create an instance of the class,
         /// which implements both <see cref="IEventReader"/> and <see cref="IEventWriter"/></param>
         /// <typeparam name="T">Implementation of <see cref="IEventWriter"/></typeparam>
         /// <returns></returns>
-        /// <exception cref="InvalidOperationException">The store is needed, but <typeparamref name="T"/> is already registered as scoped or transient</exception>
+        /// <exception cref="InvalidOperationException">A requested interface is already registered, or <typeparamref name="T"/> is already registered in a way that conflicts with this call</exception>
         public IServiceCollection AddEventReaderWriter<T>(Func<IServiceProvider, T> getService)
             where T : class, IEventWriter, IEventReader {
-            if (!NeedsStore<T>(services, typeof(IEventReader), typeof(IEventWriter))) return services;
+            EnsureCanRegister<T>(services, getService, typeof(IEventReader), typeof(IEventWriter));
 
             services.TryAddSingleton(getService);
             AddReader<T>(services);
@@ -110,13 +110,13 @@ public static partial class ServiceCollectionExtensions {
         }
 
         /// <summary>
-        /// Registers one singleton as reader, writer, and event store, preserving existing registrations.
+        /// Registers one singleton as reader, writer, and event store.
         /// </summary>
         /// <typeparam name="T">Implementation of <see cref="IEventStore"/> </typeparam>
         /// <returns></returns>
-        /// <exception cref="InvalidOperationException">The store is needed, but <typeparamref name="T"/> is already registered as scoped or transient</exception>
+        /// <exception cref="InvalidOperationException">A requested interface is already registered, or <typeparamref name="T"/> is already registered as scoped or transient</exception>
         public IServiceCollection AddEventStore<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>() where T : class, IEventStore {
-            if (!NeedsStore<T>(services, typeof(IEventReader), typeof(IEventWriter), typeof(IEventStore))) return services;
+            EnsureCanRegister<T>(services, null, typeof(IEventReader), typeof(IEventWriter), typeof(IEventStore));
 
             services.TryAddSingleton<T>();
             AddStore<T>(services);
@@ -125,14 +125,14 @@ public static partial class ServiceCollectionExtensions {
         }
 
         /// <summary>
-        /// Registers one singleton as reader, writer, and event store, preserving existing registrations.
+        /// Registers one singleton as reader, writer, and event store.
         /// </summary>
         /// <param name="getService">Function to create an instance of the class, which implements <see cref="IEventStore"/></param>
         /// <typeparam name="T">Implementation of <see cref="IEventStore"/></typeparam>
         /// <returns></returns>
-        /// <exception cref="InvalidOperationException">The store is needed, but <typeparamref name="T"/> is already registered as scoped or transient</exception>
+        /// <exception cref="InvalidOperationException">A requested interface is already registered, or <typeparamref name="T"/> is already registered in a way that conflicts with this call</exception>
         public IServiceCollection AddEventStore<T>(Func<IServiceProvider, T> getService) where T : class, IEventStore {
-            if (!NeedsStore<T>(services, typeof(IEventReader), typeof(IEventWriter), typeof(IEventStore))) return services;
+            EnsureCanRegister<T>(services, getService, typeof(IEventReader), typeof(IEventWriter), typeof(IEventStore));
 
             services.TryAddSingleton(getService);
             AddStore<T>(services);
@@ -142,21 +142,41 @@ public static partial class ServiceCollectionExtensions {
     }
 
     /// <summary>
-    /// Checks if any of the requested interfaces isn't registered yet. When all of them are, the store must not be registered either:
-    /// nothing would use it, but the container would validate it, and later registrations of the same type would pick it up.
+    /// Checks that the registration takes full effect, so nothing the caller asks for is silently ignored or replaced.
     /// </summary>
-    static bool NeedsStore<T>(IServiceCollection services, params Type[] interfaces) where T : class {
-        if (interfaces.All(type => FindRegistration(services, type) != null)) return false;
+    static void EnsureCanRegister<T>(IServiceCollection services, Func<IServiceProvider, T>? getService, params Type[] interfaces) where T : class {
+        EnsureNotRegistered(services, typeof(T), interfaces);
 
         var existing = FindRegistration(services, typeof(T));
 
+        if (existing == null) return;
+
         // Each interface resolves the store on its own, so they only share it when it's a singleton
-        return existing is null or { Lifetime: ServiceLifetime.Singleton }
-            ? true
-            : throw new InvalidOperationException(
+        if (existing.Lifetime != ServiceLifetime.Singleton) {
+            throw new InvalidOperationException(
                 $"{typeof(T)} is already registered as {existing.Lifetime.ToString().ToLowerInvariant()}, but it must be a singleton to be used as an event store, reader, or writer. "
               + "Remove that registration or change its lifetime to singleton."
             );
+        }
+
+        // The same factory can be used to register the reader and writer separately
+        if (getService != null && !getService.Equals(existing.ImplementationFactory)) {
+            throw new InvalidOperationException(
+                $"{typeof(T)} is already registered, so the factory for it would be ignored. "
+              + "Remove the factory to use the existing registration, or use a different type for each store."
+            );
+        }
+    }
+
+    internal static void EnsureNotRegistered(IServiceCollection services, Type storeType, params Type[] interfaces) {
+        var registered = interfaces.Where(type => FindRegistration(services, type) != null).Select(type => type.Name).ToArray();
+
+        if (registered.Length == 0) return;
+
+        throw new InvalidOperationException(
+            $"Can't register {storeType} because these services are already registered: {string.Join(", ", registered)}. "
+          + "To replace them, remove the existing registrations first. To override only some of them, register those after adding the store."
+        );
     }
 
     // The container uses the last registration
@@ -165,33 +185,33 @@ public static partial class ServiceCollectionExtensions {
 
     static void AddReader<T>(IServiceCollection services) where T : class, IEventReader {
         if (EventuousDiagnostics.Enabled) {
-            services.TryAddSingleton(sp => TracedEventReader.Trace(sp.GetRequiredService<T>()));
+            services.AddSingleton(sp => TracedEventReader.Trace(sp.GetRequiredService<T>()));
         }
         else {
-            services.TryAddSingleton(sp => ForwardingEventReader.Wrap(sp.GetRequiredService<T>()));
+            services.AddSingleton(sp => ForwardingEventReader.Wrap(sp.GetRequiredService<T>()));
         }
     }
 
     static void AddWriter<T>(IServiceCollection services) where T : class, IEventWriter {
         if (EventuousDiagnostics.Enabled) {
-            services.TryAddSingleton(sp => TracedEventWriter.Trace(sp.GetRequiredService<T>()));
+            services.AddSingleton(sp => TracedEventWriter.Trace(sp.GetRequiredService<T>()));
         }
         else {
-            services.TryAddSingleton(sp => ForwardingEventWriter.Wrap(sp.GetRequiredService<T>()));
+            services.AddSingleton(sp => ForwardingEventWriter.Wrap(sp.GetRequiredService<T>()));
         }
     }
 
     static void AddStore<T>(IServiceCollection services) where T : class, IEventStore {
         if (EventuousDiagnostics.Enabled) {
-            services.TryAddSingleton(sp => new TracedEventStore(sp.GetRequiredService<T>()));
-            services.TryAddSingleton<IEventStore>(sp => sp.GetRequiredService<TracedEventStore>());
-            services.TryAddSingleton<IEventReader>(sp => sp.GetRequiredService<TracedEventStore>());
-            services.TryAddSingleton<IEventWriter>(sp => sp.GetRequiredService<TracedEventStore>());
+            services.AddSingleton(sp => new TracedEventStore(sp.GetRequiredService<T>()));
+            services.AddSingleton<IEventStore>(sp => sp.GetRequiredService<TracedEventStore>());
+            services.AddSingleton<IEventReader>(sp => sp.GetRequiredService<TracedEventStore>());
+            services.AddSingleton<IEventWriter>(sp => sp.GetRequiredService<TracedEventStore>());
         }
         else {
-            services.TryAddSingleton(sp => ForwardingEventStore.Wrap(sp.GetRequiredService<T>()));
-            services.TryAddSingleton<IEventReader>(sp => ForwardingEventStore.Wrap(sp.GetRequiredService<T>()));
-            services.TryAddSingleton<IEventWriter>(sp => ForwardingEventStore.Wrap(sp.GetRequiredService<T>()));
+            services.AddSingleton(sp => ForwardingEventStore.Wrap(sp.GetRequiredService<T>()));
+            services.AddSingleton<IEventReader>(sp => ForwardingEventStore.Wrap(sp.GetRequiredService<T>()));
+            services.AddSingleton<IEventWriter>(sp => ForwardingEventStore.Wrap(sp.GetRequiredService<T>()));
         }
     }
 }
