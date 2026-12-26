@@ -91,7 +91,8 @@ public class StreamSubscription : KurrentDBCatchUpSubscriptionBase<StreamSubscri
         // Subscribing from the end leaves no trace of where the subscription started until it handles an event, so
         // events appended while it's down would be skipped after a restart. Resolve the end and store it instead.
         if (checkpoint.IsEmpty && Options.StartFrom == InitialPosition.Latest) {
-            checkpoint = await GetLatestCheckpoint(run.Token).NoContext();
+            checkpoint      = _startedOnEmpty ? Checkpoint.StartOfStream(SubscriptionId) : await GetLatestCheckpoint(run.Token).NoContext();
+            _startedOnEmpty = checkpoint.IsStartOfStream;
             await CheckpointStore.StoreCheckpoint(checkpoint, true, run.Token).NoContext();
         }
 
@@ -130,6 +131,11 @@ public class StreamSubscription : KurrentDBCatchUpSubscriptionBase<StreamSubscri
         void HandleDrop(global::KurrentDB.Client.StreamSubscription _, SubscriptionDroppedReason reason, Exception? ex)
             => run.Fail(KurrentDBMappings.AsDropReason(reason), ex);
     }
+
+    // Set when the subscription started from the latest position with nothing to read. Everything that appears later is
+    // new, so a reconnect must read from the beginning instead of looking for the end of the stream again. The stored
+    // checkpoint says the same, but storing it can fail, and custom checkpoint stores might not support it.
+    bool _startedOnEmpty;
 
     async Task<Checkpoint> GetLatestCheckpoint(CancellationToken cancellationToken) {
         var read = Client.ReadStreamAsync(
