@@ -14,6 +14,8 @@ namespace Eventuous.Tests.Shared.Analyzers;
 /// Compiles sources in memory and runs <see cref="EventUsageAnalyzer"/> on them.
 /// </summary>
 static class AnalyzerRunner {
+    static readonly string[] KnownIds = [EventUsageAnalyzer.DiagnosticId, EventUsageAnalyzer.NameConflictDiagnosticId, EventUsageAnalyzer.StreamHelperDiagnosticId];
+
     public static async Task<Diagnostic[]> GetAnalyzerDiagnostics(
             Compilation                 compilation,
             bool                        allowCompilationErrors = false,
@@ -29,7 +31,7 @@ static class AnalyzerRunner {
         var diagnostics   = await withAnalyzers.GetAnalyzerDiagnosticsAsync();
 
         // Fail on unexpected diagnostics, including analyzer failures such as AD0001.
-        await Assert.That(diagnostics.Where(d => d.Id is not (EventUsageAnalyzer.DiagnosticId or EventUsageAnalyzer.NameConflictDiagnosticId))).IsEmpty();
+        await Assert.That(diagnostics.Where(d => !KnownIds.Contains(d.Id))).IsEmpty();
 
         return [.. diagnostics];
     }
@@ -74,6 +76,21 @@ static class AnalyzerRunner {
             )
         );
     }
+
+    public static Task AssertFindings(string[] sources, params Finding[] expected) => AssertFindings(sources, [], expected);
+
+    public static async Task AssertFindings(string[] sources, Dictionary<string, string> globalOptions, params Finding[] expected) {
+        var compilation = CreateCompilation([.. sources.Select((source, i) => ($"{i}.cs", source))]);
+        var diagnostics = await GetAnalyzerDiagnostics(compilation, globalOptions: globalOptions);
+
+        await Assert.That(diagnostics.Select(ToFinding)).IsEquivalentTo(expected);
+    }
+
+    // The first quoted value in all messages is the reported type
+    public static Finding ToFinding(Diagnostic diagnostic)
+        => new(diagnostic.Id, diagnostic.GetMessage().Split('\'')[1], diagnostic.Location.SourceTree!.GetText().ToString(diagnostic.Location.SourceSpan));
+
+    public record Finding(string Id, string Type, string Code);
 
     sealed class GlobalOptionsProvider(Dictionary<string, string> globalOptions) : AnalyzerConfigOptionsProvider {
         public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(globalOptions);
