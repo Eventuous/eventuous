@@ -94,33 +94,33 @@ public class TransportFailureSpec(RabbitMqFixture fixture) {
     /// </summary>
     [Test]
     public async Task Leaves_buffered_deliveries_to_the_replacement(CancellationToken cancellationToken) {
-        var serializer   = new BlockingSerializer();
-        var deserialized = -1;
+        var serializer = new BlockingSerializer();
 
-        await Subscribe(whileDropping: WhileDropping, serializer: serializer);
+        await Subscribe(
+            whileDropping: () => {
+                serializer.Release();
+
+                return Task.CompletedTask;
+            },
+            serializer: serializer
+        );
 
         // Both fit in the prefetch, and the client reads them before it reads the close that follows.
         TestEvent[] events = [TestEvent.Create(), TestEvent.Create()];
         foreach (var evt in events) await Produce(evt, cancellationToken);
         await WaitUntil(async () => await GetReadyCount(cancellationToken) == 0, cancellationToken);
+        await Assert.That(await GetReadyCount(cancellationToken)).IsEqualTo(0u);
         await serializer.Entered.WaitAsync(Deadline, cancellationToken);
 
         await fixture.CloseAllConnections(cancellationToken);
 
         await WaitUntil(() => Task.FromResult(Volatile.Read(ref _subscribed) >= 2), cancellationToken);
         await WaitUntil(() => Task.FromResult(_handler.Handled.Contains(events[1])), cancellationToken);
-        await Assert.That(deserialized).IsEqualTo(1);
-        await Assert.That(_handler.Handled.Count(x => x == events[1])).IsEqualTo(1);
+        await Assert.That(Volatile.Read(ref _subscribed)).IsEqualTo(2);
 
-        return;
-
-        async Task WhileDropping() {
-            serializer.Release();
-
-            // Long enough for the second delivery to follow the first.
-            await Task.Delay(500, cancellationToken);
-            deserialized = serializer.Count;
-        }
+        // Teardown waits for the client to hand over everything it had buffered, so the failed run is done by now.
+        await Assert.That(serializer.Deserialized.Count(x => x.Equals(events[0]))).IsEqualTo(2);
+        await Assert.That(serializer.Deserialized.Count(x => x.Equals(events[1]))).IsEqualTo(1);
     }
 
     [Test]
@@ -264,20 +264,22 @@ public class TransportFailureSpec(RabbitMqFixture fixture) {
         readonly TaskCompletionSource _entered  = new(TaskCreationOptions.RunContinuationsAsynchronously);
         readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        int _count;
+        readonly ConcurrentQueue<object> _deserialized = [];
 
         public Task Entered => _entered.Task;
 
-        public int Count => Volatile.Read(ref _count);
+        public IReadOnlyCollection<object> Deserialized => [.. _deserialized];
 
         public void Release() => _released.TrySetResult();
 
         public DeserializationResult DeserializeEvent(ReadOnlySpan<byte> data, string eventType, string contentType) {
-            Interlocked.Increment(ref _count);
             _entered.TrySetResult();
             _released.Task.Wait(Deadline);
 
-            return EventSerializer.Default.DeserializeEvent(data, eventType, contentType);
+            var result = EventSerializer.Default.DeserializeEvent(data, eventType, contentType);
+            if (result is DeserializationResult.SuccessfullyDeserialized success) _deserialized.Enqueue(success.Payload);
+
+            return result;
         }
 
         public SerializationResult SerializeEvent(object evt) => EventSerializer.Default.SerializeEvent(evt);

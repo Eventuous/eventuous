@@ -159,12 +159,14 @@ public class RabbitMqSubscription : EventSubscription<RabbitMqSubscriptionOption
         // Any shutdown ends the run, including one the client's automatic recovery could heal: the supervisor
         // owns recovery. The client's own attempt is stopped here rather than left to teardown, which can come
         // late or already be waiting on the channel, and an attempt under way would get in the way of both.
-        // Started once and left for teardown to await: closing waits for the recovery to stop, and a recovery
-        // that is stopped half way waits for this handler.
+        // Closing waits for the recovery to stop, so it's left for teardown to await: a recovery that is stopped
+        // half way waits for this handler. The run's token makes the close stop waiting once teardown starts and
+        // cut the connection, the only thing that ends a recovery the broker isn't answering.
         Task HandleConnectionShutdown(object sender, ShutdownEventArgs args) {
-            closingLostConnection ??= EnsureConnectionClosed(CancellationToken.None);
+            var handled = HandleShutdown(sender, args);
+            closingLostConnection ??= EnsureConnectionClosed(run.Token);
 
-            return HandleShutdown(sender, args);
+            return handled;
         }
 
         Task HandleShutdown(object _, ShutdownEventArgs args) => FailRun(new OperationInterruptedException(args));
@@ -194,7 +196,11 @@ public class RabbitMqSubscription : EventSubscription<RabbitMqSubscriptionOption
         async ValueTask CloseConnection(CancellationToken cancellationToken) {
             try {
                 connection.ConnectionShutdownAsync -= HandleConnectionShutdown;
-                await (closingLostConnection?.WaitAsync(cancellationToken) ?? EnsureConnectionClosed(cancellationToken)).NoContext();
+
+                // Only waited for, as the close below reports whatever is still wrong.
+                if (closingLostConnection is { } closing) await closing.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+                await EnsureConnectionClosed(cancellationToken).NoContext();
             } finally {
                 connection.Dispose();
             }
