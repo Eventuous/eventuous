@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Eventuous.Sut.App;
 using Eventuous.Sut.Domain;
 using Eventuous.TestHelpers.TUnit;
+using Eventuous.Testing;
 
 namespace Eventuous.Tests.Application;
 
@@ -47,6 +48,39 @@ public abstract partial class ServiceTestBase {
         await Assert.That(async () => await HandleWithFailure(failurePoint, cancelled, cancellationToken)).Throws<OperationCanceledException>();
         await Assert.That(log.Count).IsEqualTo(0);
     }
+
+    [Test]
+    [Arguments(FailurePoint.Load)]
+    [Arguments(FailurePoint.Append)]
+    public async Task Should_propagate_unexpected_store_failure(FailurePoint failurePoint, CancellationToken cancellationToken) {
+        var failure = new InvalidOperationException(UniqueMessage());
+
+        var thrown = await Assert.That(async () => await HandleWithFailure(failurePoint, failure, cancellationToken)).Throws<InvalidOperationException>();
+
+        await Assert.That(thrown).IsSameReferenceAs(failure);
+    }
+
+    [Test]
+    public async Task Should_throw_when_handler_is_not_registered(CancellationToken cancellationToken) {
+        var service = CreateService();
+
+        await Assert.That(async () => await service.Handle(new UnknownCommand(), cancellationToken)).Throws<Exceptions.CommandHandlerNotFound<UnknownCommand>>();
+    }
+
+    [Test]
+    public async Task Fixture_should_rethrow_unexpected_failure() {
+        var failure = new InvalidOperationException(UniqueMessage());
+        var id      = UniqueId();
+
+        var fixture = CommandServiceFixture
+            .ForService(() => CreateService(store: new FaultyStore(Store, onAppend: failure)), Store)
+            .Given(id)
+            .When(new RunAction(id, () => { }));
+
+        await Assert.That(async () => await fixture.Then(_ => { })).Throws<InvalidOperationException>();
+    }
+
+    record UnknownCommand;
 
     public enum FailurePoint { Load, Handler, Append }
 

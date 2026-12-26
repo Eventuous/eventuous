@@ -64,44 +64,67 @@ public abstract class CommandService<TState>(IEventReader reader, IEventWriter w
     /// <param name="command">Command to handle</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <typeparam name="TCommand">Command type</typeparam>
-    /// <returns><seealso cref="Result{TState}"/> instance</returns>
-    /// <exception cref="ArgumentOutOfRangeException">Throws when there's no command handler was registered for the command type</exception>
+    /// <returns><see cref="Result{TState}"/> of the execution. It's an error result when the command handler throws, when the expected
+    /// stream doesn't exist, or when the stream version doesn't match the expected version.</returns>
+    /// <exception cref="Exceptions.CommandHandlerNotFound{TCommand}">Thrown when there's no handler registered for the command type</exception>
+    /// <exception cref="OperationCanceledException">Thrown when the operation is cancelled, also when the command handler throws it</exception>
+    /// <remarks>Any other failure to load or store events, like an unavailable event store or an unknown event type, is thrown as is.</remarks>
     public async Task<Result<TState>> Handle<TCommand>(TCommand command, CancellationToken cancellationToken) where TCommand : class {
         if (!_handlers.TryGet<TCommand>(out var registeredHandler)) {
             Log.CommandHandlerNotFound<TCommand>();
-            var exception = new Exceptions.CommandHandlerNotFound<TCommand>();
 
-            return Result<TState>.FromError(exception);
+            throw new Exceptions.CommandHandlerNotFound<TCommand>();
         }
 
         var streamName     = await registeredHandler.GetStream(command, cancellationToken).NoContext();
         var resolvedReader = registeredHandler.ResolveReaderFromCommand(command);
         var resolvedWriter = registeredHandler.ResolveWriterFromCommand(command);
 
+        FoldedEventStream<TState> loadedState;
+
         try {
-            var loadedState = registeredHandler.ExpectedState switch {
+            loadedState = registeredHandler.ExpectedState switch {
                 ExpectedState.Any      => await resolvedReader.LoadState<TState>(streamName, false, cancellationToken).NoContext(),
                 ExpectedState.Existing => await resolvedReader.LoadState<TState>(streamName, true, cancellationToken).NoContext(),
                 ExpectedState.New      => new(streamName, ExpectedStreamVersion.NoStream, []),
                 _                      => throw new ArgumentOutOfRangeException(null, "Unknown expected state")
             };
+        } catch (Exception e) when (e.IsExpectedStoreOutcome()) {
+            return Error(e);
+        }
 
-            var result = (await registeredHandler.Handler(loadedState.State, loadedState.Events, command, cancellationToken).NoContext()).ToArray();
+        object[] result;
+        TState   newState;
 
-            var newEvents = result.Select(x => new ProposedEvent(x, new())).ToArray();
-            var newState  = newEvents.Aggregate(loadedState.State, (current, evt) => current.When(evt.Data));
-
-            // Zero in the global position would mean nothing, so the receiver needs to check the Changes.Length
-            if (newEvents.Length == 0) return Result<TState>.FromSuccess(newState, [], 0);
-
-            var proposed    = new ProposedAppend(streamName, loadedState.StreamVersion, newEvents);
-            var final       = registeredHandler.AmendAppend?.Invoke(proposed, command) ?? proposed;
-            var storeResult = await resolvedWriter.Store(final, Amend, cancellationToken).NoContext();
-            var changes     = result.Select(x => Change.FromEvent(x, _typeMap));
-            Log.CommandHandled<TCommand>();
-
-            return Result<TState>.FromSuccess(newState, changes, storeResult.GlobalPosition);
+        try {
+            // The handler can return a lazy collection, so its code might only run when the events are enumerated.
+            // Applying new events to the state is a part of handling too, as it is for aggregates.
+            result   = (await registeredHandler.Handler(loadedState.State, loadedState.Events, command, cancellationToken).NoContext()).ToArray();
+            newState = result.Aggregate(loadedState.State, (current, evt) => current.When(evt));
         } catch (Exception e) when (e is not OperationCanceledException) {
+            return Error(e);
+        }
+
+        // Zero in the global position would mean nothing, so the receiver needs to check the Changes.Length
+        if (result.Length == 0) return Result<TState>.FromSuccess(newState, [], 0);
+
+        var proposed = new ProposedAppend(streamName, loadedState.StreamVersion, [.. result.Select(x => new ProposedEvent(x, new()))]);
+        var final    = registeredHandler.AmendAppend?.Invoke(proposed, command) ?? proposed;
+
+        AppendEventsResult storeResult;
+
+        try {
+            storeResult = await resolvedWriter.Store(final, Amend, cancellationToken).NoContext();
+        } catch (Exception e) when (e.IsExpectedStoreOutcome()) {
+            return Error(e);
+        }
+
+        var changes = result.Select(x => Change.FromEvent(x, _typeMap));
+        Log.CommandHandled<TCommand>();
+
+        return Result<TState>.FromSuccess(newState, changes, storeResult.GlobalPosition);
+
+        static Result<TState> Error(Exception e) {
             Log.ErrorHandlingCommand<TCommand>(e);
 
             return Result<TState>.FromError(e, $"Error handling command {typeof(TCommand).Name}");

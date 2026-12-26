@@ -16,8 +16,12 @@ public class PaymentsIntegrationHandler : EventHandler {
         On<BookingPaymentRecorded>(async ctx => await HandlePayment(ctx.Message, ctx.CancellationToken));
     }
 
-    Task HandlePayment(BookingPaymentRecorded evt, CancellationToken cancellationToken)
-        => _applicationService.Handle(new RecordPayment(evt.BookingId, evt.Amount, evt.Currency, evt.PaymentId, ""), cancellationToken);
+    async Task HandlePayment(BookingPaymentRecorded evt, CancellationToken cancellationToken) {
+        var result = await _applicationService.Handle(new RecordPayment(evt.BookingId, evt.Amount, evt.Currency, evt.PaymentId, ""), cancellationToken);
+
+        // Fail the event handler if the command failed, otherwise the event is acknowledged and the payment is lost
+        result.ThrowIfError();
+    }
 }
 
 static class IntegrationEvents {
