@@ -4,19 +4,16 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
-using Microsoft.CodeAnalysis.Text;
 
 // ReSharper disable CognitiveComplexity
 
 namespace Eventuous.Shared.Generators;
 
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
-public sealed class EventUsageAnalyzer : DiagnosticAnalyzer {
-    public const string DiagnosticId             = "EVTC001";
-    public const string NameConflictDiagnosticId = "EVTC002";
+public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
+    public const string DiagnosticId = "EVTC001";
 
     const string DeferDomainChecksOption = "eventuous_defer_event_checks";
 
@@ -33,16 +30,6 @@ public sealed class EventUsageAnalyzer : DiagnosticAnalyzer {
       + "to leave checking domain events to the application startup.",
         // The reporting action needs all the registrations of the compilation
         customTags: WellKnownDiagnosticTags.CompilationEnd
-    );
-
-    static readonly DiagnosticDescriptor EventMapNameConflict = new(
-        id: NameConflictDiagnosticId,
-        title: "Event map has conflicting type names",
-        messageFormat: "The event map names '{0}' as '{1}', but it already names '{2}' as '{3}'",
-        category: "Eventuous",
-        defaultSeverity: DiagnosticSeverity.Warning,
-        isEnabledByDefault: true,
-        description: "A stored type has one name, and a name belongs to one stored type. A conflict fails the application startup."
     );
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => [MissingEventTypeName, EventMapNameConflict];
@@ -295,91 +282,6 @@ public sealed class EventUsageAnalyzer : DiagnosticAnalyzer {
             _           => null
         };
     }
-
-    static bool IsEventMapCreate(IMethodSymbol method, KnownTypeSymbols knownTypes)
-        => method.Name == "Create" && SymbolEqualityComparer.Default.Equals(method.ContainingType, knownTypes.EventMap);
-
-    /// <summary>
-    /// Compares the constant names given to stored types by one <c>EventMap.Create</c> call.
-    /// Only the rules declared by top-level statements of the lambda are certain to end up in the same map,
-    /// all other rules are checked at startup.
-    /// </summary>
-    static void ReportNameConflicts(OperationAnalysisContext ctx, IInvocationOperation create, KnownTypeSymbols knownTypes) {
-        if (create.Arguments.Select(x => GetLambda(x.Value)).FirstOrDefault() is not { } lambda) return;
-
-        var names = new Dictionary<ITypeSymbol, string>(SymbolEqualityComparer.Default);
-        var types = new Dictionary<string, ITypeSymbol>();
-
-        foreach (var statement in lambda.Body.Operations.OfType<IExpressionStatementOperation>()) {
-            foreach (var (declaration, type) in GetRules(statement.Operation, lambda, knownTypes)) {
-                if (GetConstantName(declaration, type, knownTypes) is not { } name) continue;
-
-                if (names.TryGetValue(type, out var otherName)) {
-                    if (otherName != name) Report(declaration, type, name, type, otherName);
-                }
-                else if (types.TryGetValue(name, out var otherType)) {
-                    Report(declaration, type, name, otherType, name);
-                }
-                else {
-                    names.Add(type, name);
-                    types.Add(name, type);
-                }
-            }
-        }
-
-        return;
-
-        void Report(IInvocationOperation declaration, ITypeSymbol type, string name, ITypeSymbol existingType, string existingName)
-            => ctx.ReportDiagnostic(
-                Diagnostic.Create(
-                    EventMapNameConflict,
-                    GetDeclarationLocation(declaration.Syntax),
-                    type.ToDisplayString(),
-                    name,
-                    existingType.ToDisplayString(),
-                    existingName
-                )
-            );
-    }
-
-    /// <summary>
-    /// Gets the rules declared by a chain of calls on the builder of the map, in the order of their execution.
-    /// </summary>
-    static IEnumerable<(IInvocationOperation Declaration, ITypeSymbol StoredType)> GetRules(
-            IOperation                  expression,
-            IAnonymousFunctionOperation lambda,
-            KnownTypeSymbols            knownTypes
-        ) {
-        var rules   = new Stack<(IInvocationOperation, ITypeSymbol)>();
-        var current = expression;
-
-        while (current is IInvocationOperation { Instance: { } instance } inv && GetEventMapRule(inv.TargetMethod, knownTypes) is { } rule) {
-            rules.Push((inv, rule.StoredType));
-            current = instance;
-        }
-
-        return current is IParameterReferenceOperation { Parameter: var parameter } && SymbolEqualityComparer.Default.Equals(parameter, lambda.Symbol.Parameters[0])
-            ? rules
-            : [];
-    }
-
-    static string? GetConstantName(IInvocationOperation declaration, ITypeSymbol storedType, KnownTypeSymbols knownTypes) {
-        var argument = declaration.Arguments.FirstOrDefault(x => x.Parameter?.Type.SpecialType == SpecialType.System_String);
-
-        // A rule without a name uses the one from the attribute
-        var name = argument == null
-            ? GetEventTypeAttribute(storedType, knownTypes)?.ConstructorArguments.FirstOrDefault().Value as string
-            : argument.Value.ConstantValue is { HasValue: true, Value: string value } ? value : null;
-
-        // The builder rejects blank names for another reason
-        return string.IsNullOrWhiteSpace(name) ? null : name;
-    }
-
-    // In a chain of calls, the syntax of each call starts at the beginning of the chain
-    static Location GetDeclarationLocation(SyntaxNode syntax)
-        => syntax is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name: var method } }
-            ? Location.Create(syntax.SyntaxTree, TextSpan.FromBounds(method.SpanStart, syntax.Span.End))
-            : syntax.GetLocation();
 
     static void AnalyzeObjectCreation(OperationAnalysisContext ctx, KnownTypeSymbols knownTypes, EventTypes events) {
         // Global safety net for method groups passed into Act where we couldn't traverse the body via the invocation site.
