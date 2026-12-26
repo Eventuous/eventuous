@@ -12,13 +12,17 @@ public static class PersistenceRegistrationExtensions {
     extension(IServiceCollection services) {
         /// <summary>
         /// Declares the streams and states of the default store, which is the one registered without a key.
-        /// Registered stores, readers, writers and command services use the declarations regardless of the registration order.
+        /// Stores and command services use the declarations regardless of the registration order.
         /// Calling it again adds to the same declarations.
         /// </summary>
         /// <remarks>
+        /// Only stores registered using <c>AddEventStore</c>, <c>AddEventReaderWriter</c>, <c>AddEventReader</c> and <c>AddEventWriter</c>
+        /// are bound to the declarations. Stores registered in any other way, such as <c>AddSingleton&lt;IEventStore&gt;</c>, are not.
+        /// <para>
         /// The declarations are available as a singleton <see cref="PersistenceCatalog"/>. It's created when the host starts,
         /// or when a store is resolved for the first time. Invalid declarations and conflicting store registrations
         /// cause <see cref="PersistenceConfigurationException"/> at that point.
+        /// </para>
         /// </remarks>
         /// <returns>Builder for the declarations of the default store</returns>
         /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created from these registrations</exception>
@@ -28,6 +32,7 @@ public static class PersistenceRegistrationExtensions {
             if (!registrations.HasDeclarations) {
                 services.AddSingleton(registrations.Build);
                 services.AddHostedService<PersistenceCatalogInitializer>();
+                registrations.BindCommandServices(services);
             }
 
             return registrations.Declare(null);
@@ -64,6 +69,9 @@ sealed class PersistenceRegistrations {
     readonly HashSet<string?> _catalogKeys  = [];
     readonly object           _lock         = new();
 
+    // Registrations made before the first declaration
+    readonly List<CommandServiceRegistration> _commandServices = [];
+
     PersistenceCatalogBuilder? _builder;
 
     public bool HasDeclarations => _builder != null;
@@ -86,6 +94,36 @@ sealed class PersistenceRegistrations {
     /// Records the roles supplied by a store registration, even when the registration has no effect because the role is already taken.
     /// </summary>
     public void AddEndpoint(string? key, StoreRoles roles) => _endpoints.Add(new(key, roles));
+
+    /// <summary>
+    /// Registers a command service. The container creates it as usual unless there are declarations, because only then it needs the catalog.
+    /// </summary>
+    public void AddCommandService<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>(IServiceCollection services) where T : class {
+        var bound = ServiceDescriptor.Singleton(sp => BindService(sp, ActivatorUtilities.CreateInstance<T>(sp)));
+
+        if (HasDeclarations) {
+            services.Add(bound);
+
+            return;
+        }
+
+        var plain = ServiceDescriptor.Singleton<T, T>();
+        services.Add(plain);
+        _commandServices.Add(new(plain, bound));
+    }
+
+    /// <summary>
+    /// Makes command services registered before the first declaration use the catalog. Registrations that were removed since then stay removed.
+    /// </summary>
+    public void BindCommandServices(IServiceCollection services) {
+        foreach (var (plain, bound) in _commandServices) {
+            // Descriptors are compared by reference, so it never finds other registrations of the same service
+            var index = services.IndexOf(plain);
+            if (index >= 0) services[index] = bound;
+        }
+
+        _commandServices.Clear();
+    }
 
     public LogicalStoreBuilder Declare(string? key) {
         _builder ??= new();
@@ -181,6 +219,8 @@ sealed class PersistenceRegistrations {
     }
 
     readonly record struct Endpoint(string? Key, StoreRoles Roles);
+
+    readonly record struct CommandServiceRegistration(ServiceDescriptor Plain, ServiceDescriptor Bound);
 }
 
 /// <summary>

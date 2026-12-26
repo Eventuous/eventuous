@@ -7,6 +7,7 @@ using Eventuous.Sut.Domain.Accounts;
 using Eventuous.Testing;
 using Eventuous.Tests.DependencyInjection.Sut;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Shouldly;
 
@@ -164,19 +165,21 @@ public class PersistenceRegistrationTests {
     public async Task CommandServiceRegistrationSuppliesTheCatalog(
             [Matrix(true, false)] bool tracing,
             [Matrix(true, false)] bool factory,
+            [Matrix(true, false)] bool declareFirst,
             [Matrix(true, false)] bool byInterface
         ) {
         using var diagnostics = new DiagnosticsSetting(tracing);
         var       raw         = new InMemoryEventStore();
-        // Declarations come last, so the registration of the service cannot depend on them
-        var services = new ServiceCollection().AddEventStore(_ => raw);
-        if (factory) services.AddCommandService<UnboundStoreService, AccountState>(sp => new(sp.GetRequiredService<InMemoryEventStore>()));
-        else services.AddCommandService<UnboundStoreService, AccountState>();
-        await using var provider = Build(Declare(services));
+        var       services    = new ServiceCollection().AddEventStore(_ => raw);
+        if (declareFirst) Declare(services);
+        if (factory) services.AddCommandService<ResolverOnlyService, AccountState>(sp => new(sp.GetRequiredService<InMemoryEventStore>()));
+        else services.AddCommandService<ResolverOnlyService, AccountState>();
+        if (!declareFirst) Declare(services);
+        await using var provider = Build(services);
 
         ICommandService<AccountState> service = byInterface
             ? provider.GetRequiredService<ICommandService<AccountState>>()
-            : provider.GetRequiredService<UnboundStoreService>();
+            : provider.GetRequiredService<ResolverOnlyService>();
         var result = await service.Handle(new Deposit(Id, 10), default);
 
         // Without the catalog, the service would report that there is none
@@ -224,30 +227,89 @@ public class PersistenceRegistrationTests {
 
     [Test]
     [MatrixDataSource]
-    public async Task ServiceWithStoreAndReaderWriterConstructorsIsActivated(
-            [Matrix(true, false)] bool tracing,
-            [Matrix(true, false)] bool declared,
-            [Matrix(true, false)] bool store
-        ) {
+    public async Task ServiceWithStoreAndReaderWriterConstructorsIsActivated([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool store) {
         using var diagnostics = new DiagnosticsSetting(tracing);
-        var       services    = new ServiceCollection().AddCommandService<StoreOrReaderWriterService, AccountState>();
+        var       services    = Declare(new ServiceCollection().AddCommandService<StoreOrReaderWriterService, AccountState>());
         if (store) services.AddEventStore<InMemoryEventStore>();
         else services.AddEventReaderWriter<InMemoryEventStore>();
-        if (declared) Declare(services);
         await using var provider = Build(services);
 
         var service = provider.GetRequiredService<StoreOrReaderWriterService>();
 
         service.Constructor.ShouldBe("reader and writer");
-        if (declared) await DepositOk(service, 10);
+        await DepositOk(service, 10);
+    }
+
+    [Test]
+    public void ContainerActivatesTheServiceWithoutDeclarations() {
+        var services = new ServiceCollection().AddEventStore<InMemoryEventStore>().AddCommandService<MissingDependencyService, AccountState>();
+
+        services.Single(x => x.ServiceType == typeof(MissingDependencyService)).ShouldSatisfyAllConditions(
+            x => x.ImplementationType.ShouldBe(typeof(MissingDependencyService)),
+            x => x.Lifetime.ShouldBe(ServiceLifetime.Singleton)
+        );
+        Should.Throw<AggregateException>(() => Build(services)).Message.ShouldContain(nameof(IMissingDependency));
+    }
+
+    [Test]
+    public void DeclarationsReplaceServiceRegistrationsInPlace() {
+        // The same service can be registered twice, and both registrations are resolvable
+        var services = new ServiceCollection()
+            .AddCommandService<CustomService, AccountState>()
+            .AddCommandService<CustomService, AccountState>();
+        var before = services.ToArray();
+
+        Declare(services);
+
+        for (var i = 0; i < before.Length; i++) {
+            if (before[i].ServiceType == typeof(CustomService)) {
+                services[i].ServiceType.ShouldBe(typeof(CustomService));
+                services[i].Lifetime.ShouldBe(ServiceLifetime.Singleton);
+                services[i].ImplementationFactory.ShouldNotBeNull();
+            }
+            else {
+                services[i].ShouldBeSameAs(before[i]);
+            }
+        }
+    }
+
+    [Test]
+    public async Task ServiceRegistrationRemovedByUserIsNotRestored() {
+        var services = new ServiceCollection().AddEventStore<InMemoryEventStore>().AddCommandService<CustomService, AccountState>();
+        services.RemoveAll<CustomService>();
+        var own = new CustomService();
+        services.AddSingleton(own);
+
+        await using var provider = Build(Declare(services));
+
+        provider.GetServices<CustomService>().ShouldHaveSingleItem().ShouldBeSameAs(own);
+        own.Catalogs.ShouldBeEmpty();
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ServiceRegistrationAddedByUserIsKept(bool userFirst) {
+        IServiceCollection services = new ServiceCollection().AddEventStore<InMemoryEventStore>();
+        var                own      = ServiceDescriptor.Singleton<CustomService, CustomService>();
+        if (userFirst) services.Add(own);
+        services.AddCommandService<CustomService, AccountState>();
+        if (!userFirst) services.Add(own);
+
+        await using var provider = Build(Declare(services));
+
+        services.ShouldContain(own);
+        var bound = provider.GetServices<CustomService>().Select(x => x.Catalogs.Count).ToArray();
+        bound.ShouldBe(userFirst ? [0, 1] : [1, 0]);
     }
 
     [Test]
     public async Task ServiceActivationMatchesTheContainer() {
         var audit = new InMemoryEventStore();
 
+        // Declarations change how the service is created
         await using var provider = Build(
-            Register(new ServiceCollection())
+            Declare(Register(new ServiceCollection()))
                 .AddCommandService<OptionalDependencyService, AccountState>()
                 .AddCommandService<OverloadedService, AccountState>()
                 .AddCommandService<KeyedDependencyService, AccountState>()
