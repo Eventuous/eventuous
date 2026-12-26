@@ -35,8 +35,19 @@ public class AggregateStore<TReader>(
 
     // The tiered store must keep the binding of the hot store, otherwise it would load stored contracts without converting them.
     // Binding the archive reader fails if it already has another binding.
-    static IEventStore Combine(IEventStore hotStore, TReader archive)
-        => hotStore is IPersistenceBound bound
-            ? new TieredEventStore(hotStore, archive.WithPersistence(bound.Catalog, bound.Entry.Key)).WithPersistence(bound.Catalog, bound.Entry.Key)
-            : new TieredEventStore(hotStore, archive);
+    // With only the archive bound, the hot store would get unconverted events.
+    static IEventStore Combine(IEventStore hotStore, TReader archive) {
+        if (hotStore is IPersistenceBound bound) {
+            return new TieredEventStore(hotStore, archive.WithPersistence(bound.Catalog, bound.Entry.Key)).WithPersistence(bound.Catalog, bound.Entry.Key);
+        }
+
+        if (PersistenceBindingExtensions.FindBindings(archive).FirstOrDefault() is { } archiveBinding) {
+            throw new PersistenceConfigurationException(
+                $"The archive reader is bound to {archiveBinding.Entry.DisplayName}, but the hot store {hotStore.GetType().Name} is not bound. "
+              + $"Bind the hot store to the same store using {nameof(PersistenceBindingExtensions.WithPersistence)}"
+            );
+        }
+
+        return new TieredEventStore(hotStore, archive);
+    }
 }

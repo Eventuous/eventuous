@@ -7,12 +7,14 @@ namespace Eventuous.Diagnostics.Tracing;
 
 using static Constants;
 
-public class TracedEventReader(IEventReader reader) : BaseTracer, IEventReader {
+public class TracedEventReader(IEventReader reader) : BaseTracer, IEventReader, IWrapEndpoints {
     public static IEventReader Trace(IEventReader reader) => new TracedEventReader(reader);
 
     readonly string _componentName = reader.GetType().Name;
 
     IEventReader Inner { get; } = reader;
+
+    IEnumerable<object> IWrapEndpoints.Inner => [Inner];
 
     public IAsyncEnumerable<StreamEvent> ReadEvents(StreamName stream, StreamReadPosition start, int count, CancellationToken cancellationToken)
         => TraceEnumerable(stream, Operations.ReadEvents, Inner.ReadEvents(stream, start, count, cancellationToken), cancellationToken);

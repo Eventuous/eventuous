@@ -17,7 +17,7 @@ public static class PersistenceBindingExtensions {
     /// <param name="key">Store key, omit it for the default store</param>
     /// <returns>Event store that uses the declarations</returns>
     /// <exception cref="PersistenceConfigurationException">Thrown if the catalog has no store with the given key,
-    /// or if the event store is already bound to another catalog or logical store</exception>
+    /// or if the event store, or an endpoint it wraps, is already bound to another catalog or logical store</exception>
     public static IEventStore WithPersistence(this IEventStore store, PersistenceCatalog catalog, string? key = null)
         => Bind(store, catalog, key, static (inner, c, entry) => new BoundEventStore(inner, c, entry));
 
@@ -29,7 +29,7 @@ public static class PersistenceBindingExtensions {
     /// <param name="key">Store key, omit it for the default store</param>
     /// <returns>Event reader that uses the declarations</returns>
     /// <exception cref="PersistenceConfigurationException">Thrown if the catalog has no store with the given key,
-    /// or if the event reader is already bound to another catalog or logical store</exception>
+    /// or if the event reader, or an endpoint it wraps, is already bound to another catalog or logical store</exception>
     public static IEventReader WithPersistence(this IEventReader reader, PersistenceCatalog catalog, string? key = null)
         => Bind(reader, catalog, key, static (inner, c, entry) => new BoundEventReader(inner, c, entry));
 
@@ -41,7 +41,7 @@ public static class PersistenceBindingExtensions {
     /// <param name="key">Store key, omit it for the default store</param>
     /// <returns>Event writer that uses the declarations</returns>
     /// <exception cref="PersistenceConfigurationException">Thrown if the catalog has no store with the given key,
-    /// or if the event writer is already bound to another catalog or logical store</exception>
+    /// or if the event writer, or an endpoint it wraps, is already bound to another catalog or logical store</exception>
     public static IEventWriter WithPersistence(this IEventWriter writer, PersistenceCatalog catalog, string? key = null)
         => Bind(writer, catalog, key, static (inner, c, entry) => new BoundEventWriter(inner, c, entry));
 
@@ -61,20 +61,41 @@ public static class PersistenceBindingExtensions {
             entry = new(null, [], []);
         }
 
-        if (endpoint is not IPersistenceBound bound) return bind(endpoint, catalog, entry);
+        foreach (var bound in FindBindings(endpoint)) {
+            var (subject, advice) = ReferenceEquals(bound, endpoint) ? ("", "") : ("an endpoint it wraps is ", ". Bind only the outermost wrapper");
 
-        if (!ReferenceEquals(bound.Catalog, catalog)) {
-            throw new PersistenceConfigurationException(
-                $"Cannot bind to {entry.DisplayName}, already bound to {bound.Entry.DisplayName} of another persistence catalog"
-            );
+            if (!ReferenceEquals(bound.Catalog, catalog)) {
+                throw new PersistenceConfigurationException(
+                    $"Cannot bind to {entry.DisplayName}, {subject}already bound to {bound.Entry.DisplayName} of another persistence catalog{advice}"
+                );
+            }
+
+            if (bound.Entry.Key != entry.Key) {
+                throw new PersistenceConfigurationException(
+                    $"Cannot bind to {entry.DisplayName}, {subject}already bound to {bound.Entry.DisplayName}{advice}"
+                );
+            }
         }
 
-        if (bound.Entry.Key != entry.Key) {
-            throw new PersistenceConfigurationException($"Cannot bind to {entry.DisplayName}, already bound to {bound.Entry.DisplayName}");
-        }
-
-        return endpoint;
+        return endpoint is IPersistenceBound ? endpoint : bind(endpoint, catalog, entry);
     }
+
+    /// <summary>
+    /// Gets the binding of the endpoint, or the bindings of the endpoints it wraps if it has none.
+    /// </summary>
+    internal static IEnumerable<IPersistenceBound> FindBindings(object? endpoint)
+        => endpoint switch {
+            IPersistenceBound bound => [bound],
+            IWrapEndpoints wrapper  => wrapper.Inner.SelectMany(FindBindings),
+            _                       => [],
+        };
+}
+
+/// <summary>
+/// Wrapper that isn't bound itself, but reports what it wraps, because the typed operations can't see a binding under it.
+/// </summary>
+interface IWrapEndpoints {
+    IEnumerable<object> Inner { get; }
 }
 
 /// <summary>

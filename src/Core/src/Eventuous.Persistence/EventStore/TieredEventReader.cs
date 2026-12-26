@@ -11,7 +11,9 @@ namespace Eventuous;
 /// </summary>
 /// <param name="hotReader">Event reader pointing to hot store</param>
 /// <param name="archiveReader">Event reader pointing to archive store</param>
-public class TieredEventReader(IEventReader hotReader, IEventReader archiveReader) : IEventReader {
+public class TieredEventReader(IEventReader hotReader, IEventReader archiveReader) : IEventReader, IWrapEndpoints {
+    IEnumerable<object> IWrapEndpoints.Inner => [hotReader, archiveReader];
+
     public async IAsyncEnumerable<StreamEvent> ReadEvents(StreamName streamName, StreamReadPosition start, int count, [EnumeratorCancellation] CancellationToken cancellationToken) {
         var (hotEvents, hotNotFound) = await LoadStreamEvents(hotReader, streamName, start, count, cancellationToken).NoContext();
 
