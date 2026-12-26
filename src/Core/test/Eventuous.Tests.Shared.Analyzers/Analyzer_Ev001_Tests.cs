@@ -103,7 +103,33 @@ public class Analyzer_Ev001_Tests {
         var expected = events[events.IndexOf("new Deposited", StringComparison.Ordinal)..^2];
 
         await AssertFindings([CreateService($"_ => {events}")], new Finding(EventUsageAnalyzer.DiagnosticId, "Deposited", expected));
-        await AssertFindings([CreateService("Handle", events)], new Finding(EventUsageAnalyzer.DiagnosticId, "Deposited", expected));
+        await AssertFindings([CreateService("Handle", $"return {events};")], new Finding(EventUsageAnalyzer.DiagnosticId, "Deposited", expected));
+    }
+
+    [Test]
+    [Arguments("var price = new Money(5); return new object[] { new Deposited(price) };", "new Deposited(price)")]
+    [Arguments("var price = new Money(5); return new object[] { new Deposited(default) { Fee = price } };", "new Deposited(default) { Fee = price }")]
+    [Arguments("var deposited = new Deposited(new Money(5)); return new object[] { deposited };", "new Deposited(new Money(5))")]
+    [Arguments("return new EventBatch { new Deposited(new Money(5)) };", "new Deposited(new Money(5))")]
+    [Arguments("var batch = new EventBatch { new Deposited(new Money(5)) }; return batch;", "new Deposited(new Money(5))")]
+    public async Task Should_warn_only_for_event_when_values_and_collections_are_separate(string body, string expected) {
+        const string batch = "public class EventBatch : System.Collections.Generic.List<object>;";
+
+        var finding = new Finding(EventUsageAnalyzer.DiagnosticId, "Deposited", expected);
+
+        await AssertFindings([CreateService($"_ => {{ {body} }}"), batch], finding);
+        await AssertFindings([CreateService("Handle", body), batch], finding);
+    }
+
+    [Test]
+    public async Task Should_warn_for_value_that_is_also_returned() {
+        const string body = "{ var price = new Money(5); return new object[] { new Deposited(price), price }; }";
+
+        await AssertFindings(
+            [CreateService($"_ => {body}")],
+            new Finding(EventUsageAnalyzer.DiagnosticId, "Money", "new Money(5)"),
+            new Finding(EventUsageAnalyzer.DiagnosticId, "Deposited", "new Deposited(price)")
+        );
     }
 
     [Test]
@@ -116,7 +142,7 @@ public class Analyzer_Ev001_Tests {
         ];
 
         await AssertFindings([CreateService($"_ => {events}")], expected);
-        await AssertFindings([CreateService("Handle", events)], expected);
+        await AssertFindings([CreateService("Handle", $"return {events};")], expected);
     }
 
     [Test]
@@ -143,8 +169,8 @@ public class Analyzer_Ev001_Tests {
         await Assert.That(unresolved).IsEmpty();
     }
 
-    // The handler is a lambda, or the name of the local function that returns the given events
-    static string CreateService(string handler, string returned = "new object[0]")
+    // The handler is a lambda, or the name of the local function that has the given body
+    static string CreateService(string handler, string body = "return new object[0];")
         => $$"""
              using System;
              using System.Collections.Generic;
@@ -161,7 +187,7 @@ public class Analyzer_Ev001_Tests {
                  public AccountService(IEventStore store) : base(store) {
                      On<Deposit>().InState(ExpectedState.New).GetStream(_ => new StreamName("Account-42")).Act({{handler}});
 
-                     static IEnumerable<object> Handle(Deposit cmd) => {{returned}};
+                     static IEnumerable<object> Handle(Deposit cmd) { {{body}} }
                  }
              }
              """;
