@@ -607,8 +607,32 @@ public class PersistenceRegistrationTests {
         services.MakeReadOnly();
 
         Should.Throw<InvalidOperationException>(() => services.AddPersistence());
+        Should.Throw<InvalidOperationException>(() => services.AddPersistence("audit"));
 
-        provider.GetRequiredService<IEventStore>().ShouldNotBeNull();
+        var catalog = provider.GetRequiredService<PersistenceCatalog>();
+        Should.Throw<PersistenceConfigurationException>(() => new InMemoryEventStore().WithPersistence(catalog, "audit"));
+    }
+
+    [Test]
+    public async Task SerializerDisposalDoesNotUseTheBlockedContext() {
+        var services = Declare(new ServiceCollection()).AddEventStore<InMemoryEventStore>();
+        services.AddScoped<IEventSerializer, YieldingSerializer>();
+        await using var provider = Build(services);
+        var             resolved = new TaskCompletionSource<IEventStore>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var thread = new Thread(() => {
+                SynchronizationContext.SetSynchronizationContext(new BlockedContext());
+
+                try {
+                    resolved.SetResult(provider.GetRequiredService<IEventStore>());
+                } catch (Exception e) {
+                    resolved.SetException(e);
+                }
+            }
+        ) { IsBackground = true };
+        thread.Start();
+
+        (await resolved.Task.WaitAsync(TimeSpan.FromSeconds(10))).ShouldNotBeNull();
     }
 
     [Test]
@@ -1190,6 +1214,15 @@ public class PersistenceRegistrationTests {
 
     class TenantSerializer(Tenant tenant) : AsyncDisposableSerializer {
         public Tenant Tenant { get; } = tenant;
+    }
+
+    // Never runs what is posted, like a UI thread that is waiting
+    class BlockedContext : SynchronizationContext {
+        public override void Post(SendOrPostCallback d, object? state) { }
+    }
+
+    class YieldingSerializer : AsyncDisposableSerializer, IAsyncDisposable {
+        async ValueTask IAsyncDisposable.DisposeAsync() => await Task.Yield();
     }
 
     class AsyncDisposableSerializer : IEventSerializer, IAsyncDisposable {

@@ -302,9 +302,10 @@ sealed class PersistenceRegistrations {
 
     public LogicalStoreBuilder Declare(IServiceCollection services, string? key) {
         _builder ??= new();
-        var store = _builder.Store(key);
+        _builder.EnsureNotFrozen();
         // Each provider gets the declarations that existed when it was built. The collection can be read-only, so it goes first.
         services.AddSingleton(new Declaration(key));
+        var store = _builder.Store(key);
         _declaredKeys.Add(key);
         _declarationCount++;
 
@@ -379,8 +380,9 @@ sealed class PersistenceRegistrations {
             try {
                 RejectOtherNames(scope.ServiceProvider.GetService<IEventSerializer>());
             } finally {
-                // Services with only asynchronous disposal can't be disposed synchronously
-                scope.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                // Services with only asynchronous disposal can't be disposed synchronously.
+                // Disposal can need the synchronization context of this thread, which is blocked, so it runs without one.
+                Task.Run(() => scope.DisposeAsync().AsTask()).GetAwaiter().GetResult();
             }
         }
 
