@@ -7,10 +7,12 @@ namespace Eventuous.Diagnostics.Tracing;
 
 using static Constants;
 
-public class TracedEventWriter(IEventWriter writer) : BaseTracer, IEventWriter {
+public class TracedEventWriter(IEventWriter writer) : BaseTracer, IEventWriter, IWrapEndpoints {
     public static IEventWriter Trace(IEventWriter writer) => new TracedEventWriter(writer);
 
     readonly string _componentName = writer.GetType().Name;
+
+    IEnumerable<object> IWrapEndpoints.Inner => [writer];
 
     public async Task<AppendEventsResult> AppendEvents(
             StreamName                          stream,

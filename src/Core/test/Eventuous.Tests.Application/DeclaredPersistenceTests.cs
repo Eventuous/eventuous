@@ -207,6 +207,24 @@ public class DeclaredPersistenceTests {
     [Test]
     [Arguments(ServiceType.Aggregate)]
     [Arguments(ServiceType.Functional)]
+    public async Task ShouldRejectUnboundWrapperOfBoundStore(ServiceType type, CancellationToken cancellationToken) {
+        const string reason = "Bind the outermost wrapper using WithPersistence";
+
+        IEventStore wrapper = new TieredEventStore(_store, _raw);
+
+        await Assert.That(() => CreateService(type, wrapper)).Throws<PersistenceConfigurationException>().WithMessageContaining(reason);
+        await AssertRejectedBeforeAccess(type, new() { ResolveStore = _ => wrapper }, reason, cancellationToken);
+
+        // The service has no catalog
+        var service   = CreateService(type, null, new() { ResolveStore = _ => wrapper });
+        var exception = await HandleError<PersistenceConfigurationException>(service, cancellationToken);
+        await Assert.That(exception.Message).Contains(reason);
+        await AssertNotAccessed();
+    }
+
+    [Test]
+    [Arguments(ServiceType.Aggregate)]
+    [Arguments(ServiceType.Functional)]
     public async Task ShouldRejectWriterOfAnotherStore(ServiceType type, CancellationToken cancellationToken)
         => await AssertRejectedBeforeAccess(
             type,

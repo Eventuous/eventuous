@@ -17,7 +17,7 @@ readonly record struct PersistenceTarget(StreamName Stream, StateProfile? Profil
 static class StreamResolver {
     /// <summary>
     /// Gets the effective catalog: the one captured earlier or the one of the endpoints.
-    /// Returns null when there is none, and throws when they carry different catalogs.
+    /// Returns null when there is none, and throws when they carry different catalogs, or when an unbound endpoint wraps a bound one.
     /// The other methods do this themselves, so calling it before them is not required.
     /// </summary>
     public static PersistenceCatalog? GetCatalog(PersistenceCatalog? current, IEventReader? reader, IEventWriter? writer)
@@ -183,7 +183,18 @@ static class StreamResolver {
         return Select(Select(current, reader, "reader"), writer, "writer");
 
         PersistenceCatalog? Select(PersistenceCatalog? catalog, object? endpoint, string role) {
-            if (endpoint is not IPersistenceBound bound) return catalog;
+            if (endpoint is not IPersistenceBound bound) {
+                // The wrapper would hide the declarations, and the operation would use legacy names and unconverted events
+                if (PersistenceBindingExtensions.FindBindings(endpoint).FirstOrDefault() is { } inner) {
+                    throw new PersistenceConfigurationException(
+                        $"Event {role} {endpoint!.GetType().Name} is not bound to a persistence catalog, but it wraps an endpoint bound to {inner.Entry.DisplayName}. "
+                      + $"Bind the outermost wrapper using {nameof(PersistenceBindingExtensions.WithPersistence)}"
+                    );
+                }
+
+                return catalog;
+            }
+
             if (catalog == null || ReferenceEquals(catalog, bound.Catalog)) return bound.Catalog;
 
             var reason = stateType == null ? "" : $" and cannot be used for {stateType.FullName}";
