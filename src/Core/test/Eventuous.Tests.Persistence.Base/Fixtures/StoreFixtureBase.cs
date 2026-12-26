@@ -27,6 +27,7 @@ public abstract partial class StoreFixtureBase<TContainer>(LogLevel logLevel) : 
         if (_initialized) await Teardown();
 
         _initialized = true;
+        _disposed    = false; // tests share a fixture and dispose it after each test
         Container    = CreateContainer();
         await Container.StartAsync();
 
