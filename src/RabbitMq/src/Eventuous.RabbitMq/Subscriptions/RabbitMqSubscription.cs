@@ -60,8 +60,6 @@ public class RabbitMqSubscription : EventSubscription<RabbitMqSubscriptionOption
         ) {
         _failureHandler    = options.FailureHandler ?? DefaultEventFailureHandler;
         _connectionFactory = Ensure.NotNull(connectionFactory);
-
-        if (options is { FailureHandler: not null, ThrowOnError: false }) Log.ThrowOnErrorIncompatible();
     }
 
     /// <summary>
