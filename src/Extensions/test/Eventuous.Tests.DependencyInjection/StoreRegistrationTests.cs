@@ -1,4 +1,5 @@
 using Eventuous.Diagnostics;
+using Eventuous.Diagnostics.Tracing;
 using Eventuous.Testing;
 using Eventuous.Tests.DependencyInjection.Sut;
 using Microsoft.Extensions.DependencyInjection;
@@ -179,6 +180,21 @@ public class StoreRegistrationTests {
         (await replacement.StreamExists(stream, default)).ShouldBeTrue();
         (await original.StreamExists(stream, default)).ShouldBeFalse();
         (await Read(provider.GetRequiredService<IEventReader>(), stream)).ShouldBe(["written"]);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task TracedStoreCanBeRegisteredExplicitly([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool factory) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var traced = new TracedEventStore(new InMemoryEventStore());
+        var services = new ServiceCollection();
+        if (factory) services.AddEventStore(_ => traced);
+        else services.AddSingleton(traced).AddEventStore<TracedEventStore>();
+        await using var provider = services.BuildServiceProvider();
+
+        provider.GetRequiredService<IEventStore>().ShouldBeSameAs(traced);
+        provider.GetRequiredService<IEventReader>().ShouldBeSameAs(traced);
+        provider.GetRequiredService<IEventWriter>().ShouldBeSameAs(traced);
     }
 
     [Test]

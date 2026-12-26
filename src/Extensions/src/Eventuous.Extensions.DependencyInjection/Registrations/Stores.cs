@@ -202,7 +202,8 @@ public static partial class ServiceCollectionExtensions {
     }
 
     static void AddStore<T>(IServiceCollection services) where T : class, IEventStore {
-        if (EventuousDiagnostics.Enabled) {
+        // A store that is already traced must not be wrapped: the wrapper would replace its registration and resolve itself
+        if (EventuousDiagnostics.Enabled && typeof(T) != typeof(TracedEventStore)) {
             services.AddSingleton(sp => new TracedEventStore(sp.GetRequiredService<T>()));
             services.AddSingleton<IEventStore>(sp => sp.GetRequiredService<TracedEventStore>());
             services.AddSingleton<IEventReader>(sp => sp.GetRequiredService<TracedEventStore>());
