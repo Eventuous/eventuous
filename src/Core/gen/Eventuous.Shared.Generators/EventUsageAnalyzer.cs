@@ -384,21 +384,39 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
             _                               => null,
         };
 
-    // Finds where the value of the local goes, so changing the collection or reading its properties doesn't count
-    static ILocalReferenceOperation[] GetReferences(IOperation operation, ILocalSymbol local)
-        => [
-            .. GetRoot(operation).Descendants()
-                .OfType<ILocalReferenceOperation>()
-                .Where(x => SymbolEqualityComparer.Default.Equals(x.Local, local) && !IsOnlyAccessed(x)),
-        ];
+    // Finds where the value of the local goes, so changing the collection doesn't count.
+    // Reading a property only counts if that's all the code does with the value, such as id.Value.
+    static ILocalReferenceOperation[] GetReferences(IOperation operation, ILocalSymbol local) {
+        var references = GetRoot(operation).Descendants()
+            .OfType<ILocalReferenceOperation>()
+            .Where(x => SymbolEqualityComparer.Default.Equals(x.Local, local) && !IsOnlyChanged(x))
+            .ToArray();
 
-    static bool IsOnlyAccessed(IOperation value)
+        var uses = references.Where(x => !IsOnlyRead(x)).ToArray();
+
+        return uses.Length > 0 ? uses : references;
+    }
+
+    static bool IsOnlyChanged(IOperation value)
         => value.Parent switch {
             IInvocationOperation call               => call.Instance == value && IsStatement(call),
-            IPropertyReferenceOperation property    => property.Instance == value && (!property.Property.IsIndexer || IsAssigned(property)),
+            IPropertyReferenceOperation property    => property.Instance == value && property.Property.IsIndexer && IsAssigned(property),
             IArrayElementReferenceOperation element => element.ArrayReference == value && IsAssigned(element),
             _                                       => false,
         };
+
+    // Properties like Count, and LINQ functions like Any and Count
+    static bool IsOnlyRead(IOperation value) {
+        while (value.Parent is IConversionOperation) value = value.Parent;
+
+        return value.Parent switch {
+            IPropertyReferenceOperation property                    => property.Instance == value && !property.Property.IsIndexer,
+            IArgumentOperation { Parent: IInvocationOperation call } => call.TargetMethod.ContainingType is { Name: "Enumerable" } type
+             && IsInSystemNamespace(type)
+             && call.Type?.SpecialType is SpecialType.System_Boolean or SpecialType.System_Int32,
+            _ => false,
+        };
+    }
 
     static bool IsAssigned(IOperation target) => target.Parent is ISimpleAssignmentOperation assignment && assignment.Target == target;
 

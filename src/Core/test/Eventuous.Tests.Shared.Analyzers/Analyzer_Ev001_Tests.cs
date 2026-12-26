@@ -118,6 +118,9 @@ public class Analyzer_Ev001_Tests {
     [Arguments("var batch = new EventBatch { new Deposited(new Money(5)) }; Console.WriteLine(\"{0} {1} {2} {3}\", batch, 1, 2, 3); return batch;", "new Deposited(new Money(5))")]
     [Arguments("var notes = new List<Note>(); for (var i = 0; i < 2; i++) notes.Add(new Note(new Money(1))); return new object[] { new Deposited(default) { Notes = notes } };", "new Deposited(default) { Notes = notes }")]
     [Arguments("var notes = new List<Note>(); notes.AddRange([new Note(new Money(1))]); if (notes.Count == 0) return []; return new object[] { new Deposited(default) { Notes = notes } };", "new Deposited(default) { Notes = notes }")]
+    [Arguments("var notes = new List<Note>(); notes.AddRange([new Note(new Money(1))]); if (!notes.Any()) return []; return new object[] { new Deposited(default) { Notes = notes } };", "new Deposited(default) { Notes = notes }")]
+    [Arguments("var notes = new List<Note>(); notes.Add(new Note(new Money(1))); return new object[] { new Deposited(new(notes.Count)) };", "new Deposited(new(notes.Count))")]
+    [Arguments("var note = new Note(new Money(5)); return new object[] { new Deposited(note.Price) };", "new Deposited(note.Price)")]
     [Arguments("var items = new Note[1]; items[0] = new Note(new Money(1)); var notes = new List<Note>(items); return new object[] { new Deposited(default) { Notes = notes } };", "new Deposited(default) { Notes = notes }")]
     [Arguments("var events = new List<object>(); events.Add(new Deposited(new Money(5))); return events;", "new Deposited(new Money(5))")]
     [Arguments("var events = new object[1]; events[0] = new Deposited(new Money(5)); return events;", "new Deposited(new Money(5))")]
@@ -216,6 +219,7 @@ public class Analyzer_Ev001_Tests {
         => $$"""
              using System;
              using System.Collections.Generic;
+             using System.Linq;
              using Eventuous;
 
              public readonly record struct Money(decimal Value);
