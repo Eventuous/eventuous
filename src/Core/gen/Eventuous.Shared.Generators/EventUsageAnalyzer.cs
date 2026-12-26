@@ -260,7 +260,7 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
         if (body is null) return;
 
         foreach (var op in body.Descendants()) {
-            if (op is IObjectCreationOperation create) events.AddUsage(create.Type, UsageKind.Write, create.Syntax);
+            if (op is IObjectCreationOperation create && !IsPartOfAnotherEvent(create)) events.AddUsage(create.Type, UsageKind.Write, create.Syntax);
         }
     }
 
@@ -294,7 +294,7 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
 
         var created = create.Type;
 
-        if (created is null || !IsConcreteEvent(created)) return;
+        if (created is null || !IsConcreteEvent(created) || IsPartOfAnotherEvent(create)) return;
 
         var method = GetEnclosingMethod(ctx.Operation);
 
@@ -304,6 +304,16 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
         if (ReturnsNewEvents(method) && !IsWithinFunctionalActInvocation(create, knownTypes)) {
             events.AddUsage(created, UsageKind.Write, create.Syntax);
         }
+    }
+
+    // An object created in the arguments or the initializer of an event is its value, such as Money in new Deposited(new Money(5)).
+    // Framework collections aren't events, so what they contain is still checked.
+    static bool IsPartOfAnotherEvent(IObjectCreationOperation create) {
+        for (var p = create.Parent; p is not (null or IAnonymousFunctionOperation or ILocalFunctionOperation); p = p.Parent) {
+            if (p is IObjectCreationOperation { Type: { } type } && IsConcreteEvent(type)) return true;
+        }
+
+        return false;
     }
 
     static bool IsWithinFunctionalActInvocation(IOperation op, KnownTypeSymbols knownTypes) {
