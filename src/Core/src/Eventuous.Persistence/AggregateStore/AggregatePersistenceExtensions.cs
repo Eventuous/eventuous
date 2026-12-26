@@ -191,7 +191,7 @@ public static class AggregatePersistenceExtensions {
         }
     }
 
-    static async Task<TAggregate> Load<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TAggregate, TState>(
+    internal static async Task<TAggregate> Load<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TAggregate, TState>(
             this IEventReader         eventReader,
             PersistenceTarget         target,
             bool                      failIfNotFound,

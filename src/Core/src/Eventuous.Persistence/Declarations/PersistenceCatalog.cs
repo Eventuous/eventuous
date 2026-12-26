@@ -72,6 +72,17 @@ public sealed class PersistenceCatalog {
         }
     }
 
+    /// <summary>
+    /// Throws if a command service already uses another catalog.
+    /// </summary>
+    internal void RejectOtherCatalog(PersistenceCatalog? current, Type serviceType) {
+        if (current != null && !ReferenceEquals(current, this)) {
+            throw new PersistenceConfigurationException(
+                $"{serviceType.FullName} already uses another persistence catalog. Bind all the stores and services to the same catalog"
+            );
+        }
+    }
+
     internal static PersistenceConfigurationException LegacyMapConflict(Type idType)
         => new($"{idType.FullName} has both a stream declaration and a rule in {nameof(StreamNameMap)}, remove one of them");
 }

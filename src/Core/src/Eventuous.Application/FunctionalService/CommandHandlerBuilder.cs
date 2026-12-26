@@ -30,6 +30,26 @@ public interface IDefineStreamName<out TCommand, out TState> where TState : Stat
     /// <param name="getStream">A function to get the stream name from the command</param>
     /// <returns></returns>
     ICommandHandlerBuilder<TCommand, TState> GetStreamAsync(Func<TCommand, CancellationToken, ValueTask<StreamName>> getStream);
+
+    /// <summary>
+    /// Defines how to get the state identity from the command. The stream name comes from the stream declaration of the identity type.
+    /// Handling the command returns an error with <see cref="PersistenceConfigurationException"/>, without reading or writing events,
+    /// if the state is not declared in a stream of the identity type in the store used by the handler.
+    /// </summary>
+    /// <param name="getId">A function to get the state identity from the command</param>
+    /// <typeparam name="TId">State identity type</typeparam>
+    /// <returns></returns>
+    ICommandHandlerBuilder<TCommand, TState> GetId<TId>(Func<TCommand, TId> getId) where TId : Id;
+
+    /// <summary>
+    /// Defines how to get the state identity from the command, asynchronously. The stream name comes from the stream declaration of the identity type.
+    /// Handling the command returns an error with <see cref="PersistenceConfigurationException"/>, without reading or writing events,
+    /// if the state is not declared in a stream of the identity type in the store used by the handler.
+    /// </summary>
+    /// <param name="getId">A function to get the state identity from the command</param>
+    /// <typeparam name="TId">State identity type</typeparam>
+    /// <returns></returns>
+    ICommandHandlerBuilder<TCommand, TState> GetIdAsync<TId>(Func<TCommand, CancellationToken, ValueTask<TId>> getId) where TId : Id;
 }
 
 public interface IDefineStore<out TCommand, out TState> where TState : State<TState> where TCommand : class {
@@ -125,13 +145,14 @@ public class CommandHandlerBuilder<TCommand, TState>(CommandService<TState> serv
         IDefineAppendAmendment<TCommand>,
         ICommandHandlerBuilder<TCommand, TState>
     where TState : State<TState>, new() where TCommand : class {
-    ExpectedState                    _expectedState = ExpectedState.Any;
-    GetStreamNameFromUntypedCommand? _getStream;
-    ExecuteUntypedCommand<TState>?   _execute;
-    Func<TCommand, IEventReader>?    _reader;
-    Func<TCommand, IEventWriter>?    _writer;
-    AmendEvent<TCommand>?            _amendEvent;
-    RegisteredHandler<TState>?       _handler;
+    ExpectedState                        _expectedState = ExpectedState.Any;
+    GetStreamFromUntypedCommand<TState>? _getStream;
+    ExecuteUntypedCommand<TState>?       _execute;
+    Func<TCommand, IEventStore>?         _store;
+    Func<TCommand, IEventReader>?        _reader;
+    Func<TCommand, IEventWriter>?        _writer;
+    AmendEvent<TCommand>?                _amendEvent;
+    RegisteredHandler<TState>?           _handler;
 
     IDefineStreamName<TCommand, TState> IDefineExpectedState<TCommand, TState>.InState(ExpectedState expectedState) {
         _expectedState = expectedState;
@@ -140,13 +161,27 @@ public class CommandHandlerBuilder<TCommand, TState>(CommandService<TState> serv
     }
 
     ICommandHandlerBuilder<TCommand, TState> IDefineStreamName<TCommand, TState>.GetStream(Func<TCommand, StreamName> getStream) {
-        _getStream = (cmd, _) => ValueTask.FromResult(getStream((TCommand)cmd));
+        _getStream = (cmd, _) => ValueTask.FromResult<StreamSource<TState>>(new StreamByName<TState>(getStream((TCommand)cmd)));
 
         return this;
     }
 
     ICommandHandlerBuilder<TCommand, TState> IDefineStreamName<TCommand, TState>.GetStreamAsync(Func<TCommand, CancellationToken, ValueTask<StreamName>> getStream) {
-        _getStream = (cmd, token) => getStream((TCommand)cmd, token);
+        _getStream = async (cmd, token) => new StreamByName<TState>(await getStream((TCommand)cmd, token).NoContext());
+
+        return this;
+    }
+
+    ICommandHandlerBuilder<TCommand, TState> IDefineStreamName<TCommand, TState>.GetId<TId>(Func<TCommand, TId> getId) {
+        Ensure.NotNull(getId);
+        _getStream = (cmd, _) => ValueTask.FromResult<StreamSource<TState>>(new StreamById<TState, TId>(getId((TCommand)cmd)));
+
+        return this;
+    }
+
+    ICommandHandlerBuilder<TCommand, TState> IDefineStreamName<TCommand, TState>.GetIdAsync<TId>(Func<TCommand, CancellationToken, ValueTask<TId>> getId) {
+        Ensure.NotNull(getId);
+        _getStream = async (cmd, token) => new StreamById<TState, TId>(await getId((TCommand)cmd, token).NoContext());
 
         return this;
     }
@@ -204,9 +239,7 @@ public class CommandHandlerBuilder<TCommand, TState>(CommandService<TState> serv
     }
 
     IDefineExecution<TCommand, TState> IDefineStore<TCommand, TState>.ResolveStore(Func<TCommand, IEventStore> resolveStore) {
-        Ensure.NotNull(resolveStore);
-        _reader ??= resolveStore;
-        _writer ??= resolveStore;
+        _store ??= Ensure.NotNull(resolveStore);
 
         return this;
     }
@@ -226,8 +259,9 @@ public class CommandHandlerBuilder<TCommand, TState>(CommandService<TState> serv
             _expectedState,
             Ensure.NotNull(_getStream, $"Function to get the stream id from {typeof(TCommand).Name} is not defined"),
             Ensure.NotNull(_execute, $"Function to act on the stream for command {typeof(TCommand).Name} is not defined"),
-            (_reader ?? DefaultResolveReader()).AsResolveReader(),
-            (_writer ?? DefaultResolveWriter()).AsResolveWriter(),
+            _store != null && _reader == null && _writer == null
+                ? _store.AsResolveEndpoints()
+                : (_reader ?? _store ?? DefaultResolveReader()).AsResolveEndpoints(_writer ?? _store ?? DefaultResolveWriter()),
             _amendEvent == null ? null : (evt, cmd) => _amendEvent(evt, (TCommand)cmd)
         );
 
