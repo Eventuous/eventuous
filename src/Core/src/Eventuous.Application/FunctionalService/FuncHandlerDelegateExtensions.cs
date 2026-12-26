@@ -8,11 +8,21 @@ static partial class FuncServiceDelegates {
         where TState : State<TState> where TCommand : class
         => async (_, _, command, token) => await execute((TCommand)command, token).NoContext();
 
-    internal static ResolveReaderFromCommand AsResolveReader<TCommand>(this Func<TCommand, IEventReader> resolveReader) where TCommand : class
-        => cmd => resolveReader((TCommand)cmd);
+    /// <summary>
+    /// Each function runs once per command, so a store that serves as both endpoints is resolved only once.
+    /// </summary>
+    internal static ResolveEndpointsFromCommand AsResolveEndpoints<TCommand>(this Func<TCommand, IEventStore> resolveStore) where TCommand : class
+        => cmd => {
+            var store = resolveStore((TCommand)cmd);
 
-    internal static ResolveWriterFromCommand AsResolveWriter<TCommand>(this Func<TCommand, IEventWriter> resolveWriter) where TCommand : class
-        => cmd => resolveWriter((TCommand)cmd);
+            return (store, store);
+        };
+
+    internal static ResolveEndpointsFromCommand AsResolveEndpoints<TCommand>(
+            this Func<TCommand, IEventReader> resolveReader,
+            Func<TCommand, IEventWriter>      resolveWriter
+        ) where TCommand : class
+        => cmd => (resolveReader((TCommand)cmd), resolveWriter((TCommand)cmd));
 
     internal static AmendEventFromCommand AsAmendEvent<TCommand>(this AmendEvent<TCommand> amendEvent) where TCommand : class
         => (streamEvent, cmd) => amendEvent(streamEvent, (TCommand)cmd);
