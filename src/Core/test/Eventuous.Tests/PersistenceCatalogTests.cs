@@ -3,9 +3,6 @@
 
 using Eventuous.Sut.Domain.Accounts;
 
-// The analyzer doesn't know event maps yet, so it reports events named by a map as unregistered
-#pragma warning disable EVTC001
-
 namespace Eventuous.Tests;
 
 public class PersistenceCatalogTests {
