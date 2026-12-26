@@ -48,9 +48,20 @@ public class KeyedDependencyService([FromKeyedServices("audit")] IEventStore aud
 }
 
 /// <summary>
-/// Uses the store directly, so only the registration can supply the catalog.
+/// Has no default store and resolves one that isn't bound, so only the registration can supply the catalog.
 /// </summary>
-public class UnboundStoreService(InMemoryEventStore store) : AccountServiceBase(store, store, "unbound");
+public class ResolverOnlyService : CommandService<AccountState> {
+    public ResolverOnlyService(InMemoryEventStore store) : base(null!, null!)
+        => On<Deposit>()
+            .InState(ExpectedState.Any)
+            .GetId(cmd => new AccountId(cmd.AccountId))
+            .ResolveStore(_ => store)
+            .Act((_, _, cmd) => [new Deposited(new(cmd.Amount))]);
+}
+
+public class MissingDependencyService(IEventStore store, IMissingDependency missing) : AccountServiceBase(store, store, "missing") {
+    public IMissingDependency Missing { get; } = missing;
+}
 
 /// <summary>
 /// Custom service that doesn't use the base classes.

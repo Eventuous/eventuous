@@ -13,14 +13,17 @@ public static partial class ServiceCollectionExtensions {
         /// <summary>
         /// Registers the application service in the container. The service gets the persistence declarations added by <c>AddPersistence</c>.
         /// </summary>
+        /// <remarks>
+        /// With persistence declarations, the service is created by <see cref="ActivatorUtilities"/>,
+        /// so its dependencies aren't checked when the service provider is built.
+        /// </remarks>
         /// <typeparam name="T"></typeparam>
         /// <typeparam name="TState"></typeparam>
         /// <returns></returns>
         public IServiceCollection AddCommandService<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T, TState>()
             where T : class, ICommandService<TState>
             where TState : State<TState>, new() {
-            var persistence = PersistenceRegistrations.For(services);
-            services.AddSingleton(sp => persistence.BindService(sp, ActivatorUtilities.CreateInstance<T>(sp)));
+            PersistenceRegistrations.For(services).AddCommandService<T>(services);
 
             if (EventuousDiagnostics.Enabled) {
                 services.AddSingleton(sp => TracedCommandService<TState>.Trace(sp.GetRequiredService<T>()));
