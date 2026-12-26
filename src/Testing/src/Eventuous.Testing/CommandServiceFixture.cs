@@ -217,7 +217,7 @@ public class CommandServiceFixture<TState> : IServiceFixtureGiven<TState>, IServ
         }
 
         /// <summary>
-        /// Asserts if the result is Error and the exception is of type T and executes the provided assertions
+        /// Asserts if the result is Error and the exception is of type T, or derived from it, and executes the provided assertions
         /// </summary>
         /// <param name="assert">Assertion function for error result</param>
         /// <typeparam name="T">Type of exception that is expected</typeparam>
@@ -229,9 +229,9 @@ public class CommandServiceFixture<TState> : IServiceFixtureGiven<TState>, IServ
                 throw new ShouldAssertException("Expected the result to be Error, but it was Ok");
             }
 
-            error.Exception.ShouldBeOfType<T>();
+            var exception = error.Exception.ShouldBeAssignableTo<T>().ShouldNotBeNull();
 
-            assert?.Invoke((T)error.Exception);
+            assert?.Invoke(exception);
 
             return this;
         }

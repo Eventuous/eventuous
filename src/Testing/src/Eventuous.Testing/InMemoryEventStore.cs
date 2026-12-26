@@ -96,13 +96,12 @@ public class InMemoryEventStore : IEventStore {
 record StoredEvent(StreamEvent Event, int Position);
 
 class InMemoryStream(StreamName name) {
-    public int    Version { get; private set; } = -1;
-    public string Name    { get; }              = name;
+    public int Version { get; private set; } = -1;
 
     readonly List<StoredEvent> _events = [];
 
     public void CheckVersion(ExpectedStreamVersion expectedVersion) {
-        if (expectedVersion != ExpectedStreamVersion.Any && expectedVersion.Value != Version) throw new WrongVersion(expectedVersion, Version);
+        if (expectedVersion != ExpectedStreamVersion.Any && expectedVersion.Value != Version) throw new WrongVersion(expectedVersion, name, Version);
     }
 
     public void AppendEvents(ExpectedStreamVersion expectedVersion, IReadOnlyCollection<NewStreamEvent> events) {
@@ -137,4 +136,13 @@ class InMemoryStream(StreamName name) {
     }
 }
 
-public class WrongVersion(ExpectedStreamVersion expected, int actual) : Exception($"Wrong stream version. Expected {expected.Value}, actual {actual}");
+/// <summary>
+/// Version conflict reported by <see cref="InMemoryEventStore"/>
+/// </summary>
+/// <param name="expected">Expected stream version</param>
+/// <param name="stream">Stream name</param>
+/// <param name="actual">Actual stream version</param>
+public class WrongVersion(ExpectedStreamVersion expected, StreamName stream, int actual) : OptimisticConcurrencyException(stream, null) {
+    /// <inheritdoc />
+    public override string Message { get; } = $"Wrong version of stream {stream}. Expected {expected.Value}, actual {actual}";
+}
