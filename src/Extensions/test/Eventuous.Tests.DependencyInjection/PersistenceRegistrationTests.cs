@@ -419,6 +419,70 @@ public class PersistenceRegistrationTests {
 
     [Test]
     [MatrixDataSource]
+    public async Task ProviderKeepsItsRolesWhenTheCollectionChanges([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool declareFirst) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       services    = new ServiceCollection();
+        if (declareFirst) Declare(services);
+        services.AddEventReader<IEventStore>(_ => new InMemoryEventStore()).AddEventWriter<IEventWriter>(_ => new InMemoryEventStore());
+        if (!declareFirst) Declare(services);
+        await using var before = Build(services);
+
+        services.RemoveAll<IEventWriter>();
+        services.AddEventWriter<IEventStore>();
+        await using var after = Build(services);
+
+        Should.Throw<PersistenceConfigurationException>(() => before.GetService<IEventStore>()).Message.ShouldContain("only registered as the event reader");
+        after.GetRequiredService<IEventStore>().ShouldNotBeNull();
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ProviderWithRemovedStoreFails(bool tracing) {
+        using var       diagnostics = new DiagnosticsSetting(tracing);
+        var             services    = Declare(new ServiceCollection()).AddEventStore<InMemoryEventStore>();
+        await using var before      = Build(services);
+
+        services.RemoveAll<IEventStore>().RemoveAll<IEventReader>().RemoveAll<IEventWriter>();
+        services.AddEventStore<DisposableStore>();
+        await using var after = Build(services);
+
+        Should.Throw<PersistenceConfigurationException>(() => before.GetRequiredService<IEventStore>()).Message.ShouldContain(NoEndpoints);
+        after.GetRequiredService<IEventStore>().ShouldNotBeNull();
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task ReplacedReaderOrWriterIsRejected([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool reader) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       raw         = new InMemoryEventStore();
+        var       services    = Declare(new ServiceCollection()).AddEventReader<InMemoryEventStore>().AddEventWriter<InMemoryEventStore>();
+        services.Replace(reader ? ServiceDescriptor.Singleton<IEventReader>(raw) : ServiceDescriptor.Singleton<IEventWriter>(raw));
+        await using var provider = Build(services);
+
+        Should.Throw<PersistenceConfigurationException>(() => provider.GetRequiredService<PersistenceCatalog>())
+            .Message.ShouldContain($"{(reader ? nameof(IEventReader) : nameof(IEventWriter))} of the default store is registered directly");
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task RemovedStoreInterfaceKeepsReaderAndWriter([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool declareFirst) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       raw         = new InMemoryEventStore();
+        var       services    = new ServiceCollection();
+        if (declareFirst) Declare(services);
+        services.AddEventReaderWriter<IEventStore>(_ => raw).RemoveAll<IEventStore>();
+        if (!declareFirst) Declare(services);
+        await using var provider = Build(services);
+
+        await Append(provider.GetRequiredService<IEventWriter>(), new DepositV2(1));
+
+        (await provider.GetRequiredService<IEventReader>().LoadState<AccountState, AccountId>(Id)).State.Balance.ShouldBe(new(1));
+        (await ReadPayloads(raw)).ShouldBe([new DepositV2(1)]);
+    }
+
+    [Test]
+    [MatrixDataSource]
     public async Task LaterStoreHidingTheFactoryIsRejected([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool replace) {
         using var diagnostics = new DiagnosticsSetting(tracing);
         var       services    = Declare(new ServiceCollection()).AddEventReaderWriter<IEventStore>(_ => new InMemoryEventStore());
@@ -465,6 +529,18 @@ public class PersistenceRegistrationTests {
         await using var provider = Build(services);
 
         Should.Throw<PersistenceConfigurationException>(() => provider.GetRequiredService<IEventStore>()).Message.ShouldContain("its name is deposit");
+    }
+
+    [Test]
+    [Arguments(ServiceLifetime.Singleton)]
+    [Arguments(ServiceLifetime.Scoped)]
+    [Arguments(ServiceLifetime.Transient)]
+    public async Task CustomSerializerWithAsyncDisposalIsAccepted(ServiceLifetime lifetime) {
+        var services = Declare(new ServiceCollection()).AddEventStore<InMemoryEventStore>();
+        services.Add(new(typeof(IEventSerializer), typeof(AsyncDisposableSerializer), lifetime));
+        await using var provider = Build(services);
+
+        provider.GetRequiredService<IEventStore>().ShouldNotBeNull();
     }
 
     [Test]
@@ -523,7 +599,7 @@ public class PersistenceRegistrationTests {
         if (tracing && registration == InterfaceFactory.Store) expected.Add(typeof(TracedEventStore));
 
         await using (var provider = Build(services)) {
-            services.Select(x => x.ServiceType).Where(x => x.Name != "PersistenceRegistrations").ShouldBe(expected, ignoreOrder: true);
+            services.Select(x => x.ServiceType).Where(x => x.Name is not ("PersistenceRegistrations" or "Endpoint")).ShouldBe(expected, ignoreOrder: true);
             services.ShouldAllBe(x => !x.IsKeyedService);
             provider.GetRequiredService(returned).ShouldBeSameAs(raw);
             foreach (var type in expected.Where(x => x != returned)) provider.GetRequiredService(type).ShouldNotBeSameAs(raw);
@@ -1041,6 +1117,16 @@ public class PersistenceRegistrationTests {
     }
 
     record OtherId(string Value) : Id(Value);
+
+    class AsyncDisposableSerializer : IEventSerializer, IAsyncDisposable {
+        public string ContentType => "none";
+
+        public DeserializationResult DeserializeEvent(ReadOnlySpan<byte> data, string eventType, string contentType) => throw new NotSupportedException();
+
+        public SerializationResult SerializeEvent(object evt) => throw new NotSupportedException();
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
 
     record Credited(decimal Amount);
 

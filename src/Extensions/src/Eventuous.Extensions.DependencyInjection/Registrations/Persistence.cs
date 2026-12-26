@@ -1,7 +1,6 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
-using Eventuous.Diagnostics.Tracing;
 using Microsoft.Extensions.Hosting;
 
 // ReSharper disable once CheckNamespace
@@ -162,8 +161,12 @@ sealed class PersistenceRegistrations {
     /// <param name="key">Store key, null for the default store</param>
     /// <param name="held">Store created by a function that returns a store interface for the default store</param>
     /// <param name="interfaces">Interfaces that the caller asked for</param>
-    public void AddEndpoint(IServiceCollection services, string? key, HeldStore? held, params Type[] interfaces)
-        => _endpoints.Add(new(key, interfaces.ToDictionary(x => x, x => ServiceCollectionExtensions.FindRegistration(services, key, x)!), held));
+    public void AddEndpoint(IServiceCollection services, string? key, HeldStore? held, params Type[] interfaces) {
+        var endpoint = new Endpoint(key, interfaces.ToDictionary(x => x, x => ServiceCollectionExtensions.FindRegistration(services, key, x)!), held);
+        _endpoints.Add(endpoint);
+        // Each provider gets the endpoints that existed when it was built
+        services.AddSingleton(endpoint);
+    }
 
     /// <summary>
     /// Adds the catalog under its public type, which the application can register too, and under a private type that the stores use.
@@ -277,7 +280,12 @@ sealed class PersistenceRegistrations {
             // Descriptors are compared by reference, so it never finds other registrations of the same service
             var index = services.IndexOf(plain);
 
-            if (index < 0) continue;
+            if (index < 0) {
+                // The interface can be removed, but the reader or writer that uses the same store needs its dependencies
+                if (_heldStores.TryGetValue(plain, out var held) && _endpoints.Exists(x => x.Held == held && IsUsed(services, x))) addDependencies?.Invoke(services);
+
+                continue;
+            }
 
             services[index] = bound;
 
@@ -331,8 +339,10 @@ sealed class PersistenceRegistrations {
     /// Creates the catalog. It must not resolve stores because they need the catalog.
     /// </summary>
     DeclaredCatalog Build(IServiceProvider provider, IServiceCollection services) {
-        ValidateEndpoints(services);
-        RejectDirectRegistrations(services);
+        // The collection can change after building the provider. Only what the provider has, and what is still in the collection, is trusted.
+        var endpoints = provider.GetServices<Endpoint>().ToArray();
+        ValidateEndpoints(services, endpoints);
+        RejectDirectRegistrations(services, endpoints);
 
         var typeMapper = provider.GetService<ITypeMapper>() ?? TypeMap.Instance;
         var catalog    = CreateCatalog();
@@ -341,16 +351,23 @@ sealed class PersistenceRegistrations {
 
         if (provider.GetService<StreamNameMap>() is { } streamNameMap) catalog.RejectLegacyMap(streamNameMap);
 
-        return new(catalog, GetHeldStoreRoles(services));
+        return new(catalog, GetHeldStoreRoles(services, endpoints));
 
         void RejectSerializerWithOtherNames() {
-            // A store can get a serializer with any lifetime when the container doesn't validate scopes
-            using var scope = provider.CreateScope();
+            if ((GetSerializer() ?? EventSerializer.Current) is IUseTypeMapper serializer) _builder!.RejectOtherNames(typeMapper, serializer.TypeMapper);
+        }
 
-            if ((scope.ServiceProvider.GetService<IEventSerializer>() ?? EventSerializer.Current) is IUseTypeMapper serializer) {
-                _builder!.RejectOtherNames(typeMapper, serializer.TypeMapper);
+        // Stores are singletons, so they get the serializer from the root provider too
+        IEventSerializer? GetSerializer() {
+            try {
+                return provider.GetService<IEventSerializer>();
+            } catch (InvalidOperationException) when (IsScoped()) {
+                // The container validates scopes, so stores can't get this serializer
+                return null;
             }
         }
+
+        bool IsScoped() => ServiceCollectionExtensions.FindRegistration(services, null, typeof(IEventSerializer)) is { Lifetime: ServiceLifetime.Scoped };
 
         PersistenceCatalog CreateCatalog() {
             // One collection can have several providers, and each of them creates its own catalog
@@ -379,12 +396,10 @@ sealed class PersistenceRegistrations {
     // The application can remove a store to register another one
     static bool IsUsed(IServiceCollection services, Endpoint endpoint) => endpoint.Interfaces.Values.Any(services.Contains);
 
-    Endpoint[] GetDeclaredEndpoints(IServiceCollection services) => [.. _endpoints.Where(x => _declaredKeys.Contains(x.Key) && IsUsed(services, x))];
-
-    Dictionary<HeldStore, StoreRoles> GetHeldStoreRoles(IServiceCollection services) {
+    static Dictionary<HeldStore, StoreRoles> GetHeldStoreRoles(IServiceCollection services, Endpoint[] endpoints) {
         var roles = new Dictionary<HeldStore, StoreRoles>();
 
-        foreach (var endpoint in _endpoints) {
+        foreach (var endpoint in endpoints) {
             if (endpoint.Held is not { } held) continue;
 
             var used = endpoint.Interfaces.Where(x => services.Contains(x.Value)).Aggregate(default(StoreRoles), (sum, x) => sum | GetRole(x.Key));
@@ -399,11 +414,9 @@ sealed class PersistenceRegistrations {
                 : StoreRoles.Reader | StoreRoles.Writer;
     }
 
-    void ValidateEndpoints(IServiceCollection services) {
-        var endpoints = GetDeclaredEndpoints(services);
-
+    void ValidateEndpoints(IServiceCollection services, Endpoint[] endpoints) {
         foreach (var key in _declaredKeys) {
-            if (endpoints.Any(x => x.Key == key)) continue;
+            if (endpoints.Any(x => x.Key == key && IsUsed(services, x))) continue;
 
             throw new PersistenceConfigurationException(
                 $"No event store, reader or writer is registered for {StoreEntry.GetDisplayName(key)}, which has persistence declarations. "
@@ -417,8 +430,9 @@ sealed class PersistenceRegistrations {
     /// The container uses the last registration of a service. If it isn't the one that supplies the bound endpoint,
     /// the operations would silently ignore the declarations.
     /// </summary>
-    void RejectDirectRegistrations(IServiceCollection services) {
-        foreach (var endpoint in GetDeclaredEndpoints(services)) {
+    void RejectDirectRegistrations(IServiceCollection services, Endpoint[] endpoints) {
+        // An endpoint that was removed still counts, because its interfaces can be replaced
+        foreach (var endpoint in endpoints.Where(x => _declaredKeys.Contains(x.Key))) {
             foreach (var type in endpoint.Interfaces.Keys) RejectDirectRegistration(endpoint.Key, type);
 
             // A function that returns a store interface also supplies that interface for the default store
@@ -449,7 +463,7 @@ sealed class PersistenceRegistrations {
     }
 
     // Interfaces have the registrations used when the endpoint was added
-    readonly record struct Endpoint(string? Key, Dictionary<Type, ServiceDescriptor> Interfaces, HeldStore? Held);
+    sealed record Endpoint(string? Key, Dictionary<Type, ServiceDescriptor> Interfaces, HeldStore? Held);
 
     readonly record struct ReplaceableRegistration(ServiceDescriptor Plain, ServiceDescriptor Bound, Action<IServiceCollection>? AddDependencies);
 }

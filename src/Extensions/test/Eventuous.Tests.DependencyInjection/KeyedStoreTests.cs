@@ -509,6 +509,21 @@ public class KeyedStoreTests {
     }
 
     [Test]
+    [Arguments(null)]
+    [Arguments(Retail)]
+    public void ArchiveStoreInterfaceIsRejected(string? key) {
+        var services = new ServiceCollection();
+
+        Should.Throw<InvalidOperationException>(() => {
+                if (key == null) services.AddEventStore<InMemoryEventStore, IEventReader>();
+                else services.AddEventStore<InMemoryEventStore, IEventReader>(key);
+            }
+        ).Message.ShouldContain(nameof(IEventReader));
+
+        services.ShouldBeEmpty();
+    }
+
+    [Test]
     [MatrixDataSource]
     public void NonSingletonStoreOfTheSameKeyIsRejected(
             [Matrix(true, false)] bool                                                  factory,
