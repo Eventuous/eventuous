@@ -124,6 +124,7 @@ public class Analyzer_Ev001_Tests {
     [Arguments("var note = new Note(new Money(cmd.Amount)); if (note.Price.Value <= 0) return []; return new object[] { new Deposited(note.Price) };", "new Deposited(note.Price)")]
     [Arguments("var notes = new List<Note>(); notes.Add(new Note(new Money(1))); if (!notes.Any()) return []; return new object[] { new Deposited(new(notes.Count)) };", "new Deposited(new(notes.Count))")]
     [Arguments("var events = new Dictionary<int, object>(); events[0] = new Deposited(new Money(5)); return events.Values;", "new Deposited(new Money(5))")]
+    [Arguments("var details = new Details(new()); if (details.Notes.Count == 0 || !details.Notes.Any()) return []; return new object[] { new Deposited(default) { Details = details } };", "new Deposited(default) { Details = details }")]
     [Arguments("var items = new Note[1]; items[0] = new Note(new Money(1)); var notes = new List<Note>(items); return new object[] { new Deposited(default) { Notes = notes } };", "new Deposited(default) { Notes = notes }")]
     [Arguments("var events = new List<object>(); events.Add(new Deposited(new Money(5))); return events;", "new Deposited(new Money(5))")]
     [Arguments("var events = new object[1]; events[0] = new Deposited(new Money(5)); return events;", "new Deposited(new Money(5))")]
@@ -227,7 +228,8 @@ public class Analyzer_Ev001_Tests {
 
              public readonly record struct Money(decimal Value);
              public record Note(Money Price);
-             public record Deposited(Money Amount) { public Money Fee { get; init; } public List<Note> Notes { get; init; } }
+             public record Deposited(Money Amount) { public Money Fee { get; init; } public List<Note> Notes { get; init; } public Details Details { get; init; } }
+             public record Details(List<Note> Notes);
              public record Lazy(Func<object[]> Create);
              public record Deposit(decimal Amount);
              public record AccountState : State<AccountState>;

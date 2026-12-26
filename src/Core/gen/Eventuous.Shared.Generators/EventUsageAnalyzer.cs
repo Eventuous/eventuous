@@ -401,13 +401,13 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
         };
 
     // Properties like Count or id.Value, and LINQ functions like Any and Count. The value itself doesn't go anywhere,
-    // but a property that returns a collection, such as Values of a dictionary, can supply its elements.
+    // but a property that returns a collection, such as Values of a dictionary, can supply its elements unless it's only read too.
     static bool IsOnlyRead(IOperation value) {
         while (value.Parent is IConversionOperation) value = value.Parent;
 
         return value.Parent switch {
             IPropertyReferenceOperation property                    => property.Instance == value && !property.Property.IsIndexer
-             && (property.Type?.SpecialType == SpecialType.System_String || !IsCollection(property.Type)),
+             && (property.Type?.SpecialType == SpecialType.System_String || !IsCollection(property.Type) || IsOnlyRead(property)),
             IArgumentOperation { Parent: IInvocationOperation call } => call.TargetMethod.ContainingType is { Name: "Enumerable" } type
              && IsInSystemNamespace(type)
              && call.Type?.SpecialType is SpecialType.System_Boolean or SpecialType.System_Int32,
