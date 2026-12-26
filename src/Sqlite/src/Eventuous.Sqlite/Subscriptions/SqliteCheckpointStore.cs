@@ -1,6 +1,7 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
+using Eventuous.Sql.Base.Subscriptions;
 using Eventuous.Subscriptions.Checkpoints;
 using Eventuous.Subscriptions.Logging;
 using Microsoft.Extensions.Logging;
@@ -43,8 +44,7 @@ public class SqliteCheckpointStore : ICheckpointStore {
             await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).NoContext();
 
             if (await reader.ReadAsync(cancellationToken).NoContext()) {
-                var hasPosition = !reader.IsDBNull(0);
-                checkpoint = hasPosition ? new(checkpointId, (ulong?)reader.GetInt64(0)) : Checkpoint.Empty(checkpointId);
+                checkpoint = StoredCheckpoint.ToCheckpoint(checkpointId, reader.IsDBNull(0) ? null : reader.GetInt64(0));
                 Logger.Current.CheckpointLoaded(this, checkpoint);
 
                 return checkpoint;
@@ -61,12 +61,12 @@ public class SqliteCheckpointStore : ICheckpointStore {
 
     /// <inheritdoc />
     public async ValueTask<Checkpoint> StoreCheckpoint(Checkpoint checkpoint, bool force, CancellationToken cancellationToken) {
-        if (checkpoint.Position == null) return checkpoint;
+        if (StoredCheckpoint.ToPosition(checkpoint) is not { } position) return checkpoint;
 
         await using var connection = await ConnectionFactory.GetConnection(_connectionString, cancellationToken).NoContext();
 
         await using var cmd = GetCheckpointCommand(connection, _storeCheckpointSql, checkpoint.Id)
-            .Add("@position", (long)checkpoint.Position);
+            .Add("@position", position);
 
         await cmd.ExecuteNonQueryAsync(cancellationToken).NoContext();
         Logger.Current.CheckpointStored(this, checkpoint, force);

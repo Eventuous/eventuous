@@ -1,6 +1,7 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
+using Eventuous.Sql.Base.Subscriptions;
 using Eventuous.Subscriptions.Checkpoints;
 using Eventuous.Subscriptions.Logging;
 using Microsoft.Extensions.Logging;
@@ -69,8 +70,7 @@ public class PostgresCheckpointStore : ICheckpointStore {
 
             if (!await reader.ReadAsync(cancellationToken).NoContext()) return (Checkpoint.Empty(checkpointId), false);
 
-            var hasPosition = !reader.IsDBNull(0);
-            checkpoint = hasPosition ? new(checkpointId, (ulong?)reader.GetInt64(0)) : Checkpoint.Empty(checkpointId);
+            checkpoint = StoredCheckpoint.ToCheckpoint(checkpointId, reader.IsDBNull(0) ? null : reader.GetInt64(0));
             Logger.Current.CheckpointLoaded(this, checkpoint);
 
             return (checkpoint, true);
@@ -79,12 +79,12 @@ public class PostgresCheckpointStore : ICheckpointStore {
 
     /// <inheritdoc />
     public async ValueTask<Checkpoint> StoreCheckpoint(Checkpoint checkpoint, bool force, CancellationToken cancellationToken) {
-        if (checkpoint.Position == null) return checkpoint;
+        if (StoredCheckpoint.ToPosition(checkpoint) is not { } position) return checkpoint;
 
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).NoContext();
 
         await using var cmd = GetCheckpointCommand(connection, _storeCheckpointSql, checkpoint.Id)
-            .Add("position", NpgsqlDbType.Bigint, (long)checkpoint.Position);
+            .Add("position", NpgsqlDbType.Bigint, position);
 
         await cmd.ExecuteNonQueryAsync(cancellationToken).NoContext();
         Logger.Current.CheckpointStored(this, checkpoint, force);
