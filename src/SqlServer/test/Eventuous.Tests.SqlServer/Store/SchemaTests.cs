@@ -113,4 +113,61 @@ public class SchemaTests(StoreFixture fixture) {
         var error = await Assert.ThrowsAsync<SqlException>(() => duplicate.ExecuteNonQueryAsync());
         await Assert.That(error!.Number).IsEqualTo(2601);
     }
+
+    /// <summary>
+    /// Runs the script without a transaction, as it can happen when the schema is deployed separately.
+    /// </summary>
+    [Test]
+    public async Task ShouldKeepStreamNameUniqueWhenUpgradeFails() {
+        var schema = new Schema(fixture.SchemaName);
+        await using var connection = new SqlConnection(fixture.Container.GetConnectionString());
+        await connection.OpenAsync();
+
+        await Execute(
+            $"""
+             DROP INDEX UQ_StreamName ON {schema.SchemaName}.Streams;
+             ALTER TABLE {schema.SchemaName}.Streams ADD CONSTRAINT UQ_StreamName UNIQUE NONCLUSTERED (StreamName);
+             """
+        );
+        await Execute("CREATE TRIGGER FailCreateIndex ON DATABASE FOR CREATE_INDEX AS THROW 50000, N'Index creation failed', 1;");
+
+        await using var stream = typeof(Schema).Assembly.GetManifestResourceStream(
+            typeof(Schema).Assembly.GetManifestResourceNames().Single(x => x.EndsWith("1_Schema.sql"))
+        );
+        using var reader = new StreamReader(stream!);
+        var       script = (await reader.ReadToEndAsync()).Replace("__schema__", schema.SchemaName);
+
+        var error = await Assert.ThrowsAsync<SqlException>(() => Execute(script));
+        await Assert.That(error!.Message).Contains("Index creation failed");
+        await Assert.That(await IsConstraint()).IsEqualTo(true);
+
+        await Execute("DROP TRIGGER FailCreateIndex ON DATABASE;");
+        await Execute(script);
+        await Assert.That(await IsConstraint()).IsEqualTo(false);
+
+        // The index is restored if an earlier upgrade removed the constraint and failed to create the index
+        await Execute($"DROP INDEX UQ_StreamName ON {schema.SchemaName}.Streams;");
+        await Execute(script);
+        await Assert.That(await IsConstraint()).IsEqualTo(false);
+
+        return;
+
+        async Task Execute(string sql) {
+            await using var command = new SqlCommand(sql, connection);
+            await command.ExecuteNonQueryAsync();
+        }
+
+        // Null when there is no unique index with this name
+        async Task<bool?> IsConstraint() {
+            await using var command = new SqlCommand(
+                $"""
+                 SELECT is_unique_constraint FROM sys.indexes
+                 WHERE object_id = OBJECT_ID('{schema.SchemaName}.Streams') AND name = N'UQ_StreamName' AND is_unique = 1;
+                 """,
+                connection
+            );
+
+            return (bool?)await command.ExecuteScalarAsync();
+        }
+    }
 }

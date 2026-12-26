@@ -5,6 +5,7 @@ using Eventuous.SqlServer.Subscriptions;
 using Eventuous.Sut.Domain;
 using Eventuous.Tests.Persistence.Base.Fixtures;
 using Eventuous.Tests.Subscriptions.Base;
+using Microsoft.Data.SqlClient;
 
 namespace Eventuous.Tests.SqlServer.Subscriptions;
 
@@ -20,6 +21,8 @@ public class StreamSubscriptionPaging() : SubscriptionTestBase(Fixture) {
 
     /// <summary>
     /// Reads a stream that takes several pages, the last one incomplete, and shares the table with another stream.
+    /// Two events on the boundary of the first page swap their stream positions, so their global order is different.
+    /// Reading in global order would move the checkpoint past the second of them and never deliver it.
     /// </summary>
     [Test]
     public async Task SqlServer_ShouldReadAllPagesInStreamOrder(CancellationToken cancellationToken) {
@@ -29,6 +32,21 @@ public class StreamSubscriptionPaging() : SubscriptionTestBase(Fixture) {
             expected.AddRange(await AppendBatch(Stream));
             await AppendBatch(new("other-stream"));
         }
+
+        await using (var connection = new SqlConnection(Fixture.ConnectionString)) {
+            await connection.OpenAsync(cancellationToken);
+            await using var swap = connection.CreateCommand();
+            swap.CommandText = $"""
+                                UPDATE m SET StreamPosition = {PageSize - 1 + PageSize} - m.StreamPosition
+                                FROM {Fixture.SchemaName}.Messages m
+                                INNER JOIN {Fixture.SchemaName}.Streams s ON s.StreamId = m.StreamId
+                                WHERE s.StreamName = @stream AND m.StreamPosition IN ({PageSize - 1}, {PageSize});
+                                """;
+            swap.Parameters.AddWithValue("@stream", Stream.ToString());
+            await Assert.That(await swap.ExecuteNonQueryAsync(cancellationToken)).IsEqualTo(2);
+        }
+
+        (expected[PageSize - 1], expected[PageSize]) = (expected[PageSize], expected[PageSize - 1]);
 
         await Fixture.StartSubscription();
 

@@ -16,16 +16,28 @@ IF OBJECT_ID('__schema__.Streams', 'U') IS NULL
         );
     END
 
--- Upgrade existing databases. Schema.CreateSchema runs this in a transaction, keeping uniqueness protected
--- while the constraint is replaced. Preserve the name used by check_stream's duplicate-key handling.
+-- Upgrade existing databases by replacing the UQ_StreamName constraint with a covering index. Preserve the name used by
+-- check_stream's duplicate-key handling. The transaction is for running this script on its own: a failure must not leave
+-- the table without a unique index. The lock makes concurrent upgrades wait, so that the checks below see the result of
+-- the first one.
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+
+EXEC sp_getapplock @Resource = N'__schema__.UQ_StreamName', @LockMode = 'Exclusive', @LockOwner = 'Transaction';
+
 IF EXISTS (
     SELECT 1 FROM sys.key_constraints
     WHERE parent_object_id = OBJECT_ID('__schema__.Streams') AND name = N'UQ_StreamName' AND type = 'UQ'
 )
-    BEGIN
-        ALTER TABLE __schema__.Streams DROP CONSTRAINT UQ_StreamName;
-        CREATE UNIQUE NONCLUSTERED INDEX UQ_StreamName ON __schema__.Streams (StreamName) INCLUDE ([Version]);
-    END
+    ALTER TABLE __schema__.Streams DROP CONSTRAINT UQ_StreamName;
+
+IF NOT EXISTS (
+    SELECT 1 FROM sys.indexes
+    WHERE object_id = OBJECT_ID('__schema__.Streams') AND name = N'UQ_StreamName'
+)
+    CREATE UNIQUE NONCLUSTERED INDEX UQ_StreamName ON __schema__.Streams (StreamName) INCLUDE ([Version]);
+
+COMMIT TRANSACTION;
 
 IF OBJECT_ID('__schema__.Messages', 'U') IS NULL
     BEGIN
