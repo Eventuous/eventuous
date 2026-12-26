@@ -17,6 +17,7 @@ public class Schema(string schema = Schema.DefaultSchema) {
     public readonly string CheckStream         = $"{schema}.check_stream";
     public readonly string StreamExists        = $"SELECT CAST(IIF(EXISTS(SELECT 1 FROM {schema}.Streams WHERE StreamName = (@name)), 1, 0) AS BIT)";
     public readonly string TruncateStream      = $"{schema}.truncate_stream";
+    public readonly string TryInsertTombstone  = $"{schema}.try_insert_tombstone";
     public readonly string GetCheckpointSql    = $"SELECT Position FROM {schema}.Checkpoints where Id=(@checkpointId)";
     public readonly string AddCheckpointSql    = $"INSERT INTO {schema}.Checkpoints (Id) VALUES ((@checkpointId))";
     public readonly string UpdateCheckpointSql = $"UPDATE {schema}.Checkpoints set Position=(@position) where Id=(@checkpointId)";
