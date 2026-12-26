@@ -4,6 +4,7 @@
     </ItemGroup>
     <ItemGroup>
       <ProjectReference Include="$(CoreRoot)\Eventuous.Domain\Eventuous.Domain.csproj" />
+      <ProjectReference Include="$(CoreRoot)\Eventuous.Serialization\Eventuous.Serialization.csproj" />
       <ProjectReference Include="$(CoreRoot)\\Eventuous.Shared\Eventuous.Shared.csproj" />
     </ItemGroup>
 </Project>
