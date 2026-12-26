@@ -136,7 +136,8 @@ public partial class KurrentDBEventStore : IEventStore {
                 Log.UnableToAppendEvents(stream, ex);
 
                 return new AppendToStreamException(s, ex);
-            }
+            },
+            cancellationToken
         );
 
         EventData ToEventData(NewStreamEvent streamEvent) {
@@ -193,7 +194,8 @@ public partial class KurrentDBEventStore : IEventStore {
                 Log.UnableToAppendEvents(s, ex);
 
                 return new AppendToStreamException(s, ex);
-            }
+            },
+            cancellationToken
         );
 
         // ReSharper disable once AsyncMethodWithoutAwait
@@ -281,6 +283,8 @@ public partial class KurrentDBEventStore : IEventStore {
                     throw new StreamNotFound(stream);
                 } catch (OperationCanceledException) {
                     throw;
+                } catch (Exception ex) when (cancellationToken.IsCancellationRequested) {
+                    throw new OperationCanceledException(ex.Message, ex, cancellationToken);
                 } catch (Exception ex) {
                     var (message, args) = getError();
                     // ReSharper disable once TemplateIsNotCompileTimeConstantProblem
@@ -335,7 +339,8 @@ public partial class KurrentDBEventStore : IEventStore {
             stream,
             expectedVersion.ExistingStream,
             () => new("Unable to truncate stream {Stream} at {Position}", stream, truncatePosition),
-            (s, ex) => new TruncateStreamException(s, ex)
+            (s, ex) => new TruncateStreamException(s, ex),
+            cancellationToken
         );
 
         // Returns false if the metadata changed after it was read
@@ -450,7 +455,8 @@ public partial class KurrentDBEventStore : IEventStore {
             stream,
             expectedVersion.ExistingStream,
             () => new("Unable to delete stream {Stream}", stream),
-            (s, ex) => new DeleteStreamException(s, ex)
+            (s, ex) => new DeleteStreamException(s, ex),
+            cancellationToken
         );
 
     async Task<T> TryExecute<T>(
@@ -458,7 +464,8 @@ public partial class KurrentDBEventStore : IEventStore {
             string                             stream,
             bool                               failIfNotFound,
             Func<ErrorInfo>                    getError,
-            Func<string, Exception, Exception> getException
+            Func<string, Exception, Exception> getException,
+            CancellationToken                  cancellationToken
         ) {
         try {
             return await func().NoContext();
@@ -468,14 +475,20 @@ public partial class KurrentDBEventStore : IEventStore {
             }
 
             throw new StreamNotFound(stream);
+        } catch (Exception ex) when (ex is not WrongExpectedVersionException && cancellationToken.IsCancellationRequested) {
+            // The client reports a cancelled call as RpcException or AggregateException, depending on the call type
+            if (ex is OperationCanceledException) throw;
+
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
         } catch (Exception ex) {
             var (message, args) = getError();
             // ReSharper disable once TemplateIsNotCompileTimeConstantProblem
 #pragma warning disable CA2254
             _logger.LogWarning(ex, message, args);
 #pragma warning restore CA2254
+            var exception = getException(stream, ex);
 
-            throw getException(stream, ex);
+            throw ex is WrongExpectedVersionException ? new OptimisticConcurrencyException(new StreamName(stream), ex) : exception;
         }
     }
 

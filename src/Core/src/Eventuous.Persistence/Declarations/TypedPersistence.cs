@@ -65,11 +65,7 @@ static class TypedPersistence {
 
         var stored = target.Profile == null ? events : [.. events.Zip(facts, (evt, fact) => evt with { Payload = target.Profile.Events.ToStored(fact) })];
 
-        try {
-            return await writer.AppendEvents(stream, expectedVersion, stored, cancellationToken).NoContext();
-        } catch (Exception e) when (e.InnerException?.Message.Contains("WrongExpectedVersion") == true) {
-            throw new OptimisticConcurrencyException(stream, e);
-        }
+        return await writer.AppendEvents(stream, expectedVersion, stored, cancellationToken).NoContext();
     }
 
     /// <summary>

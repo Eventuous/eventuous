@@ -29,4 +29,25 @@ public abstract class StoreOtherOpsTests<T> where T : StoreFixtureBase {
         var exists     = await _fixture.EventStore.StreamExists(streamName, cancellationToken);
         await Assert.That(exists).IsFalse();
     }
+
+    [Test]
+    [Category("Store")]
+    public async Task ShouldFailToTruncateOnWrongVersion(CancellationToken cancellationToken) {
+        var streamName = Helpers.GetStreamName();
+        await _fixture.AppendEvent(streamName, Helpers.CreateEvent(), ExpectedStreamVersion.NoStream);
+
+        await Assert.That(() => _fixture.EventStore.TruncateStream(streamName, new(0), new(3), cancellationToken)).Throws<OptimisticConcurrencyException>();
+    }
+
+    [Test]
+    [Category("Store")]
+    public async Task ShouldPropagateCancellationOnRead() {
+        var streamName = Helpers.GetStreamName();
+        await _fixture.AppendEvent(streamName, Helpers.CreateEvent(), ExpectedStreamVersion.NoStream);
+
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        await Assert.That(() => _fixture.EventStore.ReadStream(streamName, StreamReadPosition.Start, cancellationToken: cts.Token)!).Throws<OperationCanceledException>();
+    }
 }

@@ -37,7 +37,7 @@ public class AppendEvents(IntegrationFixture fixture) {
         evt = CreateEvent();
 
         var task = () => fixture.AppendEvent(stream, evt, ExpectedStreamVersion.NoStream, cancellationToken);
-        await task.ShouldThrowAsync<AppendToStreamException>();
+        await task.ShouldThrowAsync<OptimisticConcurrencyException>();
     }
 
     [Test]
@@ -50,6 +50,6 @@ public class AppendEvents(IntegrationFixture fixture) {
         evt = CreateEvent();
 
         var task = () => fixture.AppendEvent(stream, evt, new(3), cancellationToken);
-        await task.ShouldThrowAsync<AppendToStreamException>();
+        await task.ShouldThrowAsync<OptimisticConcurrencyException>();
     }
 }

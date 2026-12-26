@@ -89,11 +89,11 @@ public class SqliteStore : SqlEventStoreBase<SqliteConnection, SqliteTransaction
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).NoContext();
 
         try {
-            var result = await AppendToStream(connection, transaction, stream, expectedVersion, persistedEvents, cancellationToken);
+            var result = await AppendToStream(connection, transaction, stream, expectedVersion, persistedEvents, cancellationToken).NoContext();
             await transaction.CommitAsync(cancellationToken).NoContext();
 
             return result;
-        } catch (AppendToStreamException) {
+        } catch (OptimisticConcurrencyException) {
             await transaction.RollbackAsync(cancellationToken).NoContext();
 
             throw;
@@ -101,7 +101,9 @@ public class SqliteStore : SqlEventStoreBase<SqliteConnection, SqliteTransaction
             await transaction.RollbackAsync(cancellationToken).NoContext();
             PersistenceEventSource.Log.UnableToAppendEvents(stream, e);
 
-            throw IsConflict(e) ? new AppendToStreamException(stream, e) : e;
+            if (IsConflict(e)) throw new OptimisticConcurrencyException(stream, e);
+
+            throw;
         }
     }
 
@@ -119,13 +121,13 @@ public class SqliteStore : SqlEventStoreBase<SqliteConnection, SqliteTransaction
             foreach (var append in appends) {
                 var persistedEvents = append.Events.Where(x => x.Payload != null).Select(Convert).ToArray();
 
-                results[i++] = await AppendToStream(connection, transaction, append.StreamName, append.ExpectedVersion, persistedEvents, cancellationToken);
+                results[i++] = await AppendToStream(connection, transaction, append.StreamName, append.ExpectedVersion, persistedEvents, cancellationToken).NoContext();
             }
 
             await transaction.CommitAsync(cancellationToken).NoContext();
 
             return results;
-        } catch (AppendToStreamException) {
+        } catch (OptimisticConcurrencyException) {
             await transaction.RollbackAsync(cancellationToken).NoContext();
 
             throw;
@@ -134,7 +136,9 @@ public class SqliteStore : SqlEventStoreBase<SqliteConnection, SqliteTransaction
             var streamNames = string.Join(", ", appends.Select(a => a.StreamName.ToString()));
             PersistenceEventSource.Log.UnableToAppendEvents(streamNames, e);
 
-            throw IsConflict(e) ? new AppendToStreamException(streamNames, e) : e;
+            if (IsConflict(e)) throw new OptimisticConcurrencyException(new StreamName(streamNames), e);
+
+            throw;
         }
     }
 
@@ -172,7 +176,7 @@ public class SqliteStore : SqlEventStoreBase<SqliteConnection, SqliteTransaction
             currentVersion = reader.GetInt32(1);
         }
 
-        if (IsWrongVersion(expectedVersion, currentVersion)) throw new AppendToStreamException(stream, WrongVersion(expectedVersion, currentVersion));
+        if (IsWrongVersion(expectedVersion, currentVersion)) throw new OptimisticConcurrencyException(stream, WrongVersion(expectedVersion, currentVersion));
 
         // Insert events
         var  now                = DateTime.UtcNow.ToString("o");
@@ -246,7 +250,7 @@ public class SqliteStore : SqlEventStoreBase<SqliteConnection, SqliteTransaction
             : AppendEventsResult.NoOp;
 
         return IsWrongVersion(expectedVersion, result.NextExpectedVersion)
-            ? throw new AppendToStreamException(stream, WrongVersion(expectedVersion, result.NextExpectedVersion))
+            ? throw new OptimisticConcurrencyException(stream, WrongVersion(expectedVersion, result.NextExpectedVersion))
             : result;
     }
 
@@ -294,7 +298,7 @@ public class SqliteStore : SqlEventStoreBase<SqliteConnection, SqliteTransaction
         if (version == null && expectedVersion.ExistingStream) throw new StreamNotFound(stream);
 
         var currentVersion = version ?? ExpectedStreamVersion.NoStream.Value;
-        if (IsWrongVersion(expectedVersion, currentVersion)) throw new TruncateStreamException(stream, WrongVersion(expectedVersion, currentVersion));
+        if (IsWrongVersion(expectedVersion, currentVersion)) throw new OptimisticConcurrencyException(stream, WrongVersion(expectedVersion, currentVersion));
 
         await using var cmd = GetTruncateCommand(connection, stream, expectedVersion, truncatePosition);
         cmd.Transaction = transaction;

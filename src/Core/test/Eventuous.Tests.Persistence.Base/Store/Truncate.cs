@@ -48,8 +48,7 @@ public abstract class StoreTruncateTests<T> where T : StoreFixtureBase {
     public async Task ShouldNotTruncateOnWrongVersion(int position, CancellationToken cancellationToken) {
         var stream = await CreateStream();
 
-        // The exception type differs between stores
-        await Assert.That(() => _fixture.EventStore.TruncateStream(stream, new(position), new(1), cancellationToken)).Throws<Exception>();
+        await Assert.That(() => _fixture.EventStore.TruncateStream(stream, new(position), new(1), cancellationToken)).Throws<OptimisticConcurrencyException>();
         await Assert.That(await ReadRevisions(stream, cancellationToken)).IsEquivalentTo([0L, 1L, 2L, 3L, 4L]);
     }
 
