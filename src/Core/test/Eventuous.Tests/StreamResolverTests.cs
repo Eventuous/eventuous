@@ -137,8 +137,40 @@ public class StreamResolverTests {
         );
 
     [Test]
-    public async Task ShouldRejectEndpointOfAnotherCatalog()
-        => await AssertRejectedByAll(Accounts, Bind(StateOnly), null, "another persistence catalog", nameof(AccountState));
+    public async Task ShouldUseCatalogOfReader() {
+        var reader = Reader().WithPersistence(TwoStores, "business");
+
+        await AssertDeclared(StreamResolver.ForStream<AccountState>(null, reader, null, new("Legacy-42")), "Legacy-42", TwoStores, "business");
+        await AssertDeclared(StreamResolver.ForId<AccountState, AccountId>(null, reader, null, Id, null, UnexpectedLegacyName), "Ledger-42", TwoStores, "business");
+        await AssertDeclared(StreamResolver.ForDeclaredId<AccountState, AccountId>(null, reader, null, Id), "Ledger-42", TwoStores, "business");
+    }
+
+    [Test]
+    public async Task ShouldUseCatalogOfWriter() {
+        var writer = Writer().WithPersistence(TwoStores, "business");
+
+        await AssertDeclared(StreamResolver.ForStream<AccountState>(null, null, writer, new("Legacy-42")), "Legacy-42", TwoStores, "business");
+        await AssertDeclared(StreamResolver.ForId<AccountState, AccountId>(null, null, writer, Id, null, UnexpectedLegacyName), "Ledger-42", TwoStores, "business");
+        await AssertDeclared(StreamResolver.ForDeclaredId<AccountState, AccountId>(null, null, writer, Id), "Ledger-42", TwoStores, "business");
+    }
+
+    [Test]
+    public async Task ShouldRejectEndpointOfAnotherCatalog() {
+        await AssertRejectedByAll(Accounts, Bind(StateOnly), null, "another persistence catalog", nameof(AccountState));
+        await AssertRejectedByAll(Accounts, null, Bind(StateOnly), "another persistence catalog", nameof(AccountState));
+        await AssertRejectedByAll(null, Bind(Accounts), Bind(StateOnly), "another persistence catalog", nameof(AccountState));
+    }
+
+    [Test]
+    public async Task ShouldRejectEndpointOfAnotherCatalogForUnrelatedState() {
+        var store = Bind(StateOnly);
+
+        string[] expected = ["another persistence catalog", nameof(AccountLimitsState)];
+
+        await AssertRejected(() => StreamResolver.ForStream<AccountLimitsState>(Accounts, store, store, new("Legacy-42")), expected);
+        await AssertRejected(() => StreamResolver.ForId<AccountLimitsState, OtherId>(Accounts, store, store, new("42"), null, UnexpectedLegacyName), expected);
+        await AssertRejected(() => StreamResolver.ForDeclaredId<AccountLimitsState, OtherId>(Accounts, store, store, new("42")), expected);
+    }
 
     [Test]
     public async Task ShouldRejectStoreWithoutDeclaration() {
@@ -411,7 +443,7 @@ public class StreamResolverTests {
         await Assert.That(target.Profile).IsNull();
     }
 
-    static async Task AssertRejectedByAll(PersistenceCatalog catalog, IEventReader? reader, IEventWriter? writer, params string[] expected) {
+    static async Task AssertRejectedByAll(PersistenceCatalog? catalog, IEventReader? reader, IEventWriter? writer, params string[] expected) {
         await AssertRejected(() => StreamResolver.ForStream<AccountState>(catalog, reader, writer, new("Legacy-42")), expected);
         await AssertRejected(() => StreamResolver.ForId<AccountState, AccountId>(catalog, reader, writer, Id, null, UnexpectedLegacyName), expected);
         await AssertRejected(() => StreamResolver.ForDeclaredId<AccountState, AccountId>(catalog, reader, writer, Id), expected);
