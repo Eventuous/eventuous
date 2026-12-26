@@ -72,9 +72,10 @@ Invalid declarations cause `PersistenceConfigurationException`:
   - stored type names that conflict with another map or the type mapper;
   - states that handle unknown events;
   - a `StreamNameMap` in the container with a rule for an ID type that has a stream declaration;
-  - an event serializer that uses another type mapper, with other names for the stored types. Only the default serializers are checked, either the one registered as `IEventSerializer` or `EventSerializer.Default`;
+  - an event serializer that uses another type mapper, with other names for the stored types. Only the default serializers are checked, either the one registered as `IEventSerializer` or `EventSerializer.Default`. A registered serializer that singletons can't get, such as one that needs a scoped service, isn't checked;
   - a direct registration, such as `AddSingleton<IEventStore>(...)` or the obsolete `AddAggregateStore`, that is made after one of these methods and overrides an interface of a declared store. It would ignore the declarations, so remove it;
-  - another `PersistenceCatalog` registered in the container.
+  - another `PersistenceCatalog` registered in the container;
+  - declarations added after building the service provider that uses them.
 
 The registration order doesn't matter, but only stores registered with `AddEventStore`, `AddEventReaderWriter`, `AddEventReader` and `AddEventWriter` use the declarations. An interface they don't supply, such as `AddSingleton<IEventStore>(...)` next to `AddEventReaderWriter`, isn't bound or checked. The host fails to start if a store has declarations, with or without a key, but no store, reader or writer is registered for it with one of these methods.
 

@@ -103,7 +103,7 @@ public static class PersistenceRegistrationExtensions {
             );
         }
 
-        return registrations.Declare(key);
+        return registrations.Declare(services, key);
     }
 }
 
@@ -134,6 +134,7 @@ sealed class PersistenceRegistrations {
     // Registrations made before the first declaration
     readonly List<ReplaceableRegistration> _replaceable = [];
 
+    int                        _declarationCount;
     PersistenceCatalogBuilder? _builder;
     ServiceDescriptor?         _catalog;
 
@@ -299,10 +300,13 @@ sealed class PersistenceRegistrations {
         _replaceable.Clear();
     }
 
-    public LogicalStoreBuilder Declare(string? key) {
+    public LogicalStoreBuilder Declare(IServiceCollection services, string? key) {
         _builder ??= new();
         var store = _builder.Store(key);
         _declaredKeys.Add(key);
+        _declarationCount++;
+        // Each provider gets the declarations that existed when it was built
+        services.AddSingleton(new Declaration(key));
 
         return store;
     }
@@ -341,6 +345,7 @@ sealed class PersistenceRegistrations {
     DeclaredCatalog Build(IServiceProvider provider, IServiceCollection services) {
         // The collection can change after building the provider. Only what the provider has, and what is still in the collection, is trusted.
         var endpoints = provider.GetServices<Endpoint>().ToArray();
+        RejectLaterDeclarations(provider);
         ValidateEndpoints(services, endpoints);
         RejectDirectRegistrations(services, endpoints);
 
@@ -361,13 +366,12 @@ sealed class PersistenceRegistrations {
         IEventSerializer? GetSerializer() {
             try {
                 return provider.GetService<IEventSerializer>();
-            } catch (InvalidOperationException) when (IsScoped()) {
-                // The container validates scopes, so stores can't get this serializer
+            } catch (Exception) {
+                // Stores can't get this serializer either, for example, when it needs a scoped service.
+                // A store that uses it fails with the same error, and it doesn't matter for the others.
                 return null;
             }
         }
-
-        bool IsScoped() => ServiceCollectionExtensions.FindRegistration(services, null, typeof(IEventSerializer)) is { Lifetime: ServiceLifetime.Scoped };
 
         PersistenceCatalog CreateCatalog() {
             // One collection can have several providers, and each of them creates its own catalog
@@ -412,6 +416,18 @@ sealed class PersistenceRegistrations {
             => type == typeof(IEventReader) ? StoreRoles.Reader
                 : type == typeof(IEventWriter) ? StoreRoles.Writer
                 : StoreRoles.Reader | StoreRoles.Writer;
+    }
+
+    /// <summary>
+    /// All the providers of one collection share the declarations, so a provider built earlier would use the ones it doesn't have.
+    /// </summary>
+    void RejectLaterDeclarations(IServiceProvider provider) {
+        if (provider.GetServices<Declaration>().Count() == _declarationCount) return;
+
+        throw new PersistenceConfigurationException(
+            "The service provider doesn't have all the persistence declarations, because AddPersistence was called after building it, or for a copy of its service collection. "
+          + "Declare everything before building the provider"
+        );
     }
 
     void ValidateEndpoints(IServiceCollection services, Endpoint[] endpoints) {
@@ -464,6 +480,9 @@ sealed class PersistenceRegistrations {
 
     // Interfaces have the registrations used when the endpoint was added
     sealed record Endpoint(string? Key, Dictionary<Type, ServiceDescriptor> Interfaces, HeldStore? Held);
+
+    // Added by each call of AddPersistence
+    sealed record Declaration(string? Key);
 
     readonly record struct ReplaceableRegistration(ServiceDescriptor Plain, ServiceDescriptor Bound, Action<IServiceCollection>? AddDependencies);
 }

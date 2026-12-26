@@ -524,6 +524,23 @@ public class KeyedStoreTests {
     }
 
     [Test]
+    public void ArchiveInterfaceOfTheApplicationMustBeRegistered() {
+        var services = new ServiceCollection();
+
+        Should.Throw<InvalidOperationException>(() => services.AddEventStore<InMemoryEventStore, IArchiveReader>(Retail)).Message.ShouldContain(nameof(IArchiveReader));
+        services.ShouldBeEmpty();
+
+        services.AddKeyedSingleton<IArchiveReader, ArchiveReader>(Retail);
+        services.AddEventStore<InMemoryEventStore, IArchiveReader>(Retail);
+        using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
+        provider.GetRequiredKeyedService<IEventStore>(Retail).ShouldNotBeNull();
+    }
+
+    interface IArchiveReader : IEventReader;
+
+    class ArchiveReader : InMemoryEventStore, IArchiveReader;
+
+    [Test]
     [MatrixDataSource]
     public void NonSingletonStoreOfTheSameKeyIsRejected(
             [Matrix(true, false)] bool                                                  factory,

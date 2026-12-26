@@ -94,9 +94,9 @@ public static class StoreWithArchiveRegistrations {
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TArchiveStore>(IServiceCollection services, string? key)
         where THotStore : class, IEventStore
         where TArchiveStore : class, IEventReader {
-        // The container can't create an interface, and registering it would also conflict with the tiered store
+        // The container can't create an interface, but the application can register its own one. Store interfaces would also conflict with the tiered store.
         foreach (var type in new[] { typeof(THotStore), typeof(TArchiveStore) }) {
-            if (StoreInterfaces.Contains(type)) throw new InvalidOperationException($"Can't create {type}. Use the type that implements it, or the overload with functions.");
+            if (StoreInterfaces.Contains(type) || type.IsAbstract && FindRegistration(services, key, type) == null) throw new InvalidOperationException($"Can't create {type}. Use the type that implements it, or the overload with functions.");
         }
 
         EnsureNotRegistered(services, key, typeof(TieredEventStore), StoreInterfaces);

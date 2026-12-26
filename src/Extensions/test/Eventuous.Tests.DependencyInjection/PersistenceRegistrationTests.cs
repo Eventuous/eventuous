@@ -452,6 +452,22 @@ public class PersistenceRegistrationTests {
     }
 
     [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ProviderWithoutLaterDeclarationsFails(bool tracing) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       services    = new ServiceCollection().AddEventStore<InMemoryEventStore>();
+        services.AddPersistence();
+        await using var before = Build(services);
+
+        Declare(services);
+        await using var after = Build(services);
+
+        Should.Throw<PersistenceConfigurationException>(() => before.GetRequiredService<IEventStore>()).Message.ShouldContain("AddPersistence was called after building it");
+        after.GetRequiredService<IEventStore>().ShouldNotBeNull();
+    }
+
+    [Test]
     [MatrixDataSource]
     public async Task ReplacedReaderOrWriterIsRejected([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool reader) {
         using var diagnostics = new DiagnosticsSetting(tracing);
@@ -541,6 +557,17 @@ public class PersistenceRegistrationTests {
         await using var provider = Build(services);
 
         provider.GetRequiredService<IEventStore>().ShouldNotBeNull();
+    }
+
+    [Test]
+    public async Task SerializerWithScopedDependencyIsAccepted() {
+        var services = Declare(new ServiceCollection()).AddEventStore<InMemoryEventStore>();
+        services.AddScoped<Tenant>().AddTransient<IEventSerializer, TenantSerializer>();
+        await using var provider = Build(services);
+        await using var scope    = provider.CreateAsyncScope();
+
+        provider.GetRequiredService<IEventStore>().ShouldNotBeNull();
+        scope.ServiceProvider.GetRequiredService<IEventSerializer>().ShouldBeOfType<TenantSerializer>();
     }
 
     [Test]
@@ -1117,6 +1144,12 @@ public class PersistenceRegistrationTests {
     }
 
     record OtherId(string Value) : Id(Value);
+
+    class Tenant;
+
+    class TenantSerializer(Tenant tenant) : AsyncDisposableSerializer {
+        public Tenant Tenant { get; } = tenant;
+    }
 
     class AsyncDisposableSerializer : IEventSerializer, IAsyncDisposable {
         public string ContentType => "none";
