@@ -128,6 +128,8 @@ services.AddPersistence("retail").Stream<AccountId>("Account", AccountEvents.Map
 
 Get them as `[FromKeyedServices("retail")] IEventReader` and `[FromKeyedServices("retail")] IEventWriter`. There is no `IEventStore` for such a key. A missing reader or writer is never taken from another store.
 
+When there are declarations, a store can't be composed from the interfaces of another store, because they are already bound to the declarations of that store. For example, `AddEventStore(sp => new TieredEventStore(sp.GetRequiredKeyedService<IEventStore>("hot"), ...))` fails when the store is resolved. Compose it from the concrete types instead, such as `sp.GetRequiredKeyedService<HotStore>("hot")`.
+
 ## Move functional services from `GetStream` to `GetId`
 
 The `GetStream(id)` helper of `CommandService<TState>` makes the stream name from the state type, and ignores the declared name. The analyzer reports it as `EVTC003` when the same project declares a stream for the state:
