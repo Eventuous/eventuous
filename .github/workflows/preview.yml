@@ -55,7 +55,13 @@ jobs:
         with:
           user: ${{ secrets.NUGET_USER }}
       -
+        # On a tagged commit, MinVer produces the release version, which only the publish workflow should push
         name: Create and push NuGet package
         run: |
+          tags=$(git tag --points-at HEAD)
+          if [ -n "$tags" ]; then
+            echo "::notice::Skipped the preview packages because the commit is tagged: $tags"
+            exit 0
+          fi
           dotnet pack -c Release -o nuget -p:IncludeSymbols=true -p:SymbolPackageFormat=snupkg
           dotnet nuget push nuget/**/*.nupkg --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
