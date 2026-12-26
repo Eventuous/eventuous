@@ -50,3 +50,6 @@
 *.dll binary
 *.exe binary
 *.pdb binary
+
+# Generated: collapsed in pull request diffs
+qodana.sarif.json linguist-generated
