@@ -47,7 +47,7 @@ public abstract class StoreAppendTests<T> where T : StoreFixtureBase {
 
         evt = Helpers.CreateEvent();
 
-        await Assert.That(() => _fixture.AppendEvent(stream, evt, ExpectedStreamVersion.NoStream)!).Throws<AppendToStreamException>();
+        await Assert.That(() => _fixture.AppendEvent(stream, evt, ExpectedStreamVersion.NoStream)!).Throws<OptimisticConcurrencyException>();
     }
 
     [Test]
@@ -60,7 +60,7 @@ public abstract class StoreAppendTests<T> where T : StoreFixtureBase {
 
         evt = Helpers.CreateEvent();
 
-        await Assert.That(() => _fixture.AppendEvent(stream, evt, new(3))!).Throws<AppendToStreamException>();
+        await Assert.That(() => _fixture.AppendEvent(stream, evt, new(3))!).Throws<OptimisticConcurrencyException>();
     }
 
     [Test]
@@ -74,6 +74,49 @@ public abstract class StoreAppendTests<T> where T : StoreFixtureBase {
         evt = Helpers.CreateEvent();
 
         await Assert.That(() => _fixture.StoreChanges(stream, evt, new(3))!).Throws<OptimisticConcurrencyException>();
+    }
+
+    [Test]
+    [Category("Store")]
+    public async Task ShouldFailOnExpectedVersionOfMissingStream() {
+        var evt    = Helpers.CreateEvent();
+        var stream = Helpers.GetStreamName();
+
+        await Assert.That(() => _fixture.AppendEvent(stream, evt, new(3))!).Throws<OptimisticConcurrencyException>();
+    }
+
+    [Test]
+    [Category("Store")]
+    public async Task ShouldFailOnWrongVersionInOneOfMultipleStreams(CancellationToken cancellationToken) {
+        var stream1 = Helpers.GetStreamName();
+        var stream2 = Helpers.GetStreamName();
+
+        await _fixture.AppendEvent(stream2, Helpers.CreateEvent(), ExpectedStreamVersion.NoStream);
+
+        await Assert.That(() => _fixture.AppendEventsToMultipleStreams(
+                [
+                    new(stream1, ExpectedStreamVersion.NoStream, [new(Guid.NewGuid(), Helpers.CreateEvent(), new())]),
+                    new(stream2, new(3), [new(Guid.NewGuid(), Helpers.CreateEvent(), new())]),
+                ]
+            )!
+        ).Throws<OptimisticConcurrencyException>();
+
+        await Assert.That(await _fixture.EventStore.StreamExists(stream1, cancellationToken)).IsFalse();
+    }
+
+    [Test]
+    [Category("Store")]
+    public async Task ShouldPropagateCancellationOnAppend() {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        await Assert.That(() => _fixture.EventStore.AppendEvents(
+                Helpers.GetStreamName(),
+                ExpectedStreamVersion.NoStream,
+                [new(Guid.NewGuid(), Helpers.CreateEvent(), new())],
+                cts.Token
+            )!
+        ).Throws<OperationCanceledException>();
     }
 
     [Test]
@@ -163,7 +206,7 @@ public abstract class StoreAppendTests<T> where T : StoreFixtureBase {
             await _fixture.AppendEvent(stream, Helpers.CreateEvent(), version);
 
             return true;
-        } catch (AppendToStreamException) {
+        } catch (OptimisticConcurrencyException) {
             return false;
         }
     }

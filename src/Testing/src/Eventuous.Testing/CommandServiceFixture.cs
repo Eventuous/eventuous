@@ -229,7 +229,7 @@ public class CommandServiceFixture<TState> : IServiceFixtureGiven<TState>, IServ
                 throw new ShouldAssertException("Expected the result to be Error, but it was Ok");
             }
 
-            error.Exception.ShouldBeOfType<T>();
+            error.Exception.ShouldBeAssignableTo<T>();
 
             assert?.Invoke((T)error.Exception);
 

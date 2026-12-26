@@ -30,21 +30,13 @@ public static class StoreFunctions {
 
             if (changes.Count == 0) return AppendEventsResult.NoOp;
 
-            try {
-                var result = await eventWriter.AppendEvents(
-                        streamName,
-                        expectedStreamVersion,
-                        [.. changes.Select(ToStreamEvent)],
-                        cancellationToken
-                    )
-                    .NoContext();
-
-                return result;
-            } catch (Exception e) {
-                throw e.InnerException?.Message.Contains("WrongExpectedVersion") == true
-                    ? new OptimisticConcurrencyException(streamName, e)
-                    : e;
-            }
+            return await eventWriter.AppendEvents(
+                    streamName,
+                    expectedStreamVersion,
+                    [.. changes.Select(ToStreamEvent)],
+                    cancellationToken
+                )
+                .NoContext();
 
             NewStreamEvent ToStreamEvent(object evt) {
                 var streamEvent = new NewStreamEvent(Guid.NewGuid(), evt, new());
@@ -72,13 +64,7 @@ public static class StoreFunctions {
                 )
                 .ToArray();
 
-            try {
-                return await eventWriter.AppendEvents(appends, cancellationToken).NoContext();
-            } catch (Exception e) {
-                throw e.InnerException?.Message.Contains("WrongExpectedVersion") == true
-                    ? new OptimisticConcurrencyException(new(string.Join(", ", streams.Select(s => s.StreamName.ToString()))), e)
-                    : e;
-            }
+            return await eventWriter.AppendEvents(appends, cancellationToken).NoContext();
 
             static NewStreamEvent ToStreamEvent(object evt, AmendEvent? amendEvent) {
                 var streamEvent = new NewStreamEvent(Guid.NewGuid(), evt, new());

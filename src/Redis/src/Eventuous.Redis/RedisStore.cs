@@ -175,7 +175,7 @@ public class RedisStore : IEventReader, IEventWriter {
         } catch (Exception e) when (e.Message.Contains("WrongExpectedVersion")) {
             Log.UnableToAppendEvents(stream, e);
 
-            throw new AppendToStreamException(stream, e);
+            throw new OptimisticConcurrencyException(stream, e);
         }
 
         object[] ConvertStreamEvent(NewStreamEvent evt) {

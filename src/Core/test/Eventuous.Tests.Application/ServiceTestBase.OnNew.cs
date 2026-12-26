@@ -30,7 +30,7 @@ public abstract partial class ServiceTestBase {
             .ForService(() => CreateService(), Store)
             .Given(cmd.BookingId, seed)
             .When(cmd)
-            .Then(result => result.ResultIsError<WrongVersion>());
+            .Then(result => result.ResultIsError<OptimisticConcurrencyException>());
     }
 
     [Test]

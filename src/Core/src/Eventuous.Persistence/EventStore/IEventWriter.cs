@@ -13,6 +13,8 @@ public interface IEventWriter {
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>Append result, which contains the global position of the last written event,
     /// as well as the next stream version</returns>
+    /// <exception cref="OptimisticConcurrencyException">Implementations must throw it when the stream version doesn't match
+    /// <paramref name="expectedVersion"/>. Command services only recognise a version conflict by this exception type.</exception>
     Task<AppendEventsResult> AppendEvents(
             StreamName                          stream,
             ExpectedStreamVersion               expectedVersion,
@@ -28,6 +30,8 @@ public interface IEventWriter {
     /// <param name="appends">Collection of stream appends to perform</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>Array of append results, one per stream in the same order as input</returns>
+    /// <exception cref="OptimisticConcurrencyException">Implementations must throw it when the version of any stream doesn't match
+    /// the expected version</exception>
     async Task<AppendEventsResult[]> AppendEvents(IReadOnlyCollection<NewStreamAppend> appends, CancellationToken cancellationToken) {
         var results = new AppendEventsResult[appends.Count];
         var i       = 0;

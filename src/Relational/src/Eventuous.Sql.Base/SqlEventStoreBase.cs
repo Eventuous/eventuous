@@ -142,6 +142,11 @@ public abstract class SqlEventStoreBase<TConnection, TTransaction>(IEventSeriali
             var result = reader.ReadEvents(cancellationToken);
 
             return await result.Select(ToStreamEvent).ToArrayAsync(cancellationToken).NoContext();
+        } catch (OperationCanceledException) {
+            throw;
+        } catch (Exception e) when (cancellationToken.IsCancellationRequested) {
+            // Not all drivers report a cancelled command as OperationCanceledException
+            throw new OperationCanceledException(e.Message, e, cancellationToken);
         } catch (Exception e) {
             if (IsStreamNotFound(e)) throw new StreamNotFound(stream);
 
@@ -191,7 +196,9 @@ public abstract class SqlEventStoreBase<TConnection, TTransaction>(IEventSeriali
             await transaction.RollbackAsync(cancellationToken).NoContext();
             PersistenceEventSource.Log.UnableToAppendEvents(stream, e);
 
-            throw IsConflict(e) ? new AppendToStreamException(stream, e) : e;
+            if (IsAppendConflict(e)) throw new OptimisticConcurrencyException(stream, e);
+
+            throw;
         }
 
         NewPersistedEvent Convert(NewStreamEvent evt) {
@@ -234,7 +241,9 @@ public abstract class SqlEventStoreBase<TConnection, TTransaction>(IEventSeriali
             var streamNames = string.Join(", ", appends.Select(a => a.StreamName.ToString()));
             PersistenceEventSource.Log.UnableToAppendEvents(streamNames, e);
 
-            throw IsConflict(e) ? new AppendToStreamException(streamNames, e) : e;
+            if (IsAppendConflict(e)) throw new OptimisticConcurrencyException(new StreamName(streamNames), e);
+
+            throw;
         }
 
         NewPersistedEvent Convert(NewStreamEvent evt) {
@@ -276,6 +285,9 @@ public abstract class SqlEventStoreBase<TConnection, TTransaction>(IEventSeriali
     /// <returns></returns>
     protected abstract bool IsConflict(Exception exception);
 
+    // The database only reports a missing stream on append when a specific version was expected, so it's a conflict too
+    bool IsAppendConflict(Exception exception) => IsConflict(exception) || IsStreamNotFound(exception);
+
     /// <inheritdoc />
     public virtual async Task TruncateStream(
             StreamName             stream,
@@ -286,7 +298,11 @@ public abstract class SqlEventStoreBase<TConnection, TTransaction>(IEventSeriali
         await using var connection = await OpenConnection(cancellationToken).NoContext();
         await using var cmd        = GetTruncateCommand(connection, stream, expectedVersion, truncatePosition);
 
-        await cmd.ExecuteScalarAsync(cancellationToken).NoContext();
+        try {
+            await cmd.ExecuteScalarAsync(cancellationToken).NoContext();
+        } catch (Exception e) when (IsConflict(e)) {
+            throw new OptimisticConcurrencyException(stream, e);
+        }
     }
 }
 

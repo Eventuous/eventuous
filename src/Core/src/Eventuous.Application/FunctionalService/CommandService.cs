@@ -101,7 +101,7 @@ public abstract class CommandService<TState>(IEventReader reader, IEventWriter w
             Log.CommandHandled<TCommand>();
 
             return Result<TState>.FromSuccess(newState, changes, storeResult.GlobalPosition);
-        } catch (Exception e) {
+        } catch (Exception e) when (e is not OperationCanceledException) {
             Log.ErrorHandlingCommand<TCommand>(e);
 
             return Result<TState>.FromError(e, $"Error handling command {typeof(TCommand).Name}");

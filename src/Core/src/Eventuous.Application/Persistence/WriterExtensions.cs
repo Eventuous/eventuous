@@ -10,19 +10,13 @@ static class WriterExtensions {
 
             if (append.Events.Length == 0) return AppendEventsResult.NoOp;
 
-            try {
-                return await writer.AppendEvents(
-                        append.StreamName,
-                        append.ExpectedVersion,
-                        [.. append.Events.Select(ToStreamEvent)],
-                        cancellationToken
-                    )
-                    .NoContext();
-            } catch (Exception e) {
-                throw e.InnerException?.Message.Contains("WrongExpectedVersion") == true
-                    ? new OptimisticConcurrencyException(append.StreamName, e)
-                    : e;
-            }
+            return await writer.AppendEvents(
+                    append.StreamName,
+                    append.ExpectedVersion,
+                    [.. append.Events.Select(ToStreamEvent)],
+                    cancellationToken
+                )
+                .NoContext();
 
             NewStreamEvent ToStreamEvent(ProposedEvent evt) {
                 var streamEvent = new NewStreamEvent(Guid.NewGuid(), evt.Data, evt.Metadata);
@@ -50,13 +44,7 @@ static class WriterExtensions {
                 )
                 .ToArray();
 
-            try {
-                return await writer.AppendEvents(streamAppends, cancellationToken).NoContext();
-            } catch (Exception e) {
-                throw e.InnerException?.Message.Contains("WrongExpectedVersion") == true
-                    ? new OptimisticConcurrencyException(new(string.Join(", ", appends.Select(a => a.StreamName.ToString()))), e)
-                    : e;
-            }
+            return await writer.AppendEvents(streamAppends, cancellationToken).NoContext();
 
             static NewStreamEvent ToStreamEvent(ProposedEvent evt, AmendEvent? amendEvent) {
                 var streamEvent = new NewStreamEvent(Guid.NewGuid(), evt.Data, evt.Metadata);

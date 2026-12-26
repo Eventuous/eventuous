@@ -97,7 +97,7 @@ public abstract partial class CommandService<[DynamicallyAccessedMembers(Dynamic
             Log.CommandHandled<TCommand>();
 
             return Result<TState>.FromSuccess(result.State, changes, storeResult.GlobalPosition);
-        } catch (Exception e) {
+        } catch (Exception e) when (e is not OperationCanceledException) {
             Log.ErrorHandlingCommand<TCommand>(e);
 
             return Result<TState>.FromError(e, $"Error handling command {typeof(TCommand).Name}");
