@@ -11,16 +11,18 @@ Let an application change a domain event from a decimal amount to a `Money` valu
 while keeping every existing stream readable. Give projections the option to consume the
 same domain event across all stored versions. Keep `Apply` and `State.When` in domain terms.
 
-Two declarations answer different questions.
+Three declarations answer different questions.
 
 * An **event map** declares the stored names and shapes, the current writer and the readers
   for historical versions. A command handler and a subscription can share it.
-* A **persistence profile** selects an event map for a state and declares where replay
-  can start. A business event such as `PeriodOpened` might already carry all the state a
-  decision needs. A generated snapshot can do the same for a model without that event.
+* A **stream description** declares how an identity maps to a physical stream, where
+  replay can start for a given state and when and where to save snapshots.
+* A **retention policy** declares when committed business events allow the host to
+  archive or remove history.
 
-Both are optional. Existing applications keep their current type registrations, full
-replay and append behavior. Retention requires a separate decision.
+`AddPersistence` binds an event map and an optional stream description to a state.
+Together they form its persistence profile. Retention is a separate opt-in. Existing
+applications keep their type registrations, stream names, full replay and append behavior.
 
 ## An event map for a single-currency account
 
@@ -33,6 +35,7 @@ public readonly record struct Money(decimal Value) {
     public static Money operator +(Money a, Money b) => new(a.Value + b.Value);
 }
 
+public record AccountId(string Value) : Id(Value);
 public record Deposited(Money Amount);
 public record DayClosed;
 public record PeriodOpened(decimal OpeningAmount);
@@ -112,8 +115,8 @@ subscription.UseEventMap(accountEvents);
 ```
 
 Both versions now reach `On<Deposited>`. Another subscription can still handle
-`DepositV1` and `DepositV2` separately. The mapped subscription consumes the same
-history and never inherits a state's replay or retention settings.
+`DepositV1` and `DepositV2` separately. The mapped subscription keeps its own stream
+selection and consumes the same history. It inherits no snapshot or retention settings.
 
 Apply the map once after deserialization and before
 [`DefaultConsumer`](../../src/Core/src/Eventuous.Subscriptions/Consumers/DefaultConsumer.cs)
@@ -177,14 +180,34 @@ For static JSON serialization, include each stored type in the application's
 
 ## State-specific persistence
 
-To shorten replay, replace the `AddPersistence` call above with this one.
+### Stream descriptions
+
+An account's stream name is part of its persistence contract. Renaming the aggregate
+to `BankAccount` should leave account 42 at `Account-42`. To declare the prefix and
+keep full replay, replace the `AddPersistence` call above with this one.
 
 ```csharp
-services.AddPersistence<AccountState>(accountEvents, p => {
-    p.ReplayFrom<PeriodOpened>();
-    p.Snapshot<BalanceBroughtForward>(s => new(s.Balance))
-        .Every(100).OrAfter<DayClosed>()
-        .InSameStream();
+services.AddPersistence<AccountState, AccountId>(accountEvents, stream => {
+    stream.Name("Account");
+});
+```
+
+`Name("Account")` is shorthand for `Name(id => new($"Account-{id.Value}"))`. The
+function form returns a `StreamName` and can reproduce an existing naming convention.
+Changing the rule redirects future reads and writes. It leaves existing streams in
+place, so check that IDs still resolve to their original names before switching.
+
+The same declaration can also describe how to restore the balance and when to save it.
+
+```csharp
+services.AddPersistence<AccountState, AccountId>(accountEvents, stream => {
+    stream.Name(id => new($"Account-{id.Value}"));
+    stream.ReplayFrom<PeriodOpened>();
+
+    stream.Snapshot<BalanceBroughtForward>(s => new(s.Balance))
+        .Every(100)
+        .OrAfter<DayClosed>()
+        .InSeparateStream(source => new($"BalanceSnapshots-{source}"));
 });
 ```
 
@@ -192,6 +215,49 @@ services.AddPersistence<AccountState>(accountEvents, p => {
 from empty. It stays visible to projections and needs no extra write. `Snapshot<E>`
 generates an event from the final state when due. Its type is reserved for that purpose.
 Both go through the ordinary event map and `State.When`.
+
+The placement function receives the resolved source name. For `Account-42` it yields
+`BalanceSnapshots-Account-42`. Use `.InSameStream()` instead to append the snapshot
+with the business events. Either way, replay points and snapshots belong to a particular
+state reading that stream. A `FraudDetectionState` reading `Account-42` can use the same
+event map and still replay every deposit, including those before `PeriodOpened`.
+
+### Resolving a stream
+
+Today three conventions happen to agree for `Account`, `AccountState` and `AccountId`.
+Renaming the aggregate alone makes the difference visible.
+
+| Caller | Default prefix | After renaming the aggregate to `BankAccount` |
+| --- | --- | --- |
+| [Aggregate command](../../src/Core/src/Eventuous.Persistence/StreamNameFactory.cs) | Aggregate type | `BankAccount-42` |
+| [Functional `GetStream(string)` helper](../../src/Core/src/Eventuous.Application/FunctionalService/CommandService.cs) | [State type without `State`](../../src/Core/src/Eventuous.Shared/Store/StreamName.cs) | `Account-42` |
+| `LoadState` with an empty [`StreamNameMap`](../../src/Core/src/Eventuous.Persistence/StreamNameMap.cs) | ID type without `Id` | `Account-42` |
+
+Aggregate commands already supply an ID. Add `GetId` and `GetIdAsync` alongside
+[`GetStream` and `GetStreamAsync`](../../src/Core/src/Eventuous.Application/FunctionalService/CommandHandlerBuilder.cs)
+so a functional command can supply the same ID.
+
+```csharp
+// In a CommandService<AccountState> handling Deposit(string AccountId, Money Amount)
+On<Deposit>()
+    .InState(ExpectedState.Existing)
+    .GetId(cmd => new AccountId(cmd.AccountId))
+    .Act((_, _, cmd) => [new Deposited(cmd.Amount)]);
+```
+
+* **Given an ID**, apply the declared name for the selected store and state. Both
+  command styles and the ID overloads of `LoadAggregate`, `LoadState` and `StoreAggregate`
+  use the same rule. The new functional `GetId` path and a new
+  `store.LoadState<AccountState, AccountId>(id)` overload require a matching description.
+  Reject a mismatched ID type before accessing the store.
+* **Given a physical name**, use it verbatim. This covers `GetStream`, `GetStreamAsync`
+  and direct overloads taking a `StreamName`. The state's event map, replay rules and
+  snapshot placement still apply. For example, an explicit `Legacy-42` uses
+  `BalanceSnapshots-Legacy-42`.
+* **Without a declared name**, keep existing `StreamNameMap` registrations and defaults.
+  Use `AddPersistence<TState>` to configure mapping, replay and snapshots while keeping
+  those conventions. `AddPersistence<TState, TId>` requires a `Name` rule. It takes
+  precedence over the legacy map for that store and state only.
 
 ### Events that stay local
 
@@ -214,10 +280,17 @@ and [`Eventuous.Subscriptions`](../../src/Core/src/Eventuous.Subscriptions/Event
 already reference. Creating a map has no global side effects. Register its stored types
 when binding it to a serializer. Only the host selects which maps are active.
 
-Keep typed load and commit in `Eventuous.Persistence`. Freeze one profile per configured store and
-state. Bind it to the resolved reader and writer outside tracing or tiering. A non-DI caller or
-custom resolver can use `store.WithPersistence(profile)`. Check that reader and writer agree.
-Raw `ReadEvents` and `AppendEvents` keep working with stored contracts.
+Keep stream resolution, typed load and commit in `Eventuous.Persistence`. Freeze one profile
+per configured store and state. Reject competing descriptions or blank prefixes at startup.
+Bind the profile to the resolved reader and writer outside tracing or tiering. A non-DI
+caller or custom resolver can use `store.WithPersistence(profile)`. Raw `ReadEvents` and
+`AppendEvents` keep working with physical names and stored contracts.
+
+Resolve the source name once per command after selecting the store, including for a new
+stream. Carry it through load, append and snapshot operations. Check that the writer
+agrees with the reader's profile before appending. A custom naming function must be
+deterministic. Reject an empty result or a separate snapshot name equal to the source
+before any write.
 
 | Possible seam | What the caller gets | Cost |
 | --- | --- | --- |
@@ -291,16 +364,20 @@ that value. A later snapshot refresh without new events uses the loaded revision
 
 * **Same stream.** Scan backwards to the newest compatible replay point, include it, then
   fold forward. Move to the oldest returned revision minus one, stopping at zero or an empty
-  page. Mark technical records in metadata so consumers can skip them and still advance
+  page. Mark generated snapshots in metadata and reserve a distinct snapshot contract
+  for each model sharing the stream. Other models skip them during the fold but still
+  observe the physical head. Consumers can skip technical records and still advance
   checkpoints. All-stream consumers can also see separate snapshot streams. Retain decoders
   for old in-stream snapshots wherever the provider deserializes before exposing metadata.
 * **Separate stream or mutable store.** Share `ReadLatest` and `WriteIfNewer` semantics.
   Key by store/tenant, stream identity and model, including a generation if names can be
-  reused. Read contract, payload and covered revision atomically. Verify the snapshot
-  belongs to the source stream and does not outrun its head. Replay forward from the
-  covered revision plus one. An empty tail preserves the covered revision. Ignore writes
-  at the same or an older revision. For a separate stream, compare covered revisions and append conditionally against
-  the observed snapshot stream revision. Re-read on conflict. Do not assume
+  reused. Give each model its own snapshot stream when several models snapshot the same
+  source. Read contract, payload and covered revision atomically. Verify the snapshot
+  belongs to the source and model and does not outrun the source head. Replay forward
+  from the covered revision plus one. An empty tail preserves the covered revision.
+  Ignore writes at the same or an older revision. For a separate stream, compare covered
+  revisions and append conditionally against the observed snapshot stream revision.
+  Re-read on conflict. Do not assume
   [multi-stream append](../../src/Core/src/Eventuous.Persistence/EventStore/IEventWriter.cs) is atomic.
 * **Failure.** A rejected business append produces no snapshot. After a successful append,
   a failed external snapshot write is observable and independently retryable. The command
@@ -331,7 +408,7 @@ A disposable snapshot never authorizes truncation.
 
 ## Scope and verification
 
-The first implementation can deliver explicit names and upcasting with full replay
+The first implementation can deliver explicit event and stream names and upcasting with full replay
 through both command styles and the direct extensions. Subscription mapping can ship
 independently. Start snapshot support with `ReplayFrom` and the same-stream reader,
 then add generated snapshots and separate storage. Each step leaves retention opt-in.
@@ -343,6 +420,13 @@ coexistence with attributes. Analyzer tests should split usage and registration 
 files, exercise separate host and domain assemblies, and catch a read-only mapping used
 for writes. Feed the same stream to mapped and raw subscriptions. Assert payload types,
 original message identity, failure handling and checkpoint progression.
+
+Write through an aggregate named `BankAccount`, handle a functional command by
+`AccountId` and reload through both direct extensions. Assert that all use `Account-42`
+under both forms of `Name`. Cover legacy defaults and custom maps, explicit stream names,
+conflicting descriptions, ID mismatches and a snapshot name that aliases its source.
+Read the same stream as two states. Verify that only the balance model shortens replay,
+that both see the physical head and that separate snapshots follow the actual source name.
 
 Reuse the banking example and [reviewer's reproduction cases](https://github.com/nmummau/eventuous/blob/2480e616eb11819b80b16656e08cbe4a30fc93fc/src/Testing/test/Eventuous.Tests.Snapshots/RESULTS.md)
 from [PR #479](https://github.com/Eventuous/eventuous/pull/479). They describe commit
