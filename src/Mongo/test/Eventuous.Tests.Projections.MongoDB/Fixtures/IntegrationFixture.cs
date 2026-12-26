@@ -42,7 +42,9 @@ public sealed class IntegrationFixture : IAsyncInitializer, IAsyncDisposable {
         var settings = KurrentDBClientSettings.Create(_esdbContainer.GetConnectionString());
         Client          = new(settings);
         EventStore      = new KurrentDBEventStore(Client);
-        _mongoContainer = new MongoDbBuilder().WithImage("mongo:8").Build();
+        // MongoDB 8.3 before 8.3.16 refuses to start on the Ubuntu 26.04 kernel used by CI runners:
+        // https://jira.mongodb.org/browse/SERVER-131779
+        _mongoContainer = new MongoDbBuilder().WithImage("mongo:8.3.18").Build();
         await _mongoContainer.StartAsync();
         var mongoSettings = MongoClientSettings.FromConnectionString(_mongoContainer.GetConnectionString());
         Mongo = new MongoClient(mongoSettings).GetDatabase("bookings");

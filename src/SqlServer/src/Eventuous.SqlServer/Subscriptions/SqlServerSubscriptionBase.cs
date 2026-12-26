@@ -33,8 +33,16 @@ public abstract class SqlServerSubscriptionBase<T> : SqlSubscriptionBase<T, SqlC
         _connectionString = Ensure.NotEmptyString(connectionString);
     }
 
+    // The concrete type also isolates custom subscriptions that change the end-of-stream query.
+    protected object GetEndOfStreamSourceKey(string? streamName)
+        => CreateEndOfStreamSourceKey(GetType(), _connectionString, Schema.SchemaName, streamName);
+
     protected override async ValueTask<SqlConnection> OpenConnection(CancellationToken cancellationToken)
         => await ConnectionFactory.GetConnection(_connectionString, cancellationToken).NoContext();
+
+    /// <inheritdoc />
+    /// <remarks>The identity of the Messages table is seeded with zero.</remarks>
+    protected override long FirstGlobalPosition => 0;
 
     protected override bool IsTransient(Exception exception) => exception is SqlException sqlException && TransientErrorNumbers.Contains(sqlException.Number);
 
