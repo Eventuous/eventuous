@@ -10,9 +10,13 @@ public class AggregateStore<TReader>(
         TReader                   archiveReader,
         AmendEvent?               amendEvent      = null,
         AggregateFactoryRegistry? factoryRegistry = null
-    ) : IAggregateStore where TReader : class, IEventReader {
+    ) : IAggregateStore, IHaveEndpoints where TReader : class, IEventReader {
     readonly AggregateFactoryRegistry _factoryRegistry  = factoryRegistry ?? AggregateFactoryRegistry.Instance;
     readonly IEventStore              _tieredEventStore = Combine(eventStore, archiveReader);
+
+    IEventReader IHaveEndpoints.Reader => _tieredEventStore;
+
+    IEventWriter IHaveEndpoints.Writer => eventStore;
 
     /// <inheritdoc/>
     public Task<AppendEventsResult> Store<TAggregate, TState>(StreamName streamName, TAggregate aggregate, CancellationToken cancellationToken)

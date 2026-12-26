@@ -5,7 +5,7 @@
 namespace Eventuous;
 
 [Obsolete("Use IEventStore instead")]
-public class AggregateStore : IAggregateStore {
+public class AggregateStore : IAggregateStore, IHaveEndpoints {
     readonly AmendEvent               _amendEvent;
     readonly AggregateFactoryRegistry _factoryRegistry;
     readonly IEventReader             _eventReader;
@@ -29,6 +29,10 @@ public class AggregateStore : IAggregateStore {
         _eventReader     = Ensure.NotNull(reader);
         _eventWriter     = Ensure.NotNull(writer);
     }
+
+    IEventReader IHaveEndpoints.Reader => _eventReader;
+
+    IEventWriter IHaveEndpoints.Writer => _eventWriter;
 
     /// <inheritdoc/>
     [Obsolete("Use IEventWriter.StoreAggregate<TAggregate, TState> instead.")]
