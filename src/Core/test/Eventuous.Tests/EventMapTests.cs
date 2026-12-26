@@ -59,6 +59,8 @@ public partial class EventMapTests {
     public async Task ShouldRejectBlankName()
         => await Assert.That(() => EventMap.Create(m => m.Map<DayClosed>(" "))).Throws<ArgumentException>();
 
+    // The analyzer reports these conflicts too
+#pragma warning disable EVTC002
     [Test]
     public async Task ShouldRejectNameOnTwoStoredTypes()
         => await Assert.That(() => EventMap.Create(m => {
@@ -76,6 +78,7 @@ public partial class EventMapTests {
                 }
             )
         ).Throws<ArgumentException>();
+#pragma warning restore EVTC002
 
     [Test]
     public async Task ShouldRejectCompetingWriters()

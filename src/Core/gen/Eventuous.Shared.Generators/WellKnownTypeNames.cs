@@ -22,6 +22,8 @@ public static class WellKnownTypeNames {
     public const string ICommandHandlerBuilder  = $"{Constants.BaseNamespace}.ICommandHandlerBuilder`2";
     public const string IDefineStoreOrExecution = $"{Constants.BaseNamespace}.IDefineStoreOrExecution`2";
     public const string BaseEventHandler        = "Eventuous.Subscriptions.BaseEventHandler";
+    public const string EventMap                = $"{Constants.BaseNamespace}.EventMap";
+    public const string EventMapBuilder         = $"{Constants.BaseNamespace}.EventMapBuilder";
 
     public static readonly ImmutableArray<string> All = [
         EventTypeAttribute,
@@ -32,6 +34,8 @@ public static class WellKnownTypeNames {
         IDefineExecution,
         ICommandHandlerBuilder,
         IDefineStoreOrExecution,
-        BaseEventHandler
+        BaseEventHandler,
+        EventMap,
+        EventMapBuilder,
     ];
 }
