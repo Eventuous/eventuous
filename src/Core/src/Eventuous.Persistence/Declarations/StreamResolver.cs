@@ -33,12 +33,13 @@ static class StreamResolver {
 
         var entry = GetEntry(reader, writer, typeof(TState));
 
-        return new(stream, GetProfile(entry, typeof(TState)));
+        return WithProfile(entry, GetProfile(entry, typeof(TState)), stream);
     }
 
     /// <summary>
     /// Uses the naming rule from the effective catalog, or the legacy name if the ID type has no stream declaration.
     /// The legacy name is evaluated only when it is used.
+    /// The declaration is found by the static type <typeparamref name="TId"/>, the runtime type of the ID is not considered.
     /// </summary>
     public static PersistenceTarget ForId<TState, TId>(
             PersistenceCatalog? catalog,
@@ -100,7 +101,15 @@ static class StreamResolver {
             );
         }
 
-        return legacyName != null ? new(legacyName(), profile) : throw NoStream(stateType, idType, entry.DisplayName);
+        // Legacy names are only for states that have no stream declaration in any store
+        if (effective.HasStream(stateType)) {
+            throw new PersistenceConfigurationException(
+                $"{stateType.FullName} is declared in a stream in another store, but {idType.FullName} has no stream declaration in {entry.DisplayName}. "
+              + $"Declare the state there using Stream<{idType.Name}>, or use a stream name"
+            );
+        }
+
+        return legacyName != null ? WithProfile(entry, profile, legacyName(), id) : throw NoStream(stateType, idType, entry.DisplayName);
     }
 
     static PersistenceTarget ResolveDeclared<TId>(StoreEntry entry, Type stateType, TId id) where TId : Id {
@@ -115,14 +124,27 @@ static class StreamResolver {
             );
         }
 
-        var name = stream.GetName(id);
+        StreamName name;
 
-        // The function can return the default value, which has no name
-        return name != default
-            ? new(name, profile)
-            : throw new PersistenceConfigurationException(
-                $"Stream name for {typeof(TId).FullName} '{id.Value}' is empty, fix the naming function declared in {entry.DisplayName}"
-            );
+        try {
+            name = stream.GetName(id);
+        } catch (InvalidStreamName e) {
+            throw InvalidName(entry, profile, id, e);
+        }
+
+        return WithProfile(entry, profile, name, id);
+    }
+
+    /// <summary>
+    /// Creates every target that has a profile. The default stream name value has no name, so it cannot be used.
+    /// </summary>
+    static PersistenceTarget WithProfile(StoreEntry entry, StateProfile profile, StreamName name, Id? id = null)
+        => name != default ? new(name, profile) : throw InvalidName(entry, profile, id);
+
+    static PersistenceConfigurationException InvalidName(StoreEntry entry, StateProfile profile, Id? id, InvalidStreamName? innerException = null) {
+        var source = id == null ? "" : $" by {id.GetType().FullName} '{id.Value}'";
+
+        return new($"Stream name for {profile.StateType.FullName}{source} in {entry.DisplayName} is empty, fix the function that returns it", innerException);
     }
 
     /// <summary>
