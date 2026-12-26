@@ -72,7 +72,7 @@ Invalid declarations cause `PersistenceConfigurationException`:
   - stored type names that conflict with another map or the type mapper;
   - states that handle unknown events;
   - a `StreamNameMap` in the container with a rule for an ID type that has a stream declaration;
-  - an event serializer that uses another type mapper, with other names for the stored types. Only the default serializers are checked, either the one registered as a singleton `IEventSerializer` or `EventSerializer.Default`;
+  - an event serializer that uses another type mapper, with other names for the stored types. Only the default serializers are checked, either the one registered as `IEventSerializer` or `EventSerializer.Default`;
   - several readers or writers registered for one declared store;
   - different functions of the same type passed to `AddEventReader` and `AddEventWriter`. The second function has no effect, so use `AddEventReaderWriter` for one store. For two stores, use functions that return different types, such as `AddEventReader<IEventReader>(...)` and `AddEventWriter<IEventWriter>(...)`;
   - a direct registration, such as `AddSingleton<IEventStore>(...)` or the obsolete `AddAggregateStore`, that the container would use instead of the interface supplied by these methods for a declared store. It would ignore the declarations, so remove it;
@@ -88,6 +88,8 @@ To replace a store in tests, remove its interfaces, then register the new store 
 services.RemoveAll<IEventStore>().RemoveAll<IEventReader>().RemoveAll<IEventWriter>();
 services.AddEventStore(_ => new InMemoryEventStore());
 ```
+
+Do it before building the service provider. A provider that was built earlier, but hasn't used its stores yet, fails when it needs one.
 
 ### Command services
 

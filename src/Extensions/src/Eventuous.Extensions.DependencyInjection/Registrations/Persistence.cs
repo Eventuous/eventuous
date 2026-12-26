@@ -1,6 +1,7 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
+using Eventuous.Diagnostics.Tracing;
 using Microsoft.Extensions.Hosting;
 
 // ReSharper disable once CheckNamespace
@@ -131,8 +132,7 @@ sealed class PersistenceRegistrations {
     readonly HashSet<ServiceDescriptor> _tracedStores = [];
 
     // Store types registered by this package, with the function that creates the store if there is one
-    readonly Dictionary<ServiceDescriptor, Delegate?> _stores          = [];
-    readonly List<UnusedFactory>                      _unusedFactories = [];
+    readonly Dictionary<ServiceDescriptor, Delegate?> _stores = [];
 
     // Registrations of store interfaces that supply bound endpoints
     readonly HashSet<ServiceDescriptor> _interfaces = [];
@@ -163,49 +163,79 @@ sealed class PersistenceRegistrations {
     /// Records the roles supplied by a store registration, even when the registration has no effect because the role is already taken.
     /// Must be called after registering the interfaces: the endpoint counts while the registrations used at this point stay in the collection.
     /// </summary>
-    public void AddEndpoint(IServiceCollection services, string? key, StoreRoles roles, params Type[] interfaces)
-        => _endpoints.Add(new(key, roles, interfaces.ToDictionary(x => x, x => ServiceCollectionExtensions.FindRegistration(services, key, x))));
+    public void AddEndpoint(IServiceCollection services, string? key, StoreRoles roles, StoreSource? source, params Type[] interfaces)
+        => _endpoints.Add(new(key, roles, interfaces.ToDictionary(x => x, x => ServiceCollectionExtensions.FindRegistration(services, key, x)), source));
 
     /// <summary>
     /// Adds the catalog under its public type, which the application can register too, and under a private type that the stores use.
     /// </summary>
     public void AddCatalog(IServiceCollection services) {
         _catalog = ServiceDescriptor.Singleton(sp => sp.GetRequiredService<DeclaredCatalog>().Catalog);
-        services.AddSingleton(sp => new DeclaredCatalog(Build(sp, services)));
+        services.AddSingleton(sp => Build(sp, services));
         services.Add(_catalog);
     }
 
     /// <summary>
-    /// Adds the traced store, which the interfaces share. The one that remained from a removed store is replaced,
-    /// otherwise the interfaces of the new store would use the removed one.
+    /// Adds the traced store, which the interfaces share.
     /// </summary>
-    public void AddTracedStore(IServiceCollection services, string? key, ServiceDescriptor descriptor) {
-        Type[] interfaces = [typeof(IEventStore), typeof(IEventReader), typeof(IEventWriter)];
-
-        if (interfaces.All(x => ServiceCollectionExtensions.FindRegistration(services, key, x) == null)
-         && ServiceCollectionExtensions.FindRegistration(services, key, descriptor.ServiceType) is { } existing
-         && _tracedStores.Contains(existing)) {
-            services.Remove(existing);
-        }
-
+    public void AddTracedStore(IServiceCollection services, ServiceDescriptor descriptor) {
         services.TryAdd(descriptor);
         _tracedStores.Add(descriptor);
     }
 
     /// <summary>
+    /// Removes what remained from a store whose interfaces were removed, otherwise the interfaces of the new store would use the removed one.
+    /// Must be called before registering anything for the new store.
+    /// </summary>
+    public void RemoveUnused(IServiceCollection services, string? key, Type storeType) {
+        if (ServiceCollectionExtensions.StoreInterfaces.All(x => ServiceCollectionExtensions.FindRegistration(services, key, x) == null)
+         && ServiceCollectionExtensions.FindRegistration(services, key, typeof(TracedEventStore)) is { } traced
+         && _tracedStores.Contains(traced)) {
+            services.Remove(traced);
+        }
+
+        if (ServiceCollectionExtensions.FindRegistration(services, key, storeType) is { } store
+         && _stores.ContainsKey(store)
+         && !_endpoints.Exists(x => IsRegisteredAs(x.Source?.Store, store) && IsUsed(services, x))) {
+            services.Remove(store);
+        }
+    }
+
+    /// <summary>
     /// Adds the registration of a store interface that supplies a bound endpoint.
     /// </summary>
-    public void AddInterface(IServiceCollection services, ServiceDescriptor descriptor) {
-        services.Add(descriptor);
-        _interfaces.Add(descriptor);
-    }
+    public void AddInterface<T>(IServiceCollection services, string? key, Func<IServiceProvider, T> getEndpoint) where T : class
+        => services.Add(DescribeInterface(key, getEndpoint));
 
     /// <summary>
     /// Adds the registration of a store interface that supplies a bound endpoint, unless the interface is already registered.
     /// </summary>
-    public void TryAddInterface(IServiceCollection services, ServiceDescriptor descriptor) {
-        services.TryAdd(descriptor);
+    public void TryAddInterface<T>(IServiceCollection services, string? key, Func<IServiceProvider, T> getEndpoint) where T : class
+        => services.TryAdd(DescribeInterface(key, getEndpoint));
+
+    /// <summary>
+    /// Creates the registration of a store interface that supplies a bound endpoint.
+    /// </summary>
+    public ServiceDescriptor DescribeInterface<T>(string? key, Func<IServiceProvider, T> getEndpoint) where T : class {
+        ServiceDescriptor? descriptor = null;
+
+        descriptor = ServiceCollectionExtensions.Describe(
+            key,
+            sp => {
+                // The declarations were validated with the registrations of another provider, and the ones of this provider can have conflicts
+                if (GetDeclaredCatalog(sp) is { } declared && !declared.Registrations.Contains(descriptor!)) {
+                    throw new PersistenceConfigurationException(
+                        $"The registration of {typeof(T).Name} for {StoreEntry.GetDisplayName(key)} was removed from the service collection after building this service provider "
+                      + "and before using it for the first time. Resolve a store or start the host before changing the collection"
+                    );
+                }
+
+                return Bind(sp, key, getEndpoint(sp));
+            }
+        );
         _interfaces.Add(descriptor);
+
+        return descriptor;
     }
 
     /// <summary>
@@ -239,12 +269,16 @@ sealed class PersistenceRegistrations {
     public HeldStore? GetHeldStore(ServiceDescriptor descriptor) => _heldStores.GetValueOrDefault(descriptor);
 
     /// <summary>
-    /// Records a function that isn't used because another call already registered the store type.
+    /// Checks if a function isn't used because another call already registered the store type.
     /// The same function for both calls creates the same store, and a store type registered by the application is used on purpose.
     /// </summary>
-    public void RecordUnusedFactory(string? key, StoreRoles roles, ServiceDescriptor existing, Delegate getService) {
-        if (_stores.TryGetValue(existing, out var used) && !getService.Equals(used)) _unusedFactories.Add(new(key, roles, existing));
-    }
+    public bool IsUnusedFactory(ServiceDescriptor existing, Delegate getService) => _stores.TryGetValue(existing, out var used) && !getService.Equals(used);
+
+    /// <summary>
+    /// Gets the roles that the store has in the given provider. The one registered as a store has both of them.
+    /// </summary>
+    public StoreRoles GetRoles(IServiceProvider provider, HeldStore store)
+        => GetDeclaredCatalog(provider) is { } declared ? declared.Roles.GetValueOrDefault(store) : StoreRoles.Reader | StoreRoles.Writer;
 
     /// <summary>
     /// Registers a command service. The container creates it as usual unless there are declarations, because only then it needs the catalog.
@@ -303,7 +337,7 @@ sealed class PersistenceRegistrations {
     /// Binds a store, reader or writer to the catalog, or returns it as is when there are no declarations.
     /// It must get the outermost instance, and <typeparamref name="T"/> must be the interface it's registered as.
     /// </summary>
-    public T Bind<T>(IServiceProvider provider, string? key, T endpoint) where T : class {
+    T Bind<T>(IServiceProvider provider, string? key, T endpoint) where T : class {
         if (GetCatalog(provider) is not { } catalog) return endpoint;
 
         if (typeof(T) == typeof(IEventStore)) return (T)((IEventStore)endpoint).WithPersistence(catalog, key);
@@ -330,24 +364,27 @@ sealed class PersistenceRegistrations {
     /// <summary>
     /// Creates the catalog. It must not resolve stores because they need the catalog.
     /// </summary>
-    public PersistenceCatalog Build(IServiceProvider provider, IServiceCollection services) {
+    DeclaredCatalog Build(IServiceProvider provider, IServiceCollection services) {
         ValidateEndpoints(services);
         RejectDirectRegistrations(services);
 
         var typeMapper = provider.GetService<ITypeMapper>() ?? TypeMap.Instance;
         var catalog    = CreateCatalog();
 
-        if (GetSerializer() is IUseTypeMapper serializer) _builder!.RejectOtherNames(typeMapper, serializer.TypeMapper);
+        RejectSerializerWithOtherNames();
 
         if (provider.GetService<StreamNameMap>() is { } streamNameMap) catalog.RejectLegacyMap(streamNameMap);
 
-        return catalog;
+        return new(catalog, new HashSet<ServiceDescriptor>(services), GetHeldStoreRoles(services));
 
-        // Stores are singletons, so they can't use a serializer with another lifetime
-        IEventSerializer? GetSerializer()
-            => ServiceCollectionExtensions.FindRegistration(services, null, typeof(IEventSerializer)) is { Lifetime: ServiceLifetime.Singleton }
-                ? provider.GetService<IEventSerializer>()
-                : EventSerializer.Current;
+        void RejectSerializerWithOtherNames() {
+            // A store can get a serializer with any lifetime when the container doesn't validate scopes
+            using var scope = provider.CreateScope();
+
+            if ((scope.ServiceProvider.GetService<IEventSerializer>() ?? EventSerializer.Current) is IUseTypeMapper serializer) {
+                _builder!.RejectOtherNames(typeMapper, serializer.TypeMapper);
+            }
+        }
 
         PersistenceCatalog CreateCatalog() {
             // One collection can have several providers, and each of them creates its own catalog
@@ -369,14 +406,39 @@ sealed class PersistenceRegistrations {
     }
 
     // A provider built before the first declaration doesn't have the catalog
-    PersistenceCatalog? GetCatalog(IServiceProvider provider) => HasDeclarations ? provider.GetService<DeclaredCatalog>()?.Catalog : null;
+    DeclaredCatalog? GetDeclaredCatalog(IServiceProvider provider) => HasDeclarations ? provider.GetService<DeclaredCatalog>() : null;
+
+    PersistenceCatalog? GetCatalog(IServiceProvider provider) => GetDeclaredCatalog(provider)?.Catalog;
 
     // The application can remove a store to register another one
     bool IsUsed(IServiceCollection services, ServiceDescriptor? descriptor)
         => descriptor != null && (services.Contains(descriptor) || (_replaced.TryGetValue(descriptor, out var bound) && services.Contains(bound)));
 
-    Endpoint[] GetDeclaredEndpoints(IServiceCollection services)
-        => [.. _endpoints.Where(x => _declaredKeys.Contains(x.Key) && x.Interfaces.Values.Any(d => IsUsed(services, d)))];
+    // The first declaration could replace the registration since it was recorded
+    bool IsRegisteredAs(ServiceDescriptor? recorded, ServiceDescriptor current)
+        => recorded != null && (recorded == current || (_replaced.TryGetValue(recorded, out var bound) && bound == current));
+
+    bool IsUsed(IServiceCollection services, Endpoint endpoint) => endpoint.Interfaces.Values.Any(x => IsUsed(services, x));
+
+    Endpoint[] GetDeclaredEndpoints(IServiceCollection services) => [.. _endpoints.Where(x => _declaredKeys.Contains(x.Key) && IsUsed(services, x))];
+
+    Dictionary<HeldStore, StoreRoles> GetHeldStoreRoles(IServiceCollection services) {
+        var roles = new Dictionary<HeldStore, StoreRoles>();
+
+        foreach (var endpoint in _endpoints) {
+            if (endpoint.Source?.Held is not { } held) continue;
+
+            var used = endpoint.Interfaces.Where(x => IsUsed(services, x.Value)).Aggregate(default(StoreRoles), (sum, x) => sum | GetRole(x.Key));
+            roles[held] = roles.GetValueOrDefault(held) | used;
+        }
+
+        return roles;
+
+        static StoreRoles GetRole(Type type)
+            => type == typeof(IEventReader) ? StoreRoles.Reader
+                : type == typeof(IEventWriter) ? StoreRoles.Writer
+                : StoreRoles.Reader | StoreRoles.Writer;
+    }
 
     void ValidateEndpoints(IServiceCollection services) {
         var endpoints = GetDeclaredEndpoints(services);
@@ -386,10 +448,10 @@ sealed class PersistenceRegistrations {
             RejectDuplicates(store, StoreRoles.Writer, typeof(IEventWriter), "writer", nameof(ServiceCollectionExtensions.AddEventWriter));
         }
 
-        foreach (var factory in _unusedFactories.Where(x => _declaredKeys.Contains(x.Key) && IsUsed(services, x.Existing))) {
+        foreach (var endpoint in endpoints.Where(x => x.Source is { IsUnusedFactory: true })) {
             throw new PersistenceConfigurationException(
-                $"The function that creates the event {(factory.Roles.HasFlag(StoreRoles.Writer) ? "writer" : "reader")} of {StoreEntry.GetDisplayName(factory.Key)} has no effect, "
-              + $"because another call already registered {factory.Existing.ServiceType.FullName}. Use {nameof(ServiceCollectionExtensions.AddEventReaderWriter)} for one store. "
+                $"The function that creates the event {(endpoint.Roles.HasFlag(StoreRoles.Writer) ? "writer" : "reader")} of {StoreEntry.GetDisplayName(endpoint.Key)} has no effect, "
+              + $"because another call already registered {endpoint.Source!.Store!.ServiceType.FullName}. Use {nameof(ServiceCollectionExtensions.AddEventReaderWriter)} for one store. "
               + $"For two stores, use functions that return different types, such as {nameof(IEventReader)} and {nameof(IEventWriter)}, or register them with different keys"
             );
         }
@@ -424,11 +486,9 @@ sealed class PersistenceRegistrations {
     void RejectDirectRegistrations(IServiceCollection services) {
         foreach (var endpoint in GetDeclaredEndpoints(services)) {
             foreach (var type in endpoint.Interfaces.Keys) RejectDirectRegistration(endpoint.Key, type);
-        }
 
-        // A function that returns a store interface also supplies that interface for the default store
-        if (_declaredKeys.Contains(null)) {
-            foreach (var descriptor in _heldStores.Keys.Where(services.Contains)) RejectDirectRegistration(null, descriptor.ServiceType);
+            // A function that returns a store interface also supplies that interface for the default store
+            if (endpoint.Source?.Held is { } held) RejectDirectRegistration(endpoint.Key, held.StoreType);
         }
 
         // Stores don't use the other catalog, but the code that gets it from the container would
@@ -456,17 +516,24 @@ sealed class PersistenceRegistrations {
     }
 
     // Interfaces have the registrations used when the endpoint was added
-    readonly record struct Endpoint(string? Key, StoreRoles Roles, Dictionary<Type, ServiceDescriptor?> Interfaces);
-
-    readonly record struct UnusedFactory(string? Key, StoreRoles Roles, ServiceDescriptor Existing);
+    readonly record struct Endpoint(string? Key, StoreRoles Roles, Dictionary<Type, ServiceDescriptor?> Interfaces, StoreSource? Source);
 
     readonly record struct ReplaceableRegistration(ServiceDescriptor Plain, ServiceDescriptor Bound, Action<IServiceCollection>? AddDependencies);
 }
 
 /// <summary>
 /// Catalog created from the declarations. The application can't register this type, so it can't replace the catalog that the stores use.
+/// It has the registrations that were validated, and the roles of the stores created by functions that return a store interface.
 /// </summary>
-sealed record DeclaredCatalog(PersistenceCatalog Catalog);
+sealed record DeclaredCatalog(PersistenceCatalog Catalog, HashSet<ServiceDescriptor> Registrations, Dictionary<HeldStore, StoreRoles> Roles);
+
+/// <summary>
+/// Store behind the interfaces of one registration call.
+/// </summary>
+/// <param name="Store">Registration of the store type</param>
+/// <param name="Held">Store created by a function that returns a store interface for the default store</param>
+/// <param name="IsUnusedFactory">True if the function of this call isn't used, because another call already registered the store type</param>
+sealed record StoreSource(ServiceDescriptor? Store, HeldStore? Held, bool IsUnusedFactory);
 
 /// <summary>
 /// Creates the catalog before any hosted service starts, so subscriptions find all the stored event types registered.
