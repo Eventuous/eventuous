@@ -303,9 +303,12 @@ services.AddEventWriter("retail", _ => hot);
 
 Both endpoints share the same `AddPersistence("retail")` declaration, regardless of
 registration order. Bind the outer reader and writer after tracing and tiering.
-Use `ResolveReader` and `ResolveWriter` for this pair or for `AddEventReaderWriter`.
-Neither form creates an [`IEventStore`](../../src/Core/src/Eventuous.Persistence/EventStore/IEventStore.cs)
+Neither this pair nor `AddEventReaderWriter` registers an
+[`IEventStore`](../../src/Core/src/Eventuous.Persistence/EventStore/IEventStore.cs)
 with operations such as stream deletion.
+
+Pass the default reader and writer to the command service constructor. Use
+`ResolveReader` and `ResolveWriter` only when a handler needs to override those defaults.
 
 For stores using persistence declarations, reject an unknown key or duplicate roles
 at startup. Record each role before `TryAddSingleton` can hide a conflict. For example,
