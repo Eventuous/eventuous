@@ -15,7 +15,7 @@ public static class AggregatePersistenceExtensions {
         /// <param name="streamName">Stream name for the aggregate</param>
         /// <param name="aggregate">Aggregate instance</param>
         /// <param name="amendEvent">Optional: function to add extra information to the event before it gets stored.
-        /// For a state with a stream declaration, it can change only the event ID and metadata, not the payload.</param>
+        /// For a state declared with a stream or only with an event map, it can change only the event ID and metadata, not the payload.</param>
         /// <param name="cancellationToken">Cancellation token</param>
         /// <typeparam name="TAggregate">Aggregate type</typeparam>
         /// <typeparam name="TState">Aggregate state type</typeparam>
@@ -50,7 +50,7 @@ public static class AggregatePersistenceExtensions {
         /// <param name="id">Aggregate identity</param>
         /// <param name="streamNameMap">Optional: stream name map</param>
         /// <param name="amendEvent">Optional: function to add extra information to the event before it gets stored.
-        /// For a state with a stream declaration, it can change only the event ID and metadata, not the payload.</param>
+        /// For a state declared with a stream or only with an event map, it can change only the event ID and metadata, not the payload.</param>
         /// <param name="cancellationToken">Cancellation token</param>
         /// <typeparam name="TAggregate">Aggregate type</typeparam>
         /// <typeparam name="TState">Aggregate state type</typeparam>
@@ -85,7 +85,7 @@ public static class AggregatePersistenceExtensions {
         /// <param name="aggregate">Aggregate instance</param>
         /// <param name="streamNameMap">Optional: stream name map</param>
         /// <param name="amendEvent">Optional: function to add extra information to the event before it gets stored.
-        /// For a state with a stream declaration, it can change only the event ID and metadata, not the payload.</param>
+        /// For a state declared with a stream or only with an event map, it can change only the event ID and metadata, not the payload.</param>
         /// <param name="cancellationToken">Cancellation token</param>
         /// <typeparam name="TAggregate">Aggregate type</typeparam>
         /// <typeparam name="TState">Aggregate state type</typeparam>
