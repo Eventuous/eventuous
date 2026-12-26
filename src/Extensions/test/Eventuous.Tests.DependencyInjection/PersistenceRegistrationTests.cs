@@ -600,6 +600,112 @@ public class PersistenceRegistrationTests {
     }
 
     [Test]
+    [MatrixDataSource]
+    public async Task DirectRegistrationIsRejected(
+            [Matrix(true, false)] bool  tracing,
+            [Matrix(true, false)] bool  directFirst,
+            [Matrix(true, false)] bool  declareFirst,
+            [Matrix] DirectRegistration direct
+        ) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       raw         = new InMemoryEventStore();
+
+        using var host = CreateHost(services => {
+                if (declareFirst) Declare(services);
+                if (directFirst) AddDirectly(services, direct, raw);
+                services.AddEventStore<DisposableStore>();
+                if (!directFirst) AddDirectly(services, direct, raw);
+                if (!declareFirst) Declare(services);
+            }
+        );
+
+        var exception = await Should.ThrowAsync<PersistenceConfigurationException>(() => host.StartAsync());
+
+        var type = direct switch {
+            DirectRegistration.Reader => nameof(IEventReader),
+            DirectRegistration.Writer => nameof(IEventWriter),
+            _                         => nameof(IEventStore),
+        };
+        exception.Message.ShouldContain($"{type} of the default store is registered directly");
+        exception.Message.ShouldContain($"Remove that registration, and register the store using {nameof(ServiceCollectionExtensions.AddEventStore)}");
+    }
+
+#pragma warning disable CS0618 // Type or member is obsolete
+    [Test]
+    [MatrixDataSource]
+    public async Task AggregateStoreBeforeEventStoreIsRejected([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool factory) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+
+        using var host = CreateHost(services => {
+                if (factory) services.AddAggregateStore(_ => new InMemoryEventStore());
+                else services.AddAggregateStore<InMemoryEventStore>();
+                Declare(services.AddEventStore<InMemoryEventStore>());
+            }
+        );
+
+        var exception = await Should.ThrowAsync<PersistenceConfigurationException>(() => host.StartAsync());
+
+        exception.Message.ShouldContain("IEventStore of the default store is registered directly");
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task AggregateStoreAfterEventStoreUsesTheDeclaration(bool tracing) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+
+        using var host = CreateHost(services => Declare(services.AddEventStore<InMemoryEventStore>().AddAggregateStore<InMemoryEventStore>()));
+        await host.StartAsync();
+
+        var account = new BankAccount();
+        account.Deposit(10);
+        await host.Services.GetRequiredService<IAggregateStore>().Store<BankAccount, AccountState, AccountId>(account, Id, default);
+
+        var raw = host.Services.GetRequiredService<InMemoryEventStore>();
+        (await ReadPayloads(raw)).ShouldBe([new DepositV2(10)]);
+        (await raw.StreamExists(new("BankAccount-42"), default)).ShouldBeFalse();
+        await host.StopAsync();
+    }
+#pragma warning restore CS0618
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task DirectRegistrationHiddenByStoreWithArchiveIsAccepted(bool tracing) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       direct      = new InMemoryEventStore();
+        var       hot         = new InMemoryEventStore();
+        // The archive overloads don't preserve existing registrations, so the direct one isn't used
+        var services = new ServiceCollection().AddSingleton<IEventStore>(direct).AddEventStore(_ => hot, _ => new InMemoryEventStore());
+        await using var provider = Build(Declare(services));
+
+        var account = new BankAccount();
+        account.Deposit(10);
+        await provider.GetRequiredService<IEventStore>().StoreAggregate<BankAccount, AccountState, AccountId>(account, Id);
+
+        (await ReadPayloads(hot)).ShouldBe([new DepositV2(10)]);
+        (await direct.StreamExists(new("BankAccount-42"), default)).ShouldBeFalse();
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task DirectRegistrationIsKeptWithoutDeclarations([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool directFirst) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       raw         = new InMemoryEventStore();
+        var       services    = new ServiceCollection();
+        if (directFirst) services.AddSingleton<IEventStore>(raw);
+        services.AddEventStore<InMemoryEventStore>();
+        if (!directFirst) services.AddSingleton<IEventStore>(raw);
+        // Declarations of another store don't change it
+        Declare(services.AddEventStore<InMemoryEventStore>("retail"), "retail");
+        await using var provider = Build(services);
+
+        provider.GetRequiredService<PersistenceCatalog>();
+
+        provider.GetRequiredService<IEventStore>().ShouldBeSameAs(raw);
+    }
+
+    [Test]
     [Arguments(true)]
     [Arguments(false)]
     public async Task UnrelatedStreamNameMapIsAccepted(bool tracing) {
@@ -693,10 +799,25 @@ public class PersistenceRegistrationTests {
         await host.StopAsync();
     }
 
-    static IServiceCollection Declare(IServiceCollection services) {
-        services.AddPersistence().Stream<AccountId>("Account", AccountEventMap.Create(), stream => stream.For<AccountState>().For<FraudDetectionState>());
+    static IServiceCollection Declare(IServiceCollection services, string? key = null) {
+        var persistence = key == null ? services.AddPersistence() : services.AddPersistence(key);
+        persistence.Stream<AccountId>("Account", AccountEventMap.Create(), stream => stream.For<AccountState>().For<FraudDetectionState>());
 
         return services;
+    }
+
+    static void AddDirectly(IServiceCollection services, DirectRegistration direct, InMemoryEventStore store) {
+        switch (direct) {
+            case DirectRegistration.Store:
+                services.AddSingleton<IEventStore>(store);
+                break;
+            case DirectRegistration.Reader:
+                services.AddSingleton<IEventReader>(store);
+                break;
+            case DirectRegistration.Writer:
+                services.AddSingleton<IEventWriter>(store);
+                break;
+        }
     }
 
     static void AddReaderAndWriter(IServiceCollection services, InMemoryEventStore reader, InMemoryEventStore writer, bool readerFirst, FirstRegistration first) {
@@ -767,11 +888,17 @@ public class PersistenceRegistrationTests {
     static async Task<object?[]> ReadPayloads(IEventReader reader)
         => (await reader.ReadEvents(Stream, StreamReadPosition.Start, 10, true, default)).Select(x => x.Payload).ToArray();
 
+    public enum DirectRegistration { Store, Reader, Writer }
+
     public enum FirstRegistration { Type, Factory, InterfaceFactory }
 
     public enum Endpoints { ReaderWriter, TieredReader, StoreWithArchive }
 
     public enum InvalidSetup { WriterAfterReaderWriter, TwoReaders, TwoStoresWithArchive, NoEndpoints, LegacyMap }
+
+    class BankAccount : Aggregate<AccountState> {
+        public void Deposit(decimal amount) => Apply(new Deposited(new(amount)));
+    }
 
     record OtherId(string Value) : Id(Value);
 

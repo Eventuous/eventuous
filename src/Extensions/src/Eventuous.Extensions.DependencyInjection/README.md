@@ -72,9 +72,10 @@ Invalid declarations cause `PersistenceConfigurationException`:
   - stored type names that conflict with another map or the type mapper;
   - states that handle unknown events;
   - several readers or writers registered for one declared store;
-  - different functions of the same type passed to `AddEventReader` and `AddEventWriter`. The second function has no effect, so use `AddEventReaderWriter` for one store. For two stores, use functions that return different types, such as `AddEventReader<IEventReader>(...)` and `AddEventWriter<IEventWriter>(...)`.
+  - different functions of the same type passed to `AddEventReader` and `AddEventWriter`. The second function has no effect, so use `AddEventReaderWriter` for one store. For two stores, use functions that return different types, such as `AddEventReader<IEventReader>(...)` and `AddEventWriter<IEventWriter>(...)`;
+  - a direct registration, such as `AddSingleton<IEventStore>(...)` or the obsolete `AddAggregateStore`, that the container would use instead of the interface supplied by these methods for a declared store. It would ignore the declarations, so remove it. In tests, replace the store with the same methods.
 
-The registration order doesn't matter, but only stores registered with `AddEventStore`, `AddEventReaderWriter`, `AddEventReader` and `AddEventWriter` use the declarations. A store registered in any other way, such as `AddSingleton<IEventStore>`, isn't bound to them. The host fails to start if a store has declarations, with or without a key, but no store, reader or writer is registered for it with one of these methods.
+The registration order doesn't matter, but only stores registered with `AddEventStore`, `AddEventReaderWriter`, `AddEventReader` and `AddEventWriter` use the declarations. An interface they don't supply, such as `AddSingleton<IEventStore>(...)` next to `AddEventReaderWriter`, isn't bound or checked. The host fails to start if a store has declarations, with or without a key, but no store, reader or writer is registered for it with one of these methods.
 
 ### Command services
 

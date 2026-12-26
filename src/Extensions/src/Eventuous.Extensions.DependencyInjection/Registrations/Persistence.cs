@@ -18,7 +18,8 @@ public static class PersistenceRegistrationExtensions {
         /// <remarks>
         /// Only stores registered using <c>AddEventStore</c>, <c>AddEventReaderWriter</c>, <c>AddEventReader</c> and <c>AddEventWriter</c>
         /// are bound to the declarations. Stores registered in any other way, such as <c>AddSingleton&lt;IEventStore&gt;</c>
-        /// or the obsolete <c>AddAggregateStore</c>, are not.
+        /// or the obsolete <c>AddAggregateStore</c>, are not. The catalog isn't created if the container would use such a registration
+        /// instead of an interface that these methods supply.
         /// <para>
         /// The declarations are available as a singleton <see cref="PersistenceCatalog"/>. It's created when the host starts,
         /// or when a store is resolved for the first time. Invalid declarations and conflicting store registrations
@@ -37,7 +38,8 @@ public static class PersistenceRegistrationExtensions {
         /// </summary>
         /// <remarks>
         /// Only stores registered with the same key using <c>AddEventStore</c>, <c>AddEventReaderWriter</c>, <c>AddEventReader</c>
-        /// and <c>AddEventWriter</c> are bound to the declarations. A store with several keys needs declarations for each of them.
+        /// and <c>AddEventWriter</c> are bound to the declarations. The catalog isn't created if the container would use another registration
+        /// instead of an interface that these methods supply. A store with several keys needs declarations for each of them.
         /// If the key has only a reader or only a writer, the missing one is never taken from another store.
         /// <para>
         /// The declarations are a part of the same <see cref="PersistenceCatalog"/> as the ones of the default store.
@@ -88,7 +90,7 @@ public static class PersistenceRegistrationExtensions {
         var registrations = PersistenceRegistrations.For(services);
 
         if (!registrations.HasDeclarations) {
-            services.AddSingleton(registrations.Build);
+            services.AddSingleton(sp => registrations.Build(sp, services));
             services.AddHostedService<PersistenceCatalogInitializer>();
             registrations.ReplaceRegistrations(services);
         }
@@ -124,6 +126,9 @@ sealed class PersistenceRegistrations {
     readonly Dictionary<ServiceDescriptor, Delegate?> _stores          = [];
     readonly List<UnusedFactory>                      _unusedFactories = [];
 
+    // Registrations of store interfaces that supply bound endpoints
+    readonly HashSet<ServiceDescriptor> _interfaces = [];
+
     // Registrations made before the first declaration
     readonly List<ReplaceableRegistration> _replaceable = [];
 
@@ -148,7 +153,23 @@ sealed class PersistenceRegistrations {
     /// <summary>
     /// Records the roles supplied by a store registration, even when the registration has no effect because the role is already taken.
     /// </summary>
-    public void AddEndpoint(string? key, StoreRoles roles) => _endpoints.Add(new(key, roles));
+    public void AddEndpoint(string? key, StoreRoles roles, params Type[] interfaces) => _endpoints.Add(new(key, roles, interfaces));
+
+    /// <summary>
+    /// Adds the registration of a store interface that supplies a bound endpoint.
+    /// </summary>
+    public void AddInterface(IServiceCollection services, ServiceDescriptor descriptor) {
+        services.Add(descriptor);
+        _interfaces.Add(descriptor);
+    }
+
+    /// <summary>
+    /// Adds the registration of a store interface that supplies a bound endpoint, unless the interface is already registered.
+    /// </summary>
+    public void TryAddInterface(IServiceCollection services, ServiceDescriptor descriptor) {
+        services.TryAdd(descriptor);
+        _interfaces.Add(descriptor);
+    }
 
     /// <summary>
     /// Adds the registration of a store type, which has none yet.
@@ -264,8 +285,9 @@ sealed class PersistenceRegistrations {
     /// <summary>
     /// Creates the catalog. It must not resolve stores because they need the catalog.
     /// </summary>
-    public PersistenceCatalog Build(IServiceProvider provider) {
+    public PersistenceCatalog Build(IServiceProvider provider, IServiceCollection services) {
         ValidateEndpoints();
+        RejectDirectRegistrations(services);
 
         var typeMapper = provider.GetService<ITypeMapper>() ?? TypeMap.Instance;
         var catalog    = CreateCatalog();
@@ -321,6 +343,27 @@ sealed class PersistenceRegistrations {
         }
     }
 
+    /// <summary>
+    /// The container uses the last registration of a service. If it isn't the one that supplies the bound endpoint,
+    /// the operations would silently ignore the declarations.
+    /// </summary>
+    void RejectDirectRegistrations(IServiceCollection services) {
+        foreach (var endpoint in _endpoints.Where(x => _declaredKeys.Contains(x.Key))) {
+            foreach (var type in endpoint.Interfaces) {
+                var used = ServiceCollectionExtensions.FindRegistration(services, endpoint.Key, type);
+
+                // A store interface can also be the type that the function of the user returns
+                if (used == null || _interfaces.Contains(used) || _stores.ContainsKey(used)) continue;
+
+                throw new PersistenceConfigurationException(
+                    $"{type.Name} of {StoreEntry.GetDisplayName(endpoint.Key)} is registered directly or using AddAggregateStore, so it would ignore the persistence declarations. "
+                  + $"Remove that registration, and register the store using {nameof(ServiceCollectionExtensions.AddEventStore)}, {nameof(ServiceCollectionExtensions.AddEventReaderWriter)}, "
+                  + $"{nameof(ServiceCollectionExtensions.AddEventReader)} or {nameof(ServiceCollectionExtensions.AddEventWriter)}"
+                );
+            }
+        }
+    }
+
     static void RejectDuplicates(IGrouping<string?, Endpoint> store, StoreRoles role, string name, string method) {
         if (store.Count(x => x.Roles.HasFlag(role)) < 2) return;
 
@@ -331,7 +374,7 @@ sealed class PersistenceRegistrations {
         );
     }
 
-    readonly record struct Endpoint(string? Key, StoreRoles Roles);
+    readonly record struct Endpoint(string? Key, StoreRoles Roles, Type[] Interfaces);
 
     readonly record struct UnusedFactory(string? Key, StoreRoles Roles, Type StoreType);
 

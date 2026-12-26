@@ -98,18 +98,18 @@ public static class StoreWithArchiveRegistrations {
 
     static IServiceCollection AddTieredStore(IServiceCollection services, string? key, Func<IServiceProvider, TieredEventStore> getStore) {
         var persistence = PersistenceRegistrations.For(services);
-        persistence.AddEndpoint(key, StoreRoles.Reader | StoreRoles.Writer);
+        persistence.AddEndpoint(key, StoreRoles.Reader | StoreRoles.Writer, typeof(IEventStore), typeof(IEventReader), typeof(IEventWriter));
         services.Add(Describe(key, getStore));
 
         if (EventuousDiagnostics.Enabled) {
-            services.Add(Describe(key, sp => persistence.Bind(sp, key, TracedEventStore.Trace(GetStore<TieredEventStore>(sp, key)))));
+            persistence.AddInterface(services, Describe(key, sp => persistence.Bind(sp, key, TracedEventStore.Trace(GetStore<TieredEventStore>(sp, key)))));
         }
         else {
-            services.Add(Describe(key, sp => persistence.Bind<IEventStore>(sp, key, GetStore<TieredEventStore>(sp, key))));
+            persistence.AddInterface(services, Describe(key, sp => persistence.Bind<IEventStore>(sp, key, GetStore<TieredEventStore>(sp, key))));
         }
 
-        services.Add(Describe(key, sp => persistence.Bind<IEventReader>(sp, key, GetStore<IEventStore>(sp, key))));
-        services.Add(Describe(key, sp => persistence.Bind<IEventWriter>(sp, key, GetStore<IEventStore>(sp, key))));
+        persistence.AddInterface(services, Describe(key, sp => persistence.Bind<IEventReader>(sp, key, GetStore<IEventStore>(sp, key))));
+        persistence.AddInterface(services, Describe(key, sp => persistence.Bind<IEventWriter>(sp, key, GetStore<IEventStore>(sp, key))));
 
         return services;
     }
