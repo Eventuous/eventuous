@@ -315,8 +315,10 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
 
     static bool IsElement(IOperation value)
         => value.Parent switch {
-            IArrayInitializerOperation or ICollectionExpressionOperation                        => true,
+            // The compiler creates the collection for arguments of a params parameter, such as values to log
+            IArrayInitializerOperation or ICollectionExpressionOperation                        => !value.Parent.IsImplicit,
             IReturnOperation { Kind: OperationKind.YieldReturn }                                => true,
+            ISimpleAssignmentOperation assignment                                               => assignment.Value == value && GetCollectionOfSlot(assignment.Target) != null,
             IArgumentOperation { Parent: IInvocationOperation { TargetMethod: var method } }    => method.Name is "Add" or "Insert" && IsCollection(method.ContainingType),
             _                                                                                   => false,
         };
@@ -328,7 +330,11 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
     static bool IsPartOfEvent(IOperation value, HashSet<ISymbol> visited) => GetUses(value, visited).All(x => IsInsideEvent(x, visited));
 
     static bool IsInsideEvent(IOperation value, HashSet<ISymbol> visited) {
-        for (var p = value.Parent; p is not (null or IAnonymousFunctionOperation or ILocalFunctionOperation); p = p.Parent) {
+        var child = value;
+
+        for (var p = value.Parent; p is not (null or IAnonymousFunctionOperation or ILocalFunctionOperation); child = p, p = p.Parent) {
+            if (GetChangedLocal(p, child) is { } collection) return IsLocalPartOfEvent(collection, visited);
+
             switch (p) {
                 case IObjectCreationOperation create when IsEvent(create):
                     return true;
@@ -340,6 +346,70 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
         return false;
     }
 
+    // Gets the local collection that the operation adds the value to, such as notes in notes.Add(value) or notes[0] = value
+    static ILocalReferenceOperation? GetChangedLocal(IOperation operation, IOperation value)
+        => operation switch {
+            IArgumentOperation { Parent: IInvocationOperation { Instance: ILocalReferenceOperation local } call } when IsStatement(call) && IsCollection(local.Type)
+                => local,
+            ISimpleAssignmentOperation assignment when assignment.Value == value
+                => GetCollectionOfSlot(assignment.Target) as ILocalReferenceOperation,
+            _ => null,
+        };
+
+    static IOperation? GetCollectionOfSlot(IOperation target)
+        => target switch {
+            IArrayElementReferenceOperation element                                                             => element.ArrayReference,
+            IPropertyReferenceOperation { Property.IsIndexer: true, Instance: { } x } when IsCollection(x.Type) => x,
+            _                                                                                                   => null,
+        };
+
+    static bool IsLocalPartOfEvent(ILocalReferenceOperation collection, HashSet<ISymbol> visited) {
+        if (!visited.Add(collection.Local)) return true;
+
+        var isEvent = GetRoot(collection).Descendants()
+            .OfType<IVariableDeclaratorOperation>()
+            .Any(x => SymbolEqualityComparer.Default.Equals(x.Symbol, collection.Local) && GetCreation(x.Initializer?.Value) is { } create && IsEvent(create));
+
+        if (isEvent) return true;
+
+        var references = GetReferences(collection, collection.Local);
+
+        return references.Length > 0 && references.SelectMany(x => GetUses(x, visited)).All(x => IsInsideEvent(x, visited));
+    }
+
+    static IObjectCreationOperation? GetCreation(IOperation? value)
+        => value switch {
+            IObjectCreationOperation create => create,
+            IConversionOperation conversion => GetCreation(conversion.Operand),
+            _                               => null,
+        };
+
+    // Finds where the value of the local goes, so changing the collection or reading its properties doesn't count
+    static ILocalReferenceOperation[] GetReferences(IOperation operation, ILocalSymbol local)
+        => [
+            .. GetRoot(operation).Descendants()
+                .OfType<ILocalReferenceOperation>()
+                .Where(x => SymbolEqualityComparer.Default.Equals(x.Local, local) && !IsOnlyAccessed(x)),
+        ];
+
+    static bool IsOnlyAccessed(IOperation value)
+        => value.Parent switch {
+            IInvocationOperation call               => call.Instance == value && IsStatement(call),
+            IPropertyReferenceOperation property    => property.Instance == value && (!property.Property.IsIndexer || IsAssigned(property)),
+            IArrayElementReferenceOperation element => element.ArrayReference == value && IsAssigned(element),
+            _                                       => false,
+        };
+
+    static bool IsAssigned(IOperation target) => target.Parent is ISimpleAssignmentOperation assignment && assignment.Target == target;
+
+    static bool IsStatement(IInvocationOperation call) => call.Parent is IExpressionStatementOperation;
+
+    static IOperation GetRoot(IOperation operation) {
+        while (operation.Parent != null) operation = operation.Parent;
+
+        return operation;
+    }
+
     // Follows the value through conversions, branches and local variables to where it's used.
     // A local can be used in its own initializer, or reached in several ways, so each of them is only followed once.
     static IEnumerable<IOperation> GetUses(IOperation value, HashSet<ISymbol> visited) {
@@ -348,14 +418,7 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
         if (value.Parent is not IVariableInitializerOperation { Parent: IVariableDeclaratorOperation { Symbol: var local } }) return [value];
         if (!visited.Add(local)) return [];
 
-        var root = value;
-
-        while (root.Parent != null) root = root.Parent;
-
-        var references = root.Descendants()
-            .OfType<ILocalReferenceOperation>()
-            .Where(x => SymbolEqualityComparer.Default.Equals(x.Local, local))
-            .ToArray();
+        var references = GetReferences(value, local);
 
         return references.Length == 0 ? [value] : [.. references.SelectMany(x => GetUses(x, visited))];
     }
@@ -371,7 +434,7 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
             _                                                                     => false,
         };
 
-    static bool IsCollection(ITypeSymbol type) => type.AllInterfaces.Any(x => x.SpecialType == SpecialType.System_Collections_IEnumerable);
+    static bool IsCollection(ITypeSymbol? type) => type != null && type.AllInterfaces.Any(x => x.SpecialType == SpecialType.System_Collections_IEnumerable);
 
     static bool IsWithinFunctionalActInvocation(IOperation op, KnownTypeSymbols knownTypes) {
         for (var p = op.Parent; p != null; p = p.Parent) {
