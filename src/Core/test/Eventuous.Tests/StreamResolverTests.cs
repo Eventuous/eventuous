@@ -294,6 +294,102 @@ public class StreamResolverTests {
     }
 
     [Test]
+    public async Task ShouldRejectEmptyPhysicalName() {
+        var store = Bind(TwoStores, "retail");
+
+        await AssertRejected(
+            () => StreamResolver.ForStream<AccountState>(TwoStores, store, store, default),
+            nameof(AccountState),
+            "store 'retail'",
+            "empty"
+        );
+    }
+
+    [Test]
+    public async Task ShouldRejectEmptyLegacyNameForStateOnlyProfile() {
+        var store = Bind(StateOnly);
+
+        await AssertRejected(
+            () => StreamResolver.ForId<AccountState, AccountId>(StateOnly, store, store, Id, null, () => default),
+            nameof(AccountState),
+            nameof(AccountId),
+            "'42'",
+            "the default store",
+            "empty"
+        );
+    }
+
+    [Test]
+    public async Task ShouldKeepEmptyNameWithoutProfile() {
+        var store = Bind(Accounts);
+
+        await AssertEmpty(StreamResolver.ForStream<AccountState>(null, null, null, default));
+        await AssertEmpty(StreamResolver.ForStream<AccountLimitsState>(Accounts, store, store, default));
+        await AssertEmpty(StreamResolver.ForId<AccountState, AccountId>(null, null, null, Id, null, () => default));
+        await AssertEmpty(StreamResolver.ForId<AccountLimitsState, OtherId>(Accounts, store, store, new("42"), null, () => default));
+
+        return;
+
+        static async Task AssertEmpty(PersistenceTarget target) => await Assert.That(target == default).IsTrue();
+    }
+
+    [Test]
+    public async Task ShouldWrapInvalidName() {
+        var catalog = Create(c => c.Store("retail").Stream<AccountId>(_ => new(""), Map, s => s.For<AccountState>()));
+        var store   = Bind(catalog, "retail");
+
+        await AssertWrapped(() => StreamResolver.ForId<AccountState, AccountId>(catalog, store, store, Id, null, UnexpectedLegacyName));
+        await AssertWrapped(() => StreamResolver.ForDeclaredId<AccountState, AccountId>(catalog, store, store, Id));
+
+        return;
+
+        static async Task AssertWrapped(Func<PersistenceTarget> resolve) {
+            var exception = await Assert.That(() => { resolve(); }).Throws<PersistenceConfigurationException>();
+
+            await Assert.That(exception!.InnerException).IsTypeOf<InvalidStreamName>();
+            await Assert.That(exception.Message).Contains(nameof(AccountId));
+            await Assert.That(exception.Message).Contains("'42'");
+            await Assert.That(exception.Message).Contains("store 'retail'");
+        }
+    }
+
+    [Test]
+    public async Task ShouldPropagateOtherExceptionsOfNamingFunction() {
+        var catalog = Create(c => c.Store().Stream<AccountId>(_ => throw new FormatException("Bad ID"), Map, s => s.For<AccountState>()));
+        var store   = Bind(catalog);
+
+        await Assert.That(() => { StreamResolver.ForDeclaredId<AccountState, AccountId>(catalog, store, store, Id); }).Throws<FormatException>();
+    }
+
+    [Test]
+    public async Task ShouldRejectLegacyNameForStateWithStreamInAnotherStore() {
+        var catalog = Create(c => {
+                c.Store("retail").Stream<AccountId>("Account", Map, s => s.For<AccountState>());
+                c.Store("business").State<AccountState>(Map);
+            }
+        );
+        var business = Bind(catalog, "business");
+
+        await AssertRejected(
+            () => StreamResolver.ForId<AccountState, OtherId>(catalog, business, business, new("42"), null, UnexpectedLegacyName),
+            nameof(AccountState),
+            nameof(OtherId),
+            "store 'business'",
+            "another store"
+        );
+        await AssertDeclared(StreamResolver.ForStream<AccountState>(catalog, business, business, new("Legacy-42")), "Legacy-42", catalog, "business");
+    }
+
+    [Test]
+    public async Task ShouldRejectUnboundEndpointWithoutCatalog() {
+        var store   = Bind(Accounts);
+        var unbound = new RecordingStore();
+
+        await AssertRejectedByAll(null, unbound, store, "reader", nameof(RecordingStore), "not bound", nameof(AccountState));
+        await AssertRejectedByAll(null, store, unbound, "writer", nameof(RecordingStore), "not bound", nameof(AccountState));
+    }
+
+    [Test]
     public async Task ShouldGetCatalog() {
         var store   = Bind(Accounts);
         var unbound = new RecordingStore();

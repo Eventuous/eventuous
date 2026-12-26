@@ -13,13 +13,15 @@ public sealed class PersistenceCatalog {
     readonly StoreEntry?                          _defaultEntry;
     readonly FrozenDictionary<string, StoreEntry> _keyedEntries;
     readonly FrozenSet<Type>                      _states;
+    readonly FrozenSet<Type>                      _streamStates;
     readonly FrozenSet<Type>                      _ids;
     readonly StreamDescription[]                  _streams;
 
     internal PersistenceCatalog(IReadOnlyCollection<StoreEntry> entries) {
         _defaultEntry = entries.FirstOrDefault(x => x.Key == null);
         _keyedEntries = entries.Where(x => x.Key != null).ToFrozenDictionary(x => x.Key!);
-        _states       = entries.SelectMany(x => x.StateTypes).ToFrozenSet();
+        _states       = entries.SelectMany(x => x.Profiles).Select(x => x.StateType).ToFrozenSet();
+        _streamStates = entries.SelectMany(x => x.Profiles).Where(x => x.IdType != null).Select(x => x.StateType).ToFrozenSet();
         _streams      = [.. entries.SelectMany(x => x.Streams)];
         _ids          = _streams.Select(x => x.IdType).ToFrozenSet();
     }
@@ -50,6 +52,11 @@ public sealed class PersistenceCatalog {
     /// Checks if any store has a profile for the state.
     /// </summary>
     internal bool CoversState(Type stateType) => _states.Contains(stateType);
+
+    /// <summary>
+    /// Checks if any store declares the state in a stream.
+    /// </summary>
+    internal bool HasStream(Type stateType) => _streamStates.Contains(stateType);
 
     /// <summary>
     /// Checks if any store has a stream declaration for the ID type.
@@ -90,7 +97,7 @@ sealed class StoreEntry(string? key, IEnumerable<StreamDescription> streams, IEn
 
     public IEnumerable<StreamDescription> Streams => _streams.Values;
 
-    public IEnumerable<Type> StateTypes => _profiles.Keys;
+    public IEnumerable<StateProfile> Profiles => _profiles.Values;
 
     public StreamDescription? GetStream(Type idType) => _streams.GetValueOrDefault(idType);
 
