@@ -359,7 +359,8 @@ public static partial class ServiceCollectionExtensions {
         return key == null ? ServiceDescriptor.Singleton(getService) : ServiceDescriptor.KeyedSingleton(key, (sp, _) => getService(sp));
     }
 
-    // Containers without support for keyed services still work with the default store
+    // The default store doesn't need a container with keyed service support, unless it has declarations and comes from a function
+    // that returns an interface: such a store is held by HeldStore, which is keyed
     internal static T GetStore<T>(IServiceProvider provider, string? key) where T : class
         => key == null ? provider.GetRequiredService<T>() : provider.GetRequiredKeyedService<T>(key);
 }

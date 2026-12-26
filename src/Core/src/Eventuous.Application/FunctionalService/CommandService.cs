@@ -67,11 +67,14 @@ public abstract class CommandService<TState>(IEventReader reader, IEventWriter w
     /// <summary>
     /// Function to handle a command and return the resulting state and changes.
     /// </summary>
+    /// <remarks>
+    /// A missing handler, and any failure to load, execute or store, is returned as an error result. A failure of the functions that get
+    /// the stream name or the ID, the reader and the writer from the command is thrown instead, before anything is read or written.
+    /// </remarks>
     /// <param name="command">Command to handle</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <typeparam name="TCommand">Command type</typeparam>
     /// <returns><seealso cref="Result{TState}"/> instance</returns>
-    /// <exception cref="ArgumentOutOfRangeException">Throws when there's no command handler was registered for the command type</exception>
     public async Task<Result<TState>> Handle<TCommand>(TCommand command, CancellationToken cancellationToken) where TCommand : class {
         if (!_handlers.TryGet<TCommand>(out var registeredHandler)) {
             Log.CommandHandlerNotFound<TCommand>();

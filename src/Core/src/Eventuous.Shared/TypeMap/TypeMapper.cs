@@ -49,10 +49,13 @@ public class TypeMapper : ITypeMapperExt {
     public IEnumerable<(string TypeName, Type Type)> GetRegisteredTypes() => _reverseMap.Select(x => (x.Key, x.Value));
 
     /// <summary>
-    /// Adds a message type to the map.
+    /// Adds a message type to the map. A type has one name, and a name belongs to one type.
+    /// Repeating an existing registration has no effect.
     /// </summary>
+    /// <typeparam name="T">Message type</typeparam>
     /// <param name="name">Message type name. It can be omitted if the message is decorated with <see cref="EventTypeAttribute"/></param>
-    /// <exception cref="ArgumentException">Thrown if there's no name provided and there's no event type attribute</exception>
+    /// <exception cref="ArgumentException">Thrown if there's no name provided and there's no event type attribute, if the name is blank,
+    /// if the type is already registered with a different name, or if the name is already registered for another type</exception>
     public void AddType<T>(string? name = null) => AddType(typeof(T), name);
 
     /// <summary>

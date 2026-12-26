@@ -16,7 +16,10 @@ public static class StateStoreFunctions {
         /// <param name="cancellationToken">Cancellation token</param>
         /// <typeparam name="TState">State object type</typeparam>
         /// <returns>Instance of <seealso cref="FoldedEventStream{T}"/> containing events and folded state</returns>
+        /// <exception cref="PersistenceConfigurationException">Thrown if the declarations of the store cannot be used for the state or the stream, nothing is read</exception>
         /// <exception cref="StreamNotFound">Thrown if there's no stream and failIfNotFound is true</exception>
+        /// <exception cref="EventMappingException">Thrown if a stored event of a declared state cannot be converted</exception>
+        /// <exception cref="InvalidOperationException">Thrown if an event of a declared state could not be deserialized</exception>
         public async Task<FoldedEventStream<TState>> LoadState<TState>(
                 StreamName        streamName,
                 bool              failIfNotFound    = true,
@@ -39,6 +42,8 @@ public static class StateStoreFunctions {
         /// <returns>Instance of <seealso cref="FoldedEventStream{T}"/> containing events and folded state</returns>
         /// <exception cref="PersistenceConfigurationException">Thrown if the state is not declared in a stream of the identity type</exception>
         /// <exception cref="StreamNotFound">Thrown if there's no stream and failIfNotFound is true</exception>
+        /// <exception cref="EventMappingException">Thrown if a stored event of a declared state cannot be converted</exception>
+        /// <exception cref="InvalidOperationException">Thrown if an event of a declared state could not be deserialized</exception>
         public async Task<FoldedEventStream<TState>> LoadState<TState, TId>(
                 TId               id,
                 bool              failIfNotFound    = true,
@@ -61,6 +66,10 @@ public static class StateStoreFunctions {
         /// <typeparam name="TState">State object type</typeparam>
         /// <typeparam name="TId">State identity type</typeparam>
         /// <returns>Instance of <seealso cref="FoldedEventStream{T}"/> containing events and folded state</returns>
+        /// <exception cref="PersistenceConfigurationException">Thrown if the declarations of the store cannot be used for the state or the stream, nothing is read</exception>
+        /// <exception cref="StreamNotFound">Thrown if there's no stream and failIfNotFound is true</exception>
+        /// <exception cref="EventMappingException">Thrown if a stored event of a declared state cannot be converted</exception>
+        /// <exception cref="InvalidOperationException">Thrown if an event of a declared state could not be deserialized</exception>
         public async Task<FoldedEventStream<TState>> LoadState<TState, TId>(
                 StreamNameMap     streamNameMap,
                 TId               id,

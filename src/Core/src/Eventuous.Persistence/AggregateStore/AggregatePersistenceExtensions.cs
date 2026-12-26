@@ -14,12 +14,16 @@ public static class AggregatePersistenceExtensions {
         /// </summary>
         /// <param name="streamName">Stream name for the aggregate</param>
         /// <param name="aggregate">Aggregate instance</param>
-        /// <param name="amendEvent">Optional: function to add extra information to the event before it gets stored</param>
+        /// <param name="amendEvent">Optional: function to add extra information to the event before it gets stored.
+        /// For a state with a stream declaration, it can change only the event ID and metadata, not the payload.</param>
         /// <param name="cancellationToken">Cancellation token</param>
         /// <typeparam name="TAggregate">Aggregate type</typeparam>
         /// <typeparam name="TState">Aggregate state type</typeparam>
         /// <returns>Append event result</returns>
         /// <exception cref="OptimisticConcurrencyException{T, TState}">Gets thrown if the expected stream version mismatches with the given original stream version</exception>
+        /// <exception cref="PersistenceConfigurationException">Thrown if the declarations of the store cannot be used for the state or the stream, nothing is written</exception>
+        /// <exception cref="EventMappingException">Thrown if an event of a declared state cannot be converted to its stored contract, nothing is written</exception>
+        /// <exception cref="InvalidOperationException">Thrown if <paramref name="amendEvent"/> changed the payload of an event of a declared state, nothing is written</exception>
         public async Task<AppendEventsResult> StoreAggregate<TAggregate, TState>(
                 StreamName        streamName,
                 TAggregate        aggregate,
@@ -45,13 +49,18 @@ public static class AggregatePersistenceExtensions {
         /// <param name="aggregate">Aggregate instance</param>
         /// <param name="id">Aggregate identity</param>
         /// <param name="streamNameMap">Optional: stream name map</param>
-        /// <param name="amendEvent">Optional: function to add extra information to the event before it gets stored</param>
+        /// <param name="amendEvent">Optional: function to add extra information to the event before it gets stored.
+        /// For a state with a stream declaration, it can change only the event ID and metadata, not the payload.</param>
         /// <param name="cancellationToken">Cancellation token</param>
         /// <typeparam name="TAggregate">Aggregate type</typeparam>
         /// <typeparam name="TState">Aggregate state type</typeparam>
         /// <typeparam name="TId">Aggregate identity type</typeparam>
         /// <returns>Append event result</returns>
         /// <exception cref="OptimisticConcurrencyException{T, TState}">Gets thrown if the expected stream version mismatches with the given original stream version</exception>
+        /// <exception cref="PersistenceConfigurationException">Thrown if the declarations of the store cannot be used for the state or the stream, nothing is written</exception>
+        /// <exception cref="EventMappingException">Thrown if an event of a declared state cannot be converted to its stored contract, nothing is written</exception>
+        /// <exception cref="InvalidOperationException">Thrown if the given ID is not the ID of the aggregate state, or if <paramref name="amendEvent"/> changed the payload of an event of a declared state,
+        /// nothing is written</exception>
         public Task<AppendEventsResult> StoreAggregate<TAggregate, TState, TId>(
                 TAggregate        aggregate,
                 TId               id,
@@ -75,13 +84,17 @@ public static class AggregatePersistenceExtensions {
         /// </summary>
         /// <param name="aggregate">Aggregate instance</param>
         /// <param name="streamNameMap">Optional: stream name map</param>
-        /// <param name="amendEvent">Optional: function to add extra information to the event before it gets stored</param>
+        /// <param name="amendEvent">Optional: function to add extra information to the event before it gets stored.
+        /// For a state with a stream declaration, it can change only the event ID and metadata, not the payload.</param>
         /// <param name="cancellationToken">Cancellation token</param>
         /// <typeparam name="TAggregate">Aggregate type</typeparam>
         /// <typeparam name="TState">Aggregate state type</typeparam>
         /// <typeparam name="TId">Aggregate identity type</typeparam>
         /// <returns>Append event result</returns>
         /// <exception cref="OptimisticConcurrencyException{T, TState}">Gets thrown if the expected stream version mismatches with the given original stream version</exception>
+        /// <exception cref="PersistenceConfigurationException">Thrown if the declarations of the store cannot be used for the state or the stream, nothing is written</exception>
+        /// <exception cref="EventMappingException">Thrown if an event of a declared state cannot be converted to its stored contract, nothing is written</exception>
+        /// <exception cref="InvalidOperationException">Thrown if <paramref name="amendEvent"/> changed the payload of an event of a declared state, nothing is written</exception>
         public Task<AppendEventsResult> StoreAggregate<TAggregate, TState, TId>(
                 TAggregate        aggregate,
                 StreamNameMap?    streamNameMap     = null,
@@ -110,7 +123,9 @@ public static class AggregatePersistenceExtensions {
         /// <typeparam name="TState">Aggregate state type</typeparam>
         /// <returns>Aggregate instance</returns>
         /// <exception cref="AggregateNotFoundException{T,TState}">If failIfNotFound set to true, this exception is thrown if there's no stream</exception>
-        /// <exception cref="Exception"></exception>
+        /// <exception cref="PersistenceConfigurationException">Thrown if the declarations of the store cannot be used for the state or the stream, nothing is read</exception>
+        /// <exception cref="EventMappingException">Thrown if a stored event of a declared state cannot be converted</exception>
+        /// <exception cref="InvalidOperationException">Thrown if an event of a declared state could not be deserialized</exception>
         public async Task<TAggregate> LoadAggregate<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TAggregate, TState>(
                 StreamName                streamName,
                 bool                      failIfNotFound    = true,
@@ -136,7 +151,9 @@ public static class AggregatePersistenceExtensions {
         /// <typeparam name="TId">Aggregate identity type</typeparam>
         /// <returns>Aggregate instance</returns>
         /// <exception cref="AggregateNotFoundException{T,TState}">If failIfNotFound set to true, this exception is thrown if there's no stream</exception>
-        /// <exception cref="Exception"></exception>
+        /// <exception cref="PersistenceConfigurationException">Thrown if the declarations of the store cannot be used for the state or the stream, nothing is read</exception>
+        /// <exception cref="EventMappingException">Thrown if a stored event of a declared state cannot be converted</exception>
+        /// <exception cref="InvalidOperationException">Thrown if an event of a declared state could not be deserialized</exception>
         public async Task<TAggregate> LoadAggregate<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TAggregate, TState, TId>(
                 TId                       aggregateId,
                 StreamNameMap?            streamNameMap     = null,

@@ -71,6 +71,7 @@ Invalid declarations cause `PersistenceConfigurationException`:
 - Other checks run when the host starts, before any hosted service starts, or earlier if a store is resolved before that. They find:
   - stored type names that conflict with another map or the type mapper;
   - states that handle unknown events;
+  - a `StreamNameMap` in the container with a rule for an ID type that has a stream declaration;
   - several readers or writers registered for one declared store;
   - different functions of the same type passed to `AddEventReader` and `AddEventWriter`. The second function has no effect, so use `AddEventReaderWriter` for one store. For two stores, use functions that return different types, such as `AddEventReader<IEventReader>(...)` and `AddEventWriter<IEventWriter>(...)`;
   - a direct registration, such as `AddSingleton<IEventStore>(...)` or the obsolete `AddAggregateStore`, that the container would use instead of the interface supplied by these methods for a declared store. It would ignore the declarations, so remove it. In tests, replace the store with the same methods.
