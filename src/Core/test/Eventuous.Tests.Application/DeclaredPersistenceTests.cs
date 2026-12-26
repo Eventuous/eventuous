@@ -238,7 +238,7 @@ public class DeclaredPersistenceTests {
 
         // The service has no catalog
         var service   = CreateService(type, null, new() { ResolveStore = _ => wrapper });
-        var exception = await HandleError<PersistenceConfigurationException>(service, cancellationToken);
+        var exception = await HandleThrows<PersistenceConfigurationException>(service, cancellationToken);
         await Assert.That(exception.Message).Contains(reason);
         await AssertNotAccessed();
     }
@@ -272,7 +272,7 @@ public class DeclaredPersistenceTests {
     public async Task ShouldRequireCatalogForFunctionalId(CancellationToken cancellationToken) {
         foreach (var expectedState in AllStates) {
             var service   = new FunctionalAccountService(_raw, _raw, new() { ExpectedState = expectedState });
-            var exception = await HandleError<PersistenceConfigurationException>(service, cancellationToken);
+            var exception = await HandleThrows<PersistenceConfigurationException>(service, cancellationToken);
 
             await Assert.That(exception.Message).Contains("there is no persistence catalog");
             await AssertNotAccessed();
@@ -300,7 +300,7 @@ public class DeclaredPersistenceTests {
         return;
 
         async Task AssertRejected(ServiceOptions options, string reason) {
-            var exception = await HandleError<InvalidOperationException>(CreateService(type, _store, options), cancellationToken);
+            var exception = await HandleThrows<InvalidOperationException>(CreateService(type, _store, options), cancellationToken);
 
             await Assert.That(exception.Message).Contains(reason);
             await Assert.That(_raw.Writes).IsEqualTo(0);
@@ -315,7 +315,7 @@ public class DeclaredPersistenceTests {
         var writes = _raw.Writes;
 
         foreach (var contract in new object[] { new DepositV2(10), new DepositV1(1000) }) {
-            var exception = await HandleError<EventMappingException>(CreateService(type, _store, new() { Event = contract }), cancellationToken);
+            var exception = await HandleThrows<EventMappingException>(CreateService(type, _store, new() { Event = contract }), cancellationToken);
 
             await Assert.That(exception.Message).Contains($"emit {typeof(Deposited).FullName} instead");
         }
@@ -367,7 +367,7 @@ public class DeclaredPersistenceTests {
         var bound   = CreateService(type, null, new() { Catalog = _catalog, ResolveStore = _ => _store });
         var unbound = CreateService(type, null, new() { Catalog = _catalog, ResolveStore = _ => _raw });
 
-        var exception = await HandleError<PersistenceConfigurationException>(unbound, cancellationToken);
+        var exception = await HandleThrows<PersistenceConfigurationException>(unbound, cancellationToken);
         await Assert.That(exception.Message).Contains("Event reader RecordingStore is not bound");
         await AssertNotAccessed();
 
@@ -450,10 +450,14 @@ public class DeclaredPersistenceTests {
         return (await Assert.That(result.Exception).IsTypeOf<TException>())!;
     }
 
+    static async Task<TException> HandleThrows<TException>(ICommandService<AccountState> service, CancellationToken cancellationToken)
+        where TException : Exception
+        => (await Assert.That(() => service.Handle(new Deposit("42", 10), cancellationToken)!).ThrowsExactly<TException>())!;
+
     async Task AssertRejectedBeforeAccess(ServiceType type, ServiceOptions options, string reason, CancellationToken cancellationToken) {
         foreach (var expectedState in AllStates) {
             var service   = CreateService(type, _store, options with { ExpectedState = expectedState });
-            var exception = await HandleError<PersistenceConfigurationException>(service, cancellationToken);
+            var exception = await HandleThrows<PersistenceConfigurationException>(service, cancellationToken);
 
             await Assert.That(exception.Message).Contains(reason);
             await AssertNotAccessed();
