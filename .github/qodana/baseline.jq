@@ -17,4 +17,6 @@
   | .tool.driver.rules |= map(select(.id | IN($used[])))
   # Not needed to match problems, and has the name and email of the last committer
   | del(.artifacts, .versionControlProvenance, .properties.deviceId)
+  # Points to the removed artifacts
+  | del(.results[] | .. | .artifactLocation? | .index?)
 )
