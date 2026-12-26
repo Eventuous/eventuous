@@ -87,6 +87,11 @@ public sealed class EventMap {
     public bool Produces(Type domainType) => _produced.Contains(domainType);
 
     /// <summary>
+    /// Gets the domain event type that a stored contract is read as, or null if the map has no rule to read it.
+    /// </summary>
+    internal Type? GetDomainType(Type storedType) => _readers.TryGetValue(storedType, out var reader) ? reader.DomainType : null;
+
+    /// <summary>
     /// Registers the names of stored contracts. A <see cref="TypeMapper"/> gets the types added,
     /// any other mapper is only checked to know them already.
     /// </summary>

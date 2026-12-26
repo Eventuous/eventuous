@@ -6,4 +6,7 @@
     <ItemGroup>
         <ProjectReference Include="..\Eventuous.Shared\Eventuous.Shared.csproj"/>
     </ItemGroup>
+    <ItemGroup>
+        <InternalsVisibleTo Include="Eventuous.Persistence"/>
+    </ItemGroup>
 </Project>

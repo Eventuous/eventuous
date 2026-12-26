@@ -93,6 +93,15 @@ public class PersistenceCatalogTests {
     }
 
     [Test]
+    public async Task ShouldRejectHandlerForConvertedContract() {
+        var exception = await AssertRejected(c => c.Store().State<StoredContractState>(Map));
+
+        await Assert.That(exception.Message).Contains(nameof(StoredContractState));
+        await Assert.That(exception.Message).Contains(typeof(DepositV1).FullName!);
+        await Assert.That(exception.Message).Contains(typeof(Deposited).FullName!);
+    }
+
+    [Test]
     public async Task ShouldAcceptRegisteredHandledEvent() {
         var typeMapper = new TypeMapper();
         typeMapper.AddType<UnknownEvent>("unknown-event");
@@ -126,10 +135,17 @@ public class PersistenceCatalogTests {
         var typeMapper = new TypeMapper();
         typeMapper.AddType<UnknownEvent>("account.deposited.v2");
 
-        var exception = await Assert.That(() => PersistenceCatalog.Create(c => c.Store().State<AccountState>(Map), typeMapper))
-            .Throws<PersistenceConfigurationException>();
+        var exception = await Assert.That(() => PersistenceCatalog.Create(Configure, typeMapper)).Throws<PersistenceConfigurationException>();
 
         await Assert.That(exception!.InnerException).IsTypeOf<ArgumentException>();
+        await Assert.That(exception.Message).Contains("store 'retail'");
+
+        return;
+
+        static void Configure(PersistenceCatalogBuilder c) {
+            c.Store();
+            c.Store("retail").State<AccountState>(Map);
+        }
     }
 
     [Test]
@@ -276,6 +292,10 @@ public class PersistenceCatalogTests {
     abstract record IntermediateState<T> : State<T, OtherId> where T : IntermediateState<T>;
 
     record DerivedOtherIdState : IntermediateState<DerivedOtherIdState>;
+
+    record StoredContractState : State<StoredContractState> {
+        public StoredContractState() => On<DepositV1>((s, _) => s);
+    }
 
     record UnknownEvent;
 
