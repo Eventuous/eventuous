@@ -28,6 +28,11 @@ public class StartAllFromLatest()
     }
 
     [Test]
+    public async Task SqlServer_ShouldHandleFirstEventAppendedBeforeRestart(CancellationToken cancellationToken) {
+        await ShouldHandleFirstEventAppendedBeforeRestart(cancellationToken);
+    }
+
+    [Test]
     public async Task SqlServer_ShouldNotHandleSingleEventAppendedBeforeStart(CancellationToken cancellationToken) {
         await ShouldNotHandleSingleEventAppendedBeforeStart(cancellationToken);
     }
@@ -54,6 +59,11 @@ public class StartStreamFromLatest(StreamNameFixture streamNameFixture)
     [Test]
     public async Task SqlServer_ShouldHandleFirstEventAppendedBeforeReconnect(CancellationToken cancellationToken) {
         await ShouldHandleFirstEventAppendedBeforeReconnect(cancellationToken);
+    }
+
+    [Test]
+    public async Task SqlServer_ShouldHandleFirstEventAppendedBeforeRestart(CancellationToken cancellationToken) {
+        await ShouldHandleFirstEventAppendedBeforeRestart(cancellationToken);
     }
 
     [Test]

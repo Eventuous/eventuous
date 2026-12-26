@@ -2,11 +2,13 @@ using DotNet.Testcontainers.Containers;
 using Eventuous.Subscriptions;
 using Eventuous.Subscriptions.Checkpoints;
 using Eventuous.Subscriptions.Diagnostics;
+using Eventuous.Subscriptions.Filters;
 using Eventuous.Sut.Domain;
 using Eventuous.Tests.Persistence.Base.Fixtures;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using ILogger = Microsoft.Extensions.Logging.ILogger;
 using LogLevel = Microsoft.Extensions.Logging.LogLevel;
 
@@ -68,6 +70,16 @@ public abstract class SubscriptionFixtureBase<TContainer, TSubscription, TSubscr
         );
 
     protected internal ValueTask StopSubscription() => Subscription.UnsubscribeWithLog(Log);
+
+    /// <summary>
+    /// Replaces the stopped subscription with a new instance that shares nothing with it except the stores and
+    /// the handler, like a process restart does.
+    /// </summary>
+    protected internal async Task ReplaceSubscription() {
+        await ((IAsyncDisposable)Subscription).DisposeAsync();
+        var options = Provider.GetRequiredService<IOptionsMonitor<TSubscriptionOptions>>().Get(SubscriptionId);
+        Subscription = ActivatorUtilities.CreateInstance<TSubscription>(Provider, options, new ConsumePipe().AddDefaultConsumer(Handler));
+    }
 
     protected abstract TCheckpointStore GetCheckpointStore(IServiceProvider sp);
 

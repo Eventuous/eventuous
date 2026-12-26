@@ -81,10 +81,12 @@ public class ElasticCheckpointStore : ICheckpointStore {
 }
 
 file record Checkpoint(string Id, ulong? Position) {
-    public static Checkpoint FromCheckpoint(EventuousCheckpoint checkpoint) =>
-        new(checkpoint.Id, checkpoint.Position);
+    public bool IsStartOfStream { get; init; }
 
-    public EventuousCheckpoint ToCheckpoint() => new(Id, Position);
+    public static Checkpoint FromCheckpoint(EventuousCheckpoint checkpoint) =>
+        new(checkpoint.Id, checkpoint.Position) { IsStartOfStream = checkpoint.IsStartOfStream };
+
+    public EventuousCheckpoint ToCheckpoint() => new(Id, Position) { IsStartOfStream = IsStartOfStream };
 }
 
 [PublicAPI]
