@@ -123,10 +123,12 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
     /// <summary>
     /// A rule declared by <c>EventMapBuilder</c>. The stored and domain types are the same if the event is stored as is.
     /// </summary>
-    readonly struct EventMapRule(ITypeSymbol storedType, ITypeSymbol domainType, bool isWritten) {
+    readonly struct EventMapRule(ITypeSymbol storedType, ITypeSymbol domainType, bool isWritten, bool hasName) {
         public ITypeSymbol StoredType { get; } = storedType;
         public ITypeSymbol DomainType { get; } = domainType;
         public bool        IsWritten  { get; } = isWritten;
+        /// <summary>Without a name, the stored contract must get it elsewhere</summary>
+        public bool        HasName    { get; } = hasName;
     }
 
     /// <summary>
@@ -135,6 +137,7 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
     /// </summary>
     sealed class EventTypes(KnownTypeSymbols knownTypes, bool deferDomainChecks) {
         readonly ConcurrentDictionary<ITypeSymbol, bool> _named   = new(SymbolEqualityComparer.Default);
+        readonly ConcurrentDictionary<ITypeSymbol, bool> _stored  = new(SymbolEqualityComparer.Default);
         readonly ConcurrentDictionary<ITypeSymbol, bool> _written = new(SymbolEqualityComparer.Default);
         readonly ConcurrentDictionary<ITypeSymbol, bool> _read    = new(SymbolEqualityComparer.Default);
         readonly ConcurrentBag<Usage>                    _usages  = [];
@@ -142,7 +145,8 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
         public void AddNamedType(ITypeSymbol type) => _named.TryAdd(type, true);
 
         public void AddRule(EventMapRule rule) {
-            AddNamedType(rule.StoredType);
+            if (rule.HasName) AddNamedType(rule.StoredType);
+            _stored.TryAdd(rule.StoredType, true);
             (rule.IsWritten ? _written : _read).TryAdd(rule.DomainType, true);
         }
 
@@ -167,8 +171,8 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
         bool IsCovered(Usage usage)
             => _named.ContainsKey(usage.Type)
             || usage.Kind switch {
-                UsageKind.Write  => _written.ContainsKey(usage.Type),
-                UsageKind.Replay => _written.ContainsKey(usage.Type) || _read.ContainsKey(usage.Type),
+                UsageKind.Write  => _written.ContainsKey(usage.Type) || _stored.ContainsKey(usage.Type),
+                UsageKind.Replay => _written.ContainsKey(usage.Type) || _stored.ContainsKey(usage.Type) || _read.ContainsKey(usage.Type),
                 _                => false,
             };
     }
@@ -260,7 +264,7 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
         if (body is null) return;
 
         foreach (var op in body.Descendants()) {
-            if (op is IObjectCreationOperation create && !IsPartOfAnotherEvent(create)) events.AddUsage(create.Type, UsageKind.Write, create.Syntax);
+            if (op is IObjectCreationOperation create && IsEventCreation(create)) events.AddUsage(create.Type, UsageKind.Write, create.Syntax);
         }
     }
 
@@ -277,12 +281,13 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
     static EventMapRule? GetEventMapRule(IMethodSymbol method, KnownTypeSymbols knownTypes) {
         if (!SymbolEqualityComparer.Default.Equals(method.ContainingType, knownTypes.EventMapBuilder)) return null;
 
-        var types = method.TypeArguments;
+        var types   = method.TypeArguments;
+        var hasName = method.Parameters.Any(x => x.Type.SpecialType == SpecialType.System_String);
 
         return (method.Name, types.Length) switch {
-            ("Map", 1)  => new(types[0], types[0], isWritten: true),
-            ("Map", 2)  => new(types[1], types[0], isWritten: true),
-            ("Read", 2) => new(types[0], types[1], isWritten: false),
+            ("Map", 1)  => new(types[0], types[0], isWritten: true, hasName),
+            ("Map", 2)  => new(types[1], types[0], isWritten: true, hasName),
+            ("Read", 2) => new(types[0], types[1], isWritten: false, hasName),
             _           => null
         };
     }
@@ -292,9 +297,7 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
         // If the object creation is within a method that appears to be an Act handler (returns NewEvents/ IEnumerable<object>), warn.
         if (ctx.Operation is not IObjectCreationOperation create) return;
 
-        var created = create.Type;
-
-        if (created is null || !IsConcreteEvent(created) || IsPartOfAnotherEvent(create)) return;
+        if (!IsEventCreation(create)) return;
 
         var method = GetEnclosingMethod(ctx.Operation);
 
@@ -302,19 +305,44 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
 
         // Creations inside lambdas passed to Act/ActAsync are reported by the invocation traversal; skip them here
         if (ReturnsNewEvents(method) && !IsWithinFunctionalActInvocation(create, knownTypes)) {
-            events.AddUsage(created, UsageKind.Write, create.Syntax);
+            events.AddUsage(create.Type, UsageKind.Write, create.Syntax);
         }
     }
 
+    static bool IsEventCreation(IObjectCreationOperation create)
+        => create.Type is { } type && IsConcreteEvent(type) && !IsCollection(type) && !IsPartOfEvent(create) && !IsLocalPartOfEvent(create);
+
     // An object created in the arguments or the initializer of an event is its value, such as Money in new Deposited(new Money(5)).
-    // Framework collections aren't events, so what they contain is still checked.
-    static bool IsPartOfAnotherEvent(IObjectCreationOperation create) {
-        for (var p = create.Parent; p is not (null or IAnonymousFunctionOperation or ILocalFunctionOperation); p = p.Parent) {
-            if (p is IObjectCreationOperation { Type: { } type } && IsConcreteEvent(type)) return true;
+    // Collections aren't events, so what they contain is still checked.
+    static bool IsPartOfEvent(IOperation value) {
+        for (var p = value.Parent; p is not (null or IAnonymousFunctionOperation or ILocalFunctionOperation); p = p.Parent) {
+            if (p is IObjectCreationOperation { Type: { } type } && IsConcreteEvent(type) && !IsCollection(type)) return true;
         }
 
         return false;
     }
+
+    // The same value can be in a local variable first. If it's used anywhere else, it can be an event.
+    static bool IsLocalPartOfEvent(IObjectCreationOperation create) {
+        IOperation value = create;
+
+        while (value.Parent is IConversionOperation conversion) value = conversion;
+
+        if (value.Parent is not IVariableInitializerOperation { Parent: IVariableDeclaratorOperation { Symbol: var local } }) return false;
+
+        var root = value;
+
+        while (root.Parent != null) root = root.Parent;
+
+        var references = root.Descendants()
+            .OfType<ILocalReferenceOperation>()
+            .Where(x => SymbolEqualityComparer.Default.Equals(x.Local, local))
+            .ToArray();
+
+        return references.Length > 0 && references.All(IsPartOfEvent);
+    }
+
+    static bool IsCollection(ITypeSymbol type) => type.AllInterfaces.Any(x => x.SpecialType == SpecialType.System_Collections_IEnumerable);
 
     static bool IsWithinFunctionalActInvocation(IOperation op, KnownTypeSymbols knownTypes) {
         for (var p = op.Parent; p != null; p = p.Parent) {

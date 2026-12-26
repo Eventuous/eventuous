@@ -96,13 +96,13 @@ public class Analyzer_EventMap_Tests {
         => await AssertFindings([Domain, Handlers, Map(ReadV2)], Apply, Act, DomainOn);
 
     [Test]
-    public async Task Should_cover_domain_event_by_map_without_names()
+    public async Task Should_cover_only_domain_event_by_map_without_names()
         => await AssertFindings(
             [
                 Domain, Handlers,
                 Map("m.Map<Deposited, DepositV2>(e => new(e.Amount), e => new(e.Amount)).Read<DepositV1, Deposited>(e => new(e.Cents / 100m));"),
             ],
-            DomainOn
+            DomainOn, StoredOn
         );
 
     [Test]
