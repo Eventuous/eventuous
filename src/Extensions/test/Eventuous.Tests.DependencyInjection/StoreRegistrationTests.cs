@@ -1,7 +1,9 @@
 using Eventuous.Diagnostics;
+using Eventuous.Diagnostics.Tracing;
 using Eventuous.Testing;
 using Eventuous.Tests.DependencyInjection.Sut;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Shouldly;
 
@@ -52,156 +54,189 @@ public class StoreRegistrationTests {
     }
 
     [Test]
-    [Arguments(false, false, true)]
-    [Arguments(false, true, true)]
-    [Arguments(true, false, true)]
-    [Arguments(true, true, true)]
-    [Arguments(false, false, false)]
-    [Arguments(false, true, false)]
-    [Arguments(true, false, false)]
-    [Arguments(true, true, false)]
-    public async Task StandaloneRegistrationUsesTheExistingBackingStore(bool tracing, bool factory, bool readerOnly) {
+    [MatrixDataSource]
+    public async Task StandaloneRegistrationUsesTheExistingBackingStore([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool readerOnly) {
         using var diagnostics = new DiagnosticsSetting(tracing);
         var backing = new InMemoryEventStore();
         var stream = new StreamName("standalone-store");
-        var factoryCalls = 0;
-        using var host = new HostBuilder().ConfigureServices(services => {
-            services.AddSingleton(backing);
-            InMemoryEventStore Create(IServiceProvider _) { factoryCalls++; return new(); }
-            if (readerOnly) {
-                if (factory) services.AddEventReader<InMemoryEventStore>(Create);
-                else services.AddEventReader<InMemoryEventStore>();
-            }
-            else {
-                if (factory) services.AddEventWriter<InMemoryEventStore>(Create);
-                else services.AddEventWriter<InMemoryEventStore>();
-            }
-        }).Build();
-        await host.StartAsync();
+        var services = new ServiceCollection().AddSingleton(backing);
+        if (readerOnly) services.AddEventReader<InMemoryEventStore>();
+        else services.AddEventWriter<InMemoryEventStore>();
+        await using var provider = services.BuildServiceProvider();
 
         if (readerOnly) {
             await Append(backing, stream, "seeded");
-            (await Read(host.Services.GetRequiredService<IEventReader>(), stream)).ShouldBe(new[] { "seeded" });
+            (await Read(provider.GetRequiredService<IEventReader>(), stream)).ShouldBe(["seeded"]);
         }
         else {
-            await Append(host.Services.GetRequiredService<IEventWriter>(), stream, "written");
-            (await Read(backing, stream)).ShouldBe(new[] { "written" });
+            await Append(provider.GetRequiredService<IEventWriter>(), stream, "written");
+            (await Read(backing, stream)).ShouldBe(["written"]);
         }
-        factoryCalls.ShouldBe(0);
-        await host.StopAsync();
-    }
-
-    [Test]
-    [Arguments(false, false)]
-    [Arguments(false, true)]
-    [Arguments(true, false)]
-    [Arguments(true, true)]
-    public async Task RepeatedRegistrationKeepsOneServiceAndOneFactory(bool tracing, bool factory) {
-        using var diagnostics = new DiagnosticsSetting(tracing);
-        var firstCalls = 0;
-        var secondCalls = 0;
-        using var host = new HostBuilder().ConfigureServices(services => {
-            Register<InMemoryEventStore>(services, Registration.Store, factory, _ => { firstCalls++; return new(); });
-            Register<InMemoryEventStore>(services, Registration.Store, factory, _ => { secondCalls++; return new(); });
-        }).Build();
-        await host.StartAsync();
-
-        var writer = host.Services.GetServices<IEventWriter>().ShouldHaveSingleItem();
-        var reader = host.Services.GetServices<IEventReader>().ShouldHaveSingleItem();
-        var store = host.Services.GetServices<IEventStore>().ShouldHaveSingleItem();
-        var stream = new StreamName("repeated-store");
-        await Append(writer, stream, "once");
-        (await Read(reader, stream)).ShouldBe(new[] { "once" });
-        (await store.StreamExists(stream)).ShouldBeTrue();
-        firstCalls.ShouldBe(factory ? 1 : 0);
-        secondCalls.ShouldBe(0);
-        await host.StopAsync();
-    }
-
-    [Test]
-    [Arguments(false, false)]
-    [Arguments(false, true)]
-    [Arguments(true, false)]
-    [Arguments(true, true)]
-    public async Task RegistrationPreservesExplicitInterfaceOverrides(bool tracing, bool factory) {
-        using var diagnostics = new DiagnosticsSetting(tracing);
-        var existing = new InMemoryEventStore();
-        var factoryCalls = 0;
-        using var host = new HostBuilder().ConfigureServices(services => {
-            services.AddSingleton<IEventStore>(existing);
-            services.AddSingleton<IEventReader>(existing);
-            services.AddSingleton<IEventWriter>(existing);
-            Register<InMemoryEventStore>(services, Registration.Store, factory, _ => { factoryCalls++; return new(); });
-        }).Build();
-        await host.StartAsync();
-
-        var stream = new StreamName("explicit-store");
-        await Append(host.Services.GetRequiredService<IEventWriter>(), stream, "preserved");
-        (await Read(existing, stream)).ShouldBe(new[] { "preserved" });
-        host.Services.GetRequiredService<IEventReader>().ShouldBeSameAs(existing);
-        host.Services.GetRequiredService<IEventStore>().ShouldBeSameAs(existing);
-        factoryCalls.ShouldBe(0);
-        await host.StopAsync();
-    }
-
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task SkippedReaderDoesNotReceiveWrites(bool tracing) {
-        using var diagnostics = new DiagnosticsSetting(tracing);
-        var replica = new InMemoryEventStore();
-        var primary = new InMemoryEventStore();
-        var explicitReader = new InMemoryEventStore();
-        await using var provider = new ServiceCollection()
-            .AddSingleton<IEventReader>(explicitReader)
-            .AddEventReader(_ => replica)
-            .AddEventWriter(_ => primary)
-            .BuildServiceProvider();
-
-        var stream = new StreamName("skipped-reader");
-        await Append(provider.GetRequiredService<IEventWriter>(), stream, "written");
-
-        (await primary.StreamExists(stream, default)).ShouldBeTrue();
-        (await replica.StreamExists(stream, default)).ShouldBeFalse();
-        provider.GetRequiredService<IEventReader>().ShouldBeSameAs(explicitReader);
-    }
-
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task SkippedWriterIsNotUsedForReads(bool tracing) {
-        using var diagnostics = new DiagnosticsSetting(tracing);
-        var primary = new InMemoryEventStore();
-        var replica = new InMemoryEventStore();
-        var explicitWriter = new InMemoryEventStore();
-        await using var provider = new ServiceCollection()
-            .AddSingleton<IEventWriter>(explicitWriter)
-            .AddEventWriter(_ => primary)
-            .AddEventReader(_ => replica)
-            .BuildServiceProvider();
-
-        var stream = new StreamName("skipped-writer");
-        await Append(replica, stream, "replicated");
-
-        (await Read(provider.GetRequiredService<IEventReader>(), stream)).ShouldBe(["replicated"]);
-        provider.GetRequiredService<IEventWriter>().ShouldBeSameAs(explicitWriter);
     }
 
     [Test]
     [MatrixDataSource]
-    public async Task UnusedStoreIsNotValidatedWhenEveryInterfaceIsSupplied([Matrix(true, false)] bool tracing, [Matrix] Registration registration) {
+    public void RepeatedRegistrationIsRejected(
+            [Matrix(true, false)] bool tracing,
+            [Matrix(true, false)] bool factory,
+            [Matrix] Registration      first,
+            [Matrix] Registration      second
+        ) {
         using var diagnostics = new DiagnosticsSetting(tracing);
-        var existing = new InMemoryEventStore();
-        var services = new ServiceCollection()
-            .AddSingleton<IEventReader>(existing)
-            .AddSingleton<IEventWriter>(existing)
-            .AddSingleton<IEventStore>(existing);
-        Register<UnconstructableStore>(services, registration, false, _ => throw new InvalidOperationException());
+        var services = new ServiceCollection();
+        Register<InMemoryEventStore>(services, first, factory, _ => new());
+        var count = services.Count;
 
-        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
+        var exception = Should.Throw<InvalidOperationException>(() => Register<OtherStore>(services, second, factory, _ => new()));
 
-        provider.GetService<UnconstructableStore>().ShouldBeNull();
-        provider.GetRequiredService<IEventStore>().ShouldBeSameAs(existing);
+        exception.Message.ShouldContain(nameof(OtherStore));
+        exception.Message.ShouldContain(nameof(IEventReader));
+        services.Count.ShouldBe(count);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public void ExistingInterfaceIsRejected(
+            [Matrix(true, false)] bool                                                         tracing,
+            [Matrix(true, false)] bool                                                         factory,
+            [Matrix(typeof(IEventStore), typeof(IEventReader), typeof(IEventWriter))] Type existing
+        ) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        IServiceCollection services = new ServiceCollection();
+        services.Add(new(existing, new InMemoryEventStore()));
+
+        var exception = Should.Throw<InvalidOperationException>(() => Register<OtherStore>(services, Registration.Store, factory, _ => new()));
+
+        exception.Message.ShouldContain(existing.Name);
+        services.Count.ShouldBe(1);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public void IgnoredFactoryIsRejected([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool readerFirst) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var replica = new InMemoryEventStore();
+        var primary = new InMemoryEventStore();
+        var services = new ServiceCollection();
+        if (readerFirst) services.AddEventReader(_ => replica);
+        else services.AddEventWriter(_ => primary);
+        var count = services.Count;
+
+        // Both interfaces resolve the store by its type, so they would share the first one
+        var exception = Should.Throw<InvalidOperationException>(() => {
+                if (readerFirst) services.AddEventWriter(_ => primary);
+                else services.AddEventReader(_ => replica);
+            }
+        );
+
+        exception.Message.ShouldContain(nameof(InMemoryEventStore));
+        exception.Message.ShouldContain("factory");
+        services.Count.ShouldBe(count);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public void FactoryForAnExistingInstanceIsRejected([Matrix(true, false)] bool tracing, [Matrix] Registration registration) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var services = new ServiceCollection().AddSingleton(new InMemoryEventStore());
+
+        Should.Throw<InvalidOperationException>(() => Register<InMemoryEventStore>(services, registration, true, _ => new()));
+
+        services.Count.ShouldBe(1);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task ReaderAndWriterOfDifferentTypesAreSeparate([Matrix(true, false)] bool tracing) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var replica = new InMemoryEventStore();
+        var primary = new OtherStore();
+        await using var provider = new ServiceCollection().AddEventReader(_ => replica).AddEventWriter(_ => primary).BuildServiceProvider();
+
+        var stream = new StreamName("separate");
+        await Append(provider.GetRequiredService<IEventWriter>(), stream, "written");
+
+        (await primary.StreamExists(stream, default)).ShouldBeTrue();
+        (await replica.StreamExists(stream, default)).ShouldBeFalse();
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task RemovedStoreCanBeReplaced([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool archive) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var original = new InMemoryEventStore();
+        var replacement = new OtherStore();
+        var services = new ServiceCollection();
+        if (archive) services.AddEventStore(_ => original, _ => new InMemoryEventStore());
+        else services.AddEventStore(_ => original);
+
+        services.RemoveAll<IEventStore>().RemoveAll<IEventReader>().RemoveAll<IEventWriter>();
+        services.AddEventStore(_ => replacement);
+        await using var provider = services.BuildServiceProvider();
+
+        var stream = new StreamName("replaced");
+        await Append(provider.GetRequiredService<IEventWriter>(), stream, "written");
+
+        (await replacement.StreamExists(stream, default)).ShouldBeTrue();
+        (await original.StreamExists(stream, default)).ShouldBeFalse();
+        (await Read(provider.GetRequiredService<IEventReader>(), stream)).ShouldBe(["written"]);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task TracedStoreCanBeRegisteredExplicitly([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool factory) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var traced = new TracedEventStore(new InMemoryEventStore());
+        var services = new ServiceCollection();
+        if (factory) services.AddEventStore(_ => traced);
+        else services.AddSingleton(traced).AddEventStore<TracedEventStore>();
+        await using var provider = services.BuildServiceProvider();
+
+        provider.GetRequiredService<IEventStore>().ShouldBeSameAs(traced);
+        provider.GetRequiredService<IEventReader>().ShouldBeSameAs(traced);
+        provider.GetRequiredService<IEventWriter>().ShouldBeSameAs(traced);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task InterfaceRegisteredLaterOverridesTheStore([Matrix(true, false)] bool tracing) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var reader = new InMemoryEventStore();
+        await using var provider = new ServiceCollection()
+            .AddEventStore<OtherStore>()
+            .AddSingleton<IEventReader>(reader)
+            .BuildServiceProvider();
+
+        provider.GetRequiredService<IEventReader>().ShouldBeSameAs(reader);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public void StoreWithArchiveIsRejectedWhenAStoreExists(
+            [Matrix(true, false)] bool tracing,
+            [Matrix(true, false)] bool factory,
+            [Matrix(true, false)] bool archiveFirst
+        ) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var services = new ServiceCollection();
+        if (archiveFirst) AddWithArchive();
+        else services.AddEventStore<InMemoryEventStore>();
+        var count = services.Count;
+
+        Should.Throw<InvalidOperationException>(() => {
+                if (archiveFirst) services.AddEventStore<InMemoryEventStore>();
+                else AddWithArchive();
+            }
+        );
+
+        services.Count.ShouldBe(count);
+
+        return;
+
+        void AddWithArchive() {
+            if (factory) services.AddEventStore(_ => new OtherStore(), _ => new DisposableStore());
+            else services.AddEventStore<OtherStore, DisposableStore>();
+        }
     }
 
     [Test]
@@ -231,7 +266,6 @@ public class StoreRegistrationTests {
     [MatrixDataSource]
     public async Task SuppliedStoreInstanceIsNotDisposed(
             [Matrix(true, false)] bool tracing,
-            [Matrix(true, false)] bool factory,
             [Matrix(true, false)] bool asyncDisposal,
             [Matrix] Registration      registration
         ) {
@@ -239,8 +273,8 @@ public class StoreRegistrationTests {
         var disposable = new DisposableStore();
         var asyncDisposable = new AsyncDisposableStore();
         var services = new ServiceCollection().AddSingleton(disposable).AddSingleton(asyncDisposable);
-        if (asyncDisposal) Register(services, registration, factory, _ => new AsyncDisposableStore());
-        else Register(services, registration, factory, _ => new DisposableStore());
+        if (asyncDisposal) Register<AsyncDisposableStore>(services, registration);
+        else Register<DisposableStore>(services, registration);
 
         await using (var provider = services.BuildServiceProvider()) {
             ResolveAll(provider);
@@ -329,7 +363,7 @@ public class StoreRegistrationTests {
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task NonSingletonStoreIsAcceptedWhenItIsNotUsed(bool tracing) {
+    public async Task OnlyTheRegistrationInUseMustBeASingleton(bool tracing) {
         using var diagnostics = new DiagnosticsSetting(tracing);
         var shared = new InMemoryEventStore();
         var services = new ServiceCollection();
@@ -338,9 +372,6 @@ public class StoreRegistrationTests {
         services.AddSingleton(shared);
         services.AddKeyedTransient<InMemoryEventStore>("other");
         services.AddEventStore<InMemoryEventStore>();
-        // Every interface is there already, so the store isn't needed
-        services.AddScoped<DisposableStore>();
-        services.AddEventStore<DisposableStore>();
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
 
         var stream = new StreamName("accepted");
@@ -362,6 +393,9 @@ public class StoreRegistrationTests {
 
         provider.GetRequiredService<IEventReader>().ShouldNotBeSameAs(keyed);
     }
+
+    static void Register<T>(IServiceCollection services, Registration registration) where T : class, IEventStore, new()
+        => Register<T>(services, registration, false, _ => new());
 
     static void Register<T>(IServiceCollection services, Registration registration, bool factory, Func<IServiceProvider, T> create) where T : class, IEventStore {
         switch (registration) {
