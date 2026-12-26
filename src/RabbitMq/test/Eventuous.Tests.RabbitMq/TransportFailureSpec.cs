@@ -62,50 +62,26 @@ public class TransportFailureSpec(RabbitMqFixture fixture) {
     }
 
     /// <summary>
-    /// The client can restore the consumer while the drop is still being reported. The run is over by then,
-    /// so what that consumer receives is for the replacement to handle.
+    /// The client starts recovering on its own schedule, so stopping it can't wait for teardown: a recovery
+    /// under way by then would consume on a run that is over, and closing the channel would wait for it.
     /// </summary>
     [Test]
-    public async Task Does_not_handle_messages_on_a_failed_run_after_the_client_recovers(CancellationToken cancellationToken) {
-        var evt              = TestEvent.Create();
-        var handledByOldRun  = -1;
-        var consumerRestored = false;
+    public async Task Does_not_let_the_client_recover_while_the_drop_is_reported(CancellationToken cancellationToken) {
+        var connections = -1;
 
         await Subscribe(whileDropping: WhileDropping);
         await fixture.CloseAllConnections(cancellationToken);
 
-        await AssertRecovered(cancellationToken, evt);
-        await Assert.That(consumerRestored).IsTrue();
-        await Assert.That(handledByOldRun).IsEqualTo(0);
+        await AssertRecovered(cancellationToken);
+        await Assert.That(connections).IsEqualTo(0);
 
         return;
 
         async Task WhileDropping() {
-            await WaitUntil(async () => await GetConsumerCount(cancellationToken) == 1, cancellationToken);
-            consumerRestored = await GetConsumerCount(cancellationToken) == 1;
-            await Produce(evt, cancellationToken);
-
-            // Handling takes milliseconds once delivered, so this only has to be comfortably longer.
-            await Task.Delay(500, cancellationToken);
-            handledByOldRun = _handler.Handled.Count;
+            // Ten recovery intervals.
+            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+            connections = await fixture.CountConnections(_queue, cancellationToken);
         }
-    }
-
-    /// <summary>
-    /// Closing the channel waits for a recovery in progress, so a recovery that hangs must be stopped first.
-    /// </summary>
-    [Test]
-    public async Task Resubscribes_when_the_client_recovery_hangs(CancellationToken cancellationToken) {
-        await using var proxy = new StallingProxy(fixture.ConnectionFactory.Uri);
-
-        await Subscribe(uri: proxy.Uri, whileDropping: () => proxy.Stalled.WaitAsync(Deadline, cancellationToken));
-        await fixture.CloseAllConnections(cancellationToken);
-
-        await AssertRecovered(cancellationToken);
-        await Assert.That(proxy.Stalled.IsCompletedSuccessfully).IsTrue();
-
-        // Before the proxy goes, so the subscription still has a broker to say goodbye to.
-        await _subscription!.DisposeAsync();
     }
 
     [Test]
@@ -192,16 +168,14 @@ public class TransportFailureSpec(RabbitMqFixture fixture) {
     async Task Subscribe(
             bool                                               automaticRecovery = true,
             RabbitMqSubscription.HandleEventProcessingFailure? failureHandler    = null,
-            Uri?                                               uri               = null,
             Func<Task>?                                        whileDropping     = null
         ) {
         _subscription = new(
             new ConnectionFactory {
-                Uri                      = uri ?? fixture.ConnectionFactory.Uri,
+                Uri                      = fixture.ConnectionFactory.Uri,
                 ClientProvidedName       = _queue,
                 AutomaticRecoveryEnabled = automaticRecovery,
-                NetworkRecoveryInterval  = TimeSpan.FromMilliseconds(100),
-                ContinuationTimeout      = TimeSpan.FromMinutes(5)
+                NetworkRecoveryInterval  = TimeSpan.FromMilliseconds(100)
             },
             new RabbitMqSubscriptionOptions {
                 SubscriptionId = _queue,
