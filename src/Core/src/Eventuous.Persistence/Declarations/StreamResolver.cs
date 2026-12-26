@@ -11,35 +11,33 @@ readonly record struct PersistenceTarget(StreamName Stream, StateProfile? Profil
 /// <summary>
 /// The only place that selects the stream name and the state profile. It throws <see cref="PersistenceConfigurationException"/>
 /// when declarations cannot be applied, so callers must use it before any I/O.
+/// The catalog argument of its methods is the one a command service captured earlier, or null. The catalog of a bound endpoint
+/// is always used, and different catalogs are always rejected.
 /// </summary>
 static class StreamResolver {
     /// <summary>
-    /// Gets the catalog for the other methods: the one captured earlier or the one of the endpoints.
-    /// Returns null when no endpoint is bound, and throws when they carry different catalogs.
+    /// Gets the effective catalog: the one captured earlier or the one of the endpoints.
+    /// Returns null when there is none, and throws when they carry different catalogs.
+    /// The other methods do this themselves, so calling it before them is not required.
     /// </summary>
-    public static PersistenceCatalog? GetCatalog(PersistenceCatalog? current, IEventReader? reader, IEventWriter? writer) {
-        return Select(Select(current, reader, "reader"), writer, "writer");
-
-        static PersistenceCatalog? Select(PersistenceCatalog? catalog, object? endpoint, string role) {
-            if (endpoint is not IPersistenceBound bound) return catalog;
-
-            return catalog == null || ReferenceEquals(catalog, bound.Catalog) ? bound.Catalog : throw AnotherCatalog(role, bound);
-        }
-    }
+    public static PersistenceCatalog? GetCatalog(PersistenceCatalog? current, IEventReader? reader, IEventWriter? writer)
+        => GetCatalog(current, reader, writer, null);
 
     /// <summary>
-    /// Uses the physical stream name as is.
+    /// Uses the physical stream name as is, with the profile from the effective catalog.
     /// </summary>
     public static PersistenceTarget ForStream<TState>(PersistenceCatalog? catalog, IEventReader? reader, IEventWriter? writer, StreamName stream) {
-        if (catalog == null || !catalog.CoversState(typeof(TState))) return new(stream, null);
+        var effective = GetCatalog(catalog, reader, writer, typeof(TState));
 
-        var entry = GetEntry(catalog, reader, writer, typeof(TState));
+        if (effective == null || !effective.CoversState(typeof(TState))) return new(stream, null);
+
+        var entry = GetEntry(reader, writer, typeof(TState));
 
         return new(stream, GetProfile(entry, typeof(TState)));
     }
 
     /// <summary>
-    /// Uses the declared naming rule, or the legacy name if the ID type has no stream declaration.
+    /// Uses the naming rule from the effective catalog, or the legacy name if the ID type has no stream declaration.
     /// The legacy name is evaluated only when it is used.
     /// </summary>
     public static PersistenceTarget ForId<TState, TId>(
@@ -53,7 +51,7 @@ static class StreamResolver {
         => Resolve<TState, TId>(catalog, reader, writer, id, map, legacyName);
 
     /// <summary>
-    /// Uses the declared naming rule and throws if there is none.
+    /// Uses the naming rule from the effective catalog and throws if there is none.
     /// </summary>
     public static PersistenceTarget ForDeclaredId<TState, TId>(PersistenceCatalog? catalog, IEventReader? reader, IEventWriter? writer, TId id)
         where TId : Id
@@ -69,8 +67,9 @@ static class StreamResolver {
         ) where TId : Id {
         var stateType = typeof(TState);
         var idType    = typeof(TId);
+        var effective = GetCatalog(catalog, reader, writer, stateType);
 
-        if (catalog == null) {
+        if (effective == null) {
             return legacyName != null
                 ? new(legacyName(), null)
                 : throw new PersistenceConfigurationException(
@@ -79,12 +78,12 @@ static class StreamResolver {
                 );
         }
 
-        var coversState = catalog.CoversState(stateType);
-        var coversId    = catalog.CoversId(idType);
+        var coversState = effective.CoversState(stateType);
+        var coversId    = effective.CoversId(idType);
 
         if (!coversState && !coversId) return legacyName != null ? new(legacyName(), null) : throw NoStream(stateType, idType, "the persistence catalog");
 
-        var entry = GetEntry(catalog, reader, writer, coversState ? stateType : idType);
+        var entry = GetEntry(reader, writer, coversState ? stateType : idType);
 
         if (coversId) {
             if (map?.HasMapping<TId>() == true) throw PersistenceCatalog.LegacyMapConflict(idType);
@@ -128,8 +127,9 @@ static class StreamResolver {
 
     /// <summary>
     /// Gets the entry shared by all the supplied endpoints. The covered type is the reason why they must be bound.
+    /// Bound endpoints have the effective catalog at this point.
     /// </summary>
-    static StoreEntry GetEntry(PersistenceCatalog catalog, IEventReader? reader, IEventWriter? writer, Type coveredType) {
+    static StoreEntry GetEntry(IEventReader? reader, IEventWriter? writer, Type coveredType) {
         var readerEntry = GetBoundEntry(reader, "reader");
         var writerEntry = GetBoundEntry(writer, "writer");
 
@@ -146,16 +146,29 @@ static class StreamResolver {
          ?? throw new PersistenceConfigurationException($"No event reader or writer is supplied for {coveredType.FullName}, which has persistence declarations");
 
         StoreEntry? GetBoundEntry(object? endpoint, string role) {
-            if (endpoint == null) return null;
-
-            if (endpoint is not IPersistenceBound bound) {
-                throw new PersistenceConfigurationException(
+            return endpoint switch {
+                null                    => null,
+                IPersistenceBound bound => bound.Entry,
+                _ => throw new PersistenceConfigurationException(
                     $"Event {role} {endpoint.GetType().Name} is not bound to the persistence catalog, which has declarations for {coveredType.FullName}. "
                   + $"Bind it using {nameof(PersistenceBindingExtensions.WithPersistence)}"
-                );
-            }
+                )
+            };
+        }
+    }
 
-            return ReferenceEquals(bound.Catalog, catalog) ? bound.Entry : throw AnotherCatalog(role, bound, coveredType);
+    static PersistenceCatalog? GetCatalog(PersistenceCatalog? current, IEventReader? reader, IEventWriter? writer, Type? stateType) {
+        return Select(Select(current, reader, "reader"), writer, "writer");
+
+        PersistenceCatalog? Select(PersistenceCatalog? catalog, object? endpoint, string role) {
+            if (endpoint is not IPersistenceBound bound) return catalog;
+            if (catalog == null || ReferenceEquals(catalog, bound.Catalog)) return bound.Catalog;
+
+            var reason = stateType == null ? "" : $" and cannot be used for {stateType.FullName}";
+
+            throw new PersistenceConfigurationException(
+                $"Event {role} is bound to {bound.Entry.DisplayName} of another persistence catalog{reason}. Bind all the stores to the same catalog"
+            );
         }
     }
 
@@ -167,10 +180,4 @@ static class StreamResolver {
 
     static PersistenceConfigurationException NoStream(Type stateType, Type idType, string place)
         => new($"Cannot get the stream of {stateType.FullName}, {idType.FullName} has no stream declaration in {place}. Declare it using Stream<{idType.Name}>");
-
-    static PersistenceConfigurationException AnotherCatalog(string role, IPersistenceBound bound, Type? coveredType = null) {
-        var reason = coveredType == null ? "" : $" and cannot be used for {coveredType.FullName}";
-
-        return new($"Event {role} is bound to {bound.Entry.DisplayName} of another persistence catalog{reason}. Bind all the stores to the same catalog");
-    }
 }
