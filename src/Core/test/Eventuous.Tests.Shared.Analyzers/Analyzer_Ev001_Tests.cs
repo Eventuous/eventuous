@@ -109,6 +109,10 @@ public class Analyzer_Ev001_Tests {
     [Test]
     [Arguments("var price = new Money(5); return new object[] { new Deposited(price) };", "new Deposited(price)")]
     [Arguments("var price = new Money(5); return new object[] { new Deposited(default) { Fee = price } };", "new Deposited(default) { Fee = price }")]
+    [Arguments("var price = cmd.Amount > 5 ? new Money(0) : new Money(5); return new object[] { new Deposited(price) };", "new Deposited(price)")]
+    [Arguments("var price = cmd.Amount switch { 0 => new Money(0), _ => new Money(5) }; return new object[] { new Deposited(price) };", "new Deposited(price)")]
+    [Arguments("var price = new Money(5); var same = price; return new object[] { new Deposited(same) };", "new Deposited(same)")]
+    [Arguments("var notes = new List<Note> { new Note(new Money(1)) }; return new object[] { new Deposited(default) { Notes = notes } };", "new Deposited(default) { Notes = notes }")]
     [Arguments("var deposited = new Deposited(new Money(5)); return new object[] { deposited };", "new Deposited(new Money(5))")]
     [Arguments("return new EventBatch { new Deposited(new Money(5)) };", "new Deposited(new Money(5))")]
     [Arguments("var batch = new EventBatch { new Deposited(new Money(5)) }; return batch;", "new Deposited(new Money(5))")]
@@ -117,8 +121,22 @@ public class Analyzer_Ev001_Tests {
 
         var finding = new Finding(EventUsageAnalyzer.DiagnosticId, "Deposited", expected);
 
-        await AssertFindings([CreateService($"_ => {{ {body} }}"), batch], finding);
+        await AssertFindings([CreateService($"cmd => {{ {body} }}"), batch], finding);
         await AssertFindings([CreateService("Handle", body), batch], finding);
+    }
+
+    [Test]
+    [Arguments("return new object[] { new NotesAdded { new Note(new Money(1)) } };")]
+    [Arguments("return new List<object> { new NotesAdded { new Note(new Money(1)) } };")]
+    [Arguments("var added = new NotesAdded { new Note(new Money(1)) }; return new object[] { added };")]
+    [Arguments("var notes = new List<object>(); notes.Add(new NotesAdded { new Note(new Money(1)) }); return notes;")]
+    public async Task Should_warn_for_collection_used_as_event(string body) {
+        const string type = "public class NotesAdded : System.Collections.Generic.List<Note>;";
+
+        var finding = new Finding(EventUsageAnalyzer.DiagnosticId, "NotesAdded", "new NotesAdded { new Note(new Money(1)) }");
+
+        await AssertFindings([CreateService($"_ => {{ {body} }}"), type], finding);
+        await AssertFindings([CreateService("Handle", body), type], finding);
     }
 
     [Test]
