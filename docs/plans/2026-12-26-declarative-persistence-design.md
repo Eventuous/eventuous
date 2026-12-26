@@ -20,10 +20,11 @@ Three declarations answer different questions.
 * A **retention policy** declares when committed business events allow the host to
   archive or remove history.
 
-`AddPersistence` can bind just an event map to a state or describe a stream shared by
-several states. Each state's persistence profile combines the shared settings with its
-own replay rules. Retention is a separate opt-in. Existing applications keep their type
-registrations, stream names, full replay and append behavior.
+`AddPersistence<TState>(events)` binds an event map to one state and keeps existing
+stream names. `AddPersistence().Stream<TId>(...)` describes a stream shared by one or
+more states. Each state's persistence profile combines the shared settings with its
+own replay rules. Retention is a separate opt-in. Existing applications keep their
+type registrations, stream names, full replay and append behavior.
 
 ## An event map for a single-currency account
 
@@ -196,7 +197,7 @@ to `BankAccount` should leave account 42 at `Account-42`. Declare that name once
 both the balance and fraud models. Replace the `AddPersistence` call above with this one.
 
 ```csharp
-services.AddPersistence<AccountId>("Account", accountEvents, stream => {
+services.AddPersistence().Stream<AccountId>("Account", accountEvents, stream => {
     stream.For<AccountState>(state => {
         state.ReplayFrom<PeriodOpened>();
 
@@ -227,7 +228,7 @@ the resolved source name, so `Account-42` yields `BalanceSnapshots-Account-42`.
 
 ### Naming rules
 
-The first argument of the stream overload is required. The prefix `"Account"` produces
+The first argument of `Stream<TId>` is required. The prefix `"Account"` produces
 `Account-{id.Value}`. Reject blank prefixes and prefixes containing `-` at startup.
 [`GetCategory()` and `GetId()`](../../src/Core/src/Eventuous.Shared/Store/StreamName.cs)
 split at the first hyphen. For `Account-eu-42` the ID is `eu-42`. A prefix of
@@ -237,7 +238,7 @@ For an existing layout, pass a deterministic `Func<TId, StreamName>` instead of 
 prefix. This example keeps a legacy name and uses full replay for both states.
 
 ```csharp
-services.AddPersistence<AccountId>(id => new($"accounts/{id.Value}"), accountEvents, stream => {
+services.AddPersistence().Stream<AccountId>(id => new($"accounts/{id.Value}"), accountEvents, stream => {
     stream.For<AccountState>();
     stream.For<FraudDetectionState>();
 });
@@ -249,6 +250,40 @@ extraction rule for this layout, such as the `getBlobId` callback on
 [`BlobStorageProjector`](../../src/Azure/src/Eventuous.Azure.Storage.Blobs/BlobStorageProjector.cs).
 Changing the rule redirects future reads and writes while leaving existing streams in
 place. Check the resulting names against real IDs before switching.
+
+### Selecting a store
+
+A **logical store** is one registration of a stream namespace and the reader and
+writer serving it. A hot store and its archive can serve one namespace through a
+tiered reader and the hot writer. Tracing and tiering preserve that registration's
+identity. Two registrations have distinct identities even if they use the same
+provider type.
+
+`AddPersistence()` selects the default, unkeyed store. For multiple stores, add a
+keyed overload to [`AddEventStore`](../../src/Extensions/src/Eventuous.Extensions.DependencyInjection/Registrations/Stores.cs)
+and pass the same key to `AddPersistence`. Here each store serves a different set
+of accounts.
+
+```csharp
+services.AddEventStore<RetailStore>(key: "retail");
+services.AddEventStore<BusinessStore>(key: "business");
+
+services.AddPersistence("retail").Stream<AccountId>("Account", accountEvents,
+    stream => stream.For<AccountState>());
+services.AddPersistence("business").Stream<AccountId>("Ledger", accountEvents,
+    stream => stream.For<AccountState>());
+```
+
+Each key resolves the bound `IEventStore`, `IEventReader` and `IEventWriter` for
+that registration. Reject two stores with the same key or a declaration targeting
+an unknown key at startup. Multiple stream declarations can target one store.
+For example, a handler can use `ResolveStore` to choose between the two keyed
+stores. The same `AccountId("42")` then resolves to `Account-42` in retail and
+`Ledger-42` in business.
+
+**Every store the handler can select must cover the declared state and ID type.**
+Removing the business declaration would make a command routed there fail before I/O.
+Stores that never serve this command need no account declaration.
 
 ### Resolving a stream
 
@@ -294,12 +329,18 @@ assembly, check for helper calls during migration.
 
 ### Registration and compatibility
 
-* Within one logical store, allow one description per ID type and one profile per
-  state. Reject competing registrations at startup. Different stores may name the
-  same ID type differently. For [`State<TState, TId>`](../../src/Core/src/Eventuous.Domain/State.cs),
-  verify the declared ID type at startup. For `State<TState>`, the stream declaration
-  supplies the ID type. Reject mismatched IDs and states missing from a declared
-  stream before I/O, even when a legacy convention could produce a name.
+Within one store each ID type has **one stream naming rule**. Reject a second
+`Stream<AccountId>` declaration for that store at startup. In the retail example,
+`AccountId("42")` selects `Account-42` for every state in that description. A state
+stored separately in `AccountLimits-42` can use a distinct `AccountLimitsId` with its
+own declaration or supply the physical name explicitly, for example
+`store.LoadState<AccountLimitsState>(new StreamName("AccountLimits-42"))`.
+Loading that separate state by `AccountId` fails before I/O.
+
+* Allow one profile per state per store. Reject competing registrations at startup.
+  For [`State<TState, TId>`](../../src/Core/src/Eventuous.Domain/State.cs) verify the
+  declared ID type at startup. For `State<TState>`, the stream declaration supplies
+  the ID type. Reject mismatched IDs and states missing from a declared stream before I/O.
 * Reject a `StreamNameMap.Register<TId>` rule alongside a stream declaration for the
   same store and ID type. Check injected maps at startup and maps passed to a typed
   operation before I/O. Check for an actual registration, since the
@@ -331,27 +372,53 @@ and [`Eventuous.Subscriptions`](../../src/Core/src/Eventuous.Subscriptions/Event
 already reference. Creating a map has no global side effects. Register its stored types
 when binding it to a serializer. Only the host selects which maps are active.
 
-Keep stream resolution, typed load and commit in `Eventuous.Persistence`. Freeze the
-descriptions and profiles at startup. Bind them to the store, reader and writer outside
-tracing or tiering. A non-DI caller or custom resolver can use `store.WithPersistence(profile)`.
-Raw `ReadEvents` and `AppendEvents` keep working with physical names and stored contracts.
+Keep stream resolution, typed load and commit in `Eventuous.Persistence`. Raw
+`ReadEvents` and `AppendEvents` keep working with physical names and stored contracts.
 
-At [command registration](../../src/Extensions/src/Eventuous.Extensions.DependencyInjection/Registrations/Services.cs),
-give the command service the set of states and ID types with stream declarations in
-the host. If either matches a command, every store that handler selects must supply
-the corresponding profile. This lets the service detect a missing binding even when
-a custom resolver replaces both endpoints. Each store still supplies its own naming rule.
+### Binding command services
 
-Call `ResolveStore` once per command. When a handler uses `ResolveReader` and
-`ResolveWriter` separately, check that both carry the same logical store binding and
-required profile. Fail before any I/O on a missing or mismatched binding, including
-on creation. For example, a bare [`TieredEventReader`](../../src/Core/src/Eventuous.Persistence/EventStore/TieredEventReader.cs)
-must fail for a declared account instead of falling back to `BankAccount-42`. Bind
-the profile to the outer reader. Direct callers must use the bound instance to see
-host declarations.
+Freeze the host's declarations into an immutable `PersistenceCatalog` at startup.
+Register it as a singleton in the host so a constructor can request it directly.
+Each bound store, reader and writer exposes the catalog and its store registration
+through an internal interface. Put the binding on the outermost wrapper, including
+[`TieredEventReader`](../../src/Core/src/Eventuous.Persistence/EventStore/TieredEventReader.cs).
+Direct typed calls use the binding on their receiver.
+
+Both command service base classes keep a reference to the catalog **before** a
+handler selects a store. There are three ways to supply it.
+
+* **Constructor.** Capture it from the default bound store or reader and writer.
+  This works with plain `AddSingleton` and `new`. Outside DI, build the catalog once
+  and pass `store.WithPersistence(catalog, key)` to the constructor. Omit the key
+  for the default store.
+* **[`AddCommandService`](../../src/Extensions/src/Eventuous.Extensions.DependencyInjection/Registrations/Services.cs).**
+  Have both registration overloads bind the concrete singleton after construction
+  or factory invocation, before exposing it or wrapping it for tracing. Both base
+  classes implement `IPersistenceAware.Bind(PersistenceCatalog)` explicitly.
+  Test for that interface on the instance. This leaves user constructors and
+  [`ICommandService<TState>`](../../src/Core/src/Eventuous.Application/ICommandService.cs)
+  unchanged. A custom implementation can opt in through the same interface.
+* **Services with only custom resolvers.** With plain `AddSingleton` or `new` and no
+  bound default, pass the catalog to the derived constructor and call a protected
+  `UsePersistence(catalog)` there.
+
+Binding the same catalog twice is harmless. Reject conflicting catalogs. If only the
+resolved store carries a catalog, use it for that command. Never learn a default from
+the first command. With no catalog and only unbound endpoints, a service cannot see
+host declarations. Existing operations then use legacy behavior. The new ID operations
+always require a binding. There is no process-wide registry.
+
+If a stream description in the catalog covers the state or ID type, require the
+matching profile on the chosen store even when the handler replaces both endpoints.
+Call `ResolveStore` once per command. For separate `ResolveReader` and `ResolveWriter`
+callbacks, compare the actual store registrations in the catalog. Reject missing or
+mismatched bindings before I/O, including on creation. A command service bound to the
+account catalog must reject a bare tiered reader before it can read `BankAccount-42`.
 
 Resolve the source name once and carry it through load, append and snapshot operations.
 Reject an empty result or a separate snapshot name equal to the source before any write.
+
+### Typed load and commit
 
 | Possible seam | What the caller gets | Cost |
 | --- | --- | --- |
@@ -489,12 +556,16 @@ for the static helper and preserve explicit names. Check hyphenated IDs, invalid
 prefixes, conflicting descriptions, mismatched state IDs and empty versus registered
 legacy maps. Keep a legacy-only case.
 
-Route the same ID to two configured stores with different prefixes. Substitute an
-unbound store, an unbound tiered reader and a mismatched writer in turn. Assert zero
-reads and writes on each failure for both command styles. Read one stream as both
-states and verify the deposit count, shortened balance replay and shared physical head.
-Check separate snapshot placement for an explicit source name and reject a snapshot
-name that aliases its source.
+Route ID 42 to both keyed stores and assert the exact stream names. Exercise both
+`AddCommandService` overloads, plain `AddSingleton` and manual construction, including
+a resolver-only service. Try a missing declaration on one store, an unbound tiered
+reader, a mismatched writer and a second stream claimed for the same ID type. Assert
+zero reads and writes on each failure for both command styles. Verify that an explicit
+`AccountLimits-42` and a distinct `AccountLimitsId` both work.
+
+Read one stream as both states and verify the deposit count, shortened balance replay
+and shared physical head. Check separate snapshot placement for an explicit source
+name and reject a snapshot name that aliases its source.
 
 Reuse the banking example and [reviewer's reproduction cases](https://github.com/nmummau/eventuous/blob/2480e616eb11819b80b16656e08cbe4a30fc93fc/src/Testing/test/Eventuous.Tests.Snapshots/RESULTS.md)
 from [PR #479](https://github.com/Eventuous/eventuous/pull/479). They describe commit
