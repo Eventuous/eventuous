@@ -18,8 +18,19 @@ namespace Eventuous.Tests.SqlServer.Subscriptions;
 /// The option can't be set for the master database, which the container uses by default.
 /// Appends made through the event store wait for a random time between inserting events and committing them.
 /// </summary>
-public class SnapshotSubscriptionFixture()
-    : SubscriptionFixture<SqlServerAllStreamSubscription, SqlServerAllStreamSubscriptionOptions, TestEventHandler>(ConfigureOptions, false) {
+/// <param name="configureOptions">Additional subscription options</param>
+/// <param name="readCommittedSnapshot">Set to false to get the default isolation of SQL Server outside of Azure</param>
+public class SnapshotSubscriptionFixture(
+        Action<SqlServerAllStreamSubscriptionOptions>? configureOptions      = null,
+        bool                                           readCommittedSnapshot = true
+    )
+    : SubscriptionFixture<SqlServerAllStreamSubscription, SqlServerAllStreamSubscriptionOptions, TestEventHandler>(
+        options => {
+            ConfigureOptions(options);
+            configureOptions?.Invoke(options);
+        },
+        false
+    ) {
     const string DatabaseName = "snapshot_reads";
 
     protected internal new TestEventHandler Handler => base.Handler;
@@ -43,7 +54,7 @@ public class SnapshotSubscriptionFixture()
         using var connection = new SqlConnection(base.GetConnectionString());
         connection.Open();
         using var command = connection.CreateCommand();
-        command.CommandText = $"CREATE DATABASE {DatabaseName}; ALTER DATABASE {DatabaseName} SET READ_COMMITTED_SNAPSHOT ON;";
+        command.CommandText = $"CREATE DATABASE {DatabaseName}; ALTER DATABASE {DatabaseName} SET READ_COMMITTED_SNAPSHOT {(readCommittedSnapshot ? "ON" : "OFF")};";
         command.ExecuteNonQuery();
     }
 
