@@ -12,9 +12,14 @@ public class StateStore(IEventReader eventReader, IEventSerializer? serializer =
     [Obsolete("Use IEventReader.LoadState<T> instead")]
     public async Task<T> LoadState<T>(StreamName stream, CancellationToken cancellationToken) where T : State<T>, new() {
         var target = StreamResolver.ForStream<T>(null, _eventReader, null, stream);
-        var loaded = await TypedPersistence.Load(_eventReader, target, true, cancellationToken).NoContext();
+        var state  = new T();
 
-        // Without a state profile, events that could not be deserialized have no payload, and this function always skipped them
-        return loaded.Events.OfType<object>().Aggregate(new T(), (state, evt) => state.When(evt));
+        // Folds events as they arrive, so the whole stream is never kept in memory
+        await foreach (var streamEvent in _eventReader.ReadStreamToEnd(target.Stream, StreamReadPosition.Start, cancellationToken: cancellationToken).NoContext(cancellationToken)) {
+            // Without a state profile, events that could not be deserialized have no payload, and this function always skipped them
+            if (TypedPersistence.GetPayload(streamEvent, target) is { } evt) state = state.When(evt);
+        }
+
+        return state;
     }
 }
