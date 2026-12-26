@@ -72,11 +72,22 @@ Invalid declarations cause `PersistenceConfigurationException`:
   - stored type names that conflict with another map or the type mapper;
   - states that handle unknown events;
   - a `StreamNameMap` in the container with a rule for an ID type that has a stream declaration;
+  - an event serializer that uses another type mapper, with other names for the stored types. Only the default serializers are checked, either the one registered as a singleton `IEventSerializer` or `EventSerializer.Default`;
   - several readers or writers registered for one declared store;
   - different functions of the same type passed to `AddEventReader` and `AddEventWriter`. The second function has no effect, so use `AddEventReaderWriter` for one store. For two stores, use functions that return different types, such as `AddEventReader<IEventReader>(...)` and `AddEventWriter<IEventWriter>(...)`;
-  - a direct registration, such as `AddSingleton<IEventStore>(...)` or the obsolete `AddAggregateStore`, that the container would use instead of the interface supplied by these methods for a declared store. It would ignore the declarations, so remove it. In tests, replace the store with the same methods.
+  - a direct registration, such as `AddSingleton<IEventStore>(...)` or the obsolete `AddAggregateStore`, that the container would use instead of the interface supplied by these methods for a declared store. It would ignore the declarations, so remove it;
+  - another `PersistenceCatalog` registered in the container.
 
 The registration order doesn't matter, but only stores registered with `AddEventStore`, `AddEventReaderWriter`, `AddEventReader` and `AddEventWriter` use the declarations. An interface they don't supply, such as `AddSingleton<IEventStore>(...)` next to `AddEventReaderWriter`, isn't bound or checked. The host fails to start if a store has declarations, with or without a key, but no store, reader or writer is registered for it with one of these methods.
+
+If the function for `AddEventReader` or `AddEventWriter` returns `IEventStore`, it only supplies that reader or writer. With declarations, getting `IEventStore` for the default store then throws, because the store can be a read-only replica. Use `AddEventStore` or `AddEventReaderWriter` when one store has both roles.
+
+To replace a store in tests, remove its interfaces, then register the new store with the same methods:
+
+```csharp
+services.RemoveAll<IEventStore>().RemoveAll<IEventReader>().RemoveAll<IEventWriter>();
+services.AddEventStore(_ => new InMemoryEventStore());
+```
 
 ### Command services
 

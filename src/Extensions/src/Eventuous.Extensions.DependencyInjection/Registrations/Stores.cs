@@ -197,12 +197,16 @@ public static partial class ServiceCollectionExtensions {
         where T : class, IEventReader {
         if (TryAddStore(services, key, store, getService, StoreRoles.Reader, typeof(IEventReader)) is { } getStore) MapReader(services, key, getStore);
 
+        PersistenceRegistrations.For(services).AddEndpoint(services, key, StoreRoles.Reader, typeof(IEventReader));
+
         return services;
     }
 
     static IServiceCollection AddWriter<T>(IServiceCollection services, string? key, ServiceDescriptor store, Func<IServiceProvider, T>? getService = null)
         where T : class, IEventWriter {
         if (TryAddStore(services, key, store, getService, StoreRoles.Writer, typeof(IEventWriter)) is { } getStore) MapWriter(services, key, getStore);
+
+        PersistenceRegistrations.For(services).AddEndpoint(services, key, StoreRoles.Writer, typeof(IEventWriter));
 
         return services;
     }
@@ -214,6 +218,8 @@ public static partial class ServiceCollectionExtensions {
             MapWriter(services, key, getStore);
         }
 
+        PersistenceRegistrations.For(services).AddEndpoint(services, key, StoreRoles.Reader | StoreRoles.Writer, typeof(IEventReader), typeof(IEventWriter));
+
         return services;
     }
 
@@ -223,12 +229,15 @@ public static partial class ServiceCollectionExtensions {
             MapStore(services, key, getStore);
         }
 
+        PersistenceRegistrations.For(services)
+            .AddEndpoint(services, key, StoreRoles.Reader | StoreRoles.Writer, typeof(IEventReader), typeof(IEventWriter), typeof(IEventStore));
+
         return services;
     }
 
     /// <summary>
-    /// Records the roles of the store, and registers it if it's needed. Returns the function to get the store, or null if it isn't needed.
-    /// The roles are recorded in both cases, otherwise existing registrations would hide a conflict.
+    /// Registers the store if it's needed. Returns the function to get the store, or null if it isn't needed.
+    /// The caller must record the endpoint in both cases, otherwise existing registrations would hide a conflict.
     /// </summary>
     static Func<IServiceProvider, T>? TryAddStore<T>(
             IServiceCollection         services,
@@ -239,28 +248,28 @@ public static partial class ServiceCollectionExtensions {
             params Type[]              interfaces
         ) where T : class {
         // It can throw, and a rejected store must not be recorded
-        var needed      = NeedsStore<T>(services, key, interfaces);
+        if (!NeedsStore<T>(services, key, interfaces)) return null;
+
         var persistence = PersistenceRegistrations.For(services);
-        persistence.AddEndpoint(key, roles, interfaces);
-
-        if (!needed) return null;
-
-        var existing = FindRegistration(services, key, typeof(T));
+        var existing    = FindRegistration(services, key, typeof(T));
+        var heldStore   = existing == null ? null : persistence.GetHeldStore(existing) as HeldStore<T>;
 
         // A function can return a store interface. Registering its result as that interface would expose the store without tracing and binding.
         var isInterface = typeof(T) == typeof(IEventStore) || typeof(T) == typeof(IEventReader) || typeof(T) == typeof(IEventWriter);
 
         if (isInterface && getService != null) {
-            var held = new HeldStore<T>(getService);
-
             if (key != null) {
+                var held = new HeldStore<T>(getService);
                 held.AddTo(services);
 
                 return held.Get;
             }
 
             // Without declarations, the default store is exposed as is
-            if (existing == null) persistence.AddReplaceableStore(services, store, DescribeHeld(persistence, held), getService, held.AddTo);
+            if (existing == null) {
+                heldStore = new(getService);
+                persistence.AddReplaceableStore(services, store, DescribeHeld(persistence, heldStore), getService, heldStore);
+            }
         }
         else if (existing == null) {
             persistence.AddStore(services, store, getService);
@@ -268,7 +277,12 @@ public static partial class ServiceCollectionExtensions {
 
         if (existing != null && getService != null) persistence.RecordUnusedFactory(key, roles, existing, getService);
 
-        return sp => GetStore<T>(sp, key);
+        if (heldStore == null) return sp => GetStore<T>(sp, key);
+
+        heldStore.Roles |= roles;
+
+        // The caller didn't ask for the interface that the function returns, so the store can't depend on who registers that interface later
+        return interfaces.Contains(typeof(T)) ? sp => GetStore<T>(sp, key) : sp => heldStore.TryGet(sp) ?? GetStore<T>(sp, key);
     }
 
     /// <summary>
@@ -312,7 +326,7 @@ public static partial class ServiceCollectionExtensions {
         Func<IServiceProvider, IEventStore> getWrapped;
 
         if (EventuousDiagnostics.Enabled) {
-            services.TryAdd(Describe(key, sp => new TracedEventStore(getStore(sp))));
+            persistence.AddTracedStore(services, key, Describe(key, sp => new TracedEventStore(getStore(sp))));
             getWrapped = sp => WrapOnce<IEventStore>(persistence, key, getStore(sp), _ => GetStore<TracedEventStore>(sp, key));
         }
         else {
@@ -337,7 +351,18 @@ public static partial class ServiceCollectionExtensions {
         return DescribeAs<IEventStore>(EventuousDiagnostics.Enabled ? TracedEventStore.Trace : ForwardingEventStore.Wrap);
 
         ServiceDescriptor DescribeAs<TInterface>(Func<TInterface, TInterface> wrap) where TInterface : class
-            => ServiceDescriptor.Singleton(sp => persistence.Bind(sp, null, wrap((TInterface)(object)held.Get(sp))));
+            => ServiceDescriptor.Singleton(sp => {
+                    // Using a replica as a store would append to it
+                    if (typeof(TInterface) == typeof(IEventStore) && held.Roles != (StoreRoles.Reader | StoreRoles.Writer)) {
+                        throw new PersistenceConfigurationException(
+                            $"{nameof(IEventStore)} can't be used for the default store, because its function is only registered as the event {(held.Roles == StoreRoles.Reader ? "reader" : "writer")}. "
+                          + $"Use {nameof(IEventReader)} and {nameof(IEventWriter)}, or register one store for both using {nameof(AddEventStore)}"
+                        );
+                    }
+
+                    return persistence.Bind(sp, null, wrap((TInterface)(object)held.Get(sp)));
+                }
+            );
     }
 
     static Func<IEventReader, IEventReader> GetReaderWrapper() => EventuousDiagnostics.Enabled ? TracedEventReader.Trace : ForwardingEventReader.Wrap;
@@ -368,18 +393,31 @@ public static partial class ServiceCollectionExtensions {
 /// <summary>
 /// Store that only its own registration can resolve. The container creates and disposes it, but no public service type exposes it.
 /// </summary>
-sealed class HeldStore<T>(Func<IServiceProvider, object> create) where T : class {
-    public void AddTo(IServiceCollection services) {
+sealed class HeldStore<T>(Func<IServiceProvider, object> create) : HeldStore where T : class {
+    public override void AddTo(IServiceCollection services) {
         services.TryAddSingleton<StoreOwner>();
         // The instance is the key, and the service type is not a store, so looking for stores with any key doesn't find it
         services.AddKeyedSingleton<object>(this, (sp, _) => sp.GetRequiredService<StoreOwner>().Own(create(sp)));
     }
 
-    public T Get(IServiceProvider provider) {
-        var store = provider.GetRequiredKeyedService<object>(this);
+    public T Get(IServiceProvider provider) => Unwrap(provider.GetRequiredKeyedService<object>(this));
 
-        return (T)(store is StoreOwner.SharedStore shared ? shared.Store : store);
-    }
+    /// <summary>
+    /// Gets the store, or null if the container doesn't have it because it was built without declarations.
+    /// </summary>
+    public T? TryGet(IServiceProvider provider)
+        => provider is IKeyedServiceProvider && provider.GetKeyedService<object>(this) is { } store ? Unwrap(store) : null;
+
+    static T Unwrap(object store) => (T)(store is StoreOwner.SharedStore shared ? shared.Store : store);
+}
+
+abstract class HeldStore {
+    /// <summary>
+    /// Roles of the default store that use this store.
+    /// </summary>
+    public StoreRoles Roles { get; set; }
+
+    public abstract void AddTo(IServiceCollection services);
 }
 
 /// <summary>

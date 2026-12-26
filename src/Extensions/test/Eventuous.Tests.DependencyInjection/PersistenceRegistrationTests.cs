@@ -178,8 +178,14 @@ public class PersistenceRegistrationTests {
             var catalog = provider.GetRequiredService<PersistenceCatalog>();
             foreach (var type in registration.GetInterfaces()) provider.GetService(type).ShouldNotBeNull(type.Name);
 
-            // Binding returns the same instance only when it's already bound to the same store
-            if (provider.GetService<IEventStore>() is { } store) store.WithPersistence(catalog).ShouldBeSameAs(store);
+            if (registration is InterfaceFactory.StoreAsReader or InterfaceFactory.StoreAsWriter) {
+                // The other role can have another store
+                Should.Throw<PersistenceConfigurationException>(() => provider.GetService<IEventStore>()).Message.ShouldContain("IEventStore can't be used");
+            }
+            else if (provider.GetService<IEventStore>() is { } store) {
+                // Binding returns the same instance only when it's already bound to the same store
+                store.WithPersistence(catalog).ShouldBeSameAs(store);
+            }
 
             if (provider.GetService<IEventWriter>() is { } writer) {
                 writer.WithPersistence(catalog).ShouldBeSameAs(writer);
@@ -313,6 +319,122 @@ public class PersistenceRegistrationTests {
 
         (await provider.GetRequiredService<IEventReader>().LoadState<AccountState, AccountId>(Id)).State.Balance.ShouldBe(new(1));
         (await ReadPayloads(primary)).ShouldBe([new DepositV2(2)]);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task ReplicaIsNotUsedAsStore(
+            [Matrix(true, false)] bool tracing,
+            [Matrix(true, false)] bool declareFirst,
+            [Matrix(true, false)] bool readerFirst
+        ) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       replica     = new InMemoryEventStore();
+        var       primary     = new InMemoryEventStore();
+        await Append(replica, new DepositV2(1));
+        var services = new ServiceCollection();
+        if (declareFirst) Declare(services);
+        if (!readerFirst) services.AddEventWriter(_ => primary);
+        services.AddEventReader<IEventStore>(_ => replica);
+        if (readerFirst) services.AddEventWriter(_ => primary);
+        if (!declareFirst) Declare(services);
+        await using var provider = Build(services);
+
+        Should.Throw<PersistenceConfigurationException>(() => provider.GetService<IEventStore>()).Message.ShouldContain("only registered as the event reader");
+        await Append(provider.GetRequiredService<IEventWriter>(), new DepositV2(2));
+
+        (await provider.GetRequiredService<IEventReader>().LoadState<AccountState, AccountId>(Id)).State.Balance.ShouldBe(new(1));
+        (await ReadPayloads(primary)).ShouldBe([new DepositV2(2)]);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task ReplacedStoreIsNotUsed(
+            [Matrix(true, false)] bool tracing,
+            [Matrix(true, false)] bool declareFirst,
+            [Matrix(true, false)] bool byInterface
+        ) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       original    = new InMemoryEventStore();
+        var       replacement = new DisposableStore();
+        var       services    = new ServiceCollection().AddCommandService<AccountService, AccountState>();
+        if (declareFirst) Declare(services);
+        if (byInterface) services.AddEventStore<IEventStore>(_ => original);
+        else services.AddEventStore(_ => original);
+        if (!declareFirst) Declare(services);
+
+        services.RemoveAll<IEventStore>().RemoveAll<IEventReader>().RemoveAll<IEventWriter>();
+        if (byInterface) services.AddEventStore<IEventStore>(_ => replacement);
+        else services.AddEventStore(_ => replacement);
+        await using var provider = Build(services);
+
+        await DepositOk(provider.GetRequiredService<ICommandService<AccountState>>(), 10);
+
+        (await ReadPayloads(replacement)).ShouldBe([new DepositV2(10)]);
+        (await provider.GetRequiredService<IEventStore>().LoadState<AccountState, AccountId>(Id)).State.Balance.ShouldBe(new(10));
+        (await original.StreamExists(Stream, default)).ShouldBeFalse();
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task LaterStoreHidingTheFactoryIsRejected(bool tracing) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       services    = Declare(new ServiceCollection()).AddEventReaderWriter<IEventStore>(_ => new InMemoryEventStore());
+        services.AddSingleton<IEventStore>(new InMemoryEventStore());
+        await using var provider = Build(services);
+
+        Should.Throw<PersistenceConfigurationException>(() => provider.GetRequiredService<IEventWriter>())
+            .Message.ShouldContain("IEventStore of the default store is registered directly");
+    }
+
+    [Test]
+    public async Task AnotherCatalogIsRejected() {
+        var services = Declare(new ServiceCollection()).AddEventStore<InMemoryEventStore>();
+        services.AddSingleton(PersistenceCatalog.Create(_ => { }, new TypeMapper()));
+        await using var provider = Build(services);
+
+        Should.Throw<PersistenceConfigurationException>(() => provider.GetRequiredService<IEventStore>())
+            .Message.ShouldContain("Another PersistenceCatalog is registered");
+    }
+
+    [Test]
+    [Arguments("deposit", null, "its name is deposit")]
+    [Arguments(null, "account.deposited.v2", "this name belongs to")]
+    public async Task SerializerWithOtherNamesIsRejected(string? depositName, string? otherName, string reason) {
+        var serializerMapper = new TypeMapper();
+        if (depositName != null) serializerMapper.AddType<DepositV2>(depositName);
+        if (otherName != null) serializerMapper.AddType<OtherId>(otherName);
+        await using var provider = Build(CreateServicesWithSerializer(new TypeMapper(), serializerMapper));
+
+        Should.Throw<PersistenceConfigurationException>(() => provider.GetRequiredService<IEventStore>()).Message.ShouldSatisfyAllConditions(
+            x => x.ShouldContain("the event serializer uses another type mapper"),
+            x => x.ShouldContain(reason)
+        );
+    }
+
+    [Test]
+    public async Task DefaultSerializerWithOtherNamesIsRejected() {
+        var serializerMapper = new TypeMapper();
+        serializerMapper.AddType<DepositV2>("deposit");
+        EventSerializer.SetDefault(CreateSerializer(serializerMapper));
+
+        try {
+            await using var provider = Build(Declare(new ServiceCollection()).AddEventStore<InMemoryEventStore>());
+
+            Should.Throw<PersistenceConfigurationException>(() => provider.GetRequiredService<IEventStore>()).Message.ShouldContain("its name is deposit");
+        }
+        finally {
+            EventSerializer.SetDefault(CreateSerializer(TypeMap.Instance));
+        }
+    }
+
+    [Test]
+    public async Task SerializerWithTheSameMapperIsAccepted() {
+        var             typeMapper = new TypeMapper();
+        await using var provider   = Build(CreateServicesWithSerializer(typeMapper, typeMapper));
+
+        provider.GetRequiredService<IEventStore>().ShouldNotBeNull();
     }
 
     [Test]
@@ -805,6 +927,15 @@ public class PersistenceRegistrationTests {
 
         return services;
     }
+
+    static IServiceCollection CreateServicesWithSerializer(ITypeMapper typeMapper, ITypeMapper serializerMapper)
+        => Declare(new ServiceCollection())
+            .AddEventStore<InMemoryEventStore>()
+            .AddSingleton(typeMapper)
+            .AddSingleton<IEventSerializer>(CreateSerializer(serializerMapper));
+
+    // This serializer doesn't become the default one, and nothing is serialized, so it doesn't need the context
+    static DefaultStaticEventSerializer CreateSerializer(ITypeMapper typeMapper) => new(null!, typeMapper);
 
     static void AddDirectly(IServiceCollection services, DirectRegistration direct, InMemoryEventStore store) {
         switch (direct) {
