@@ -253,16 +253,25 @@ place. Check the resulting names against real IDs before switching.
 
 ### Selecting a store
 
-A **logical store** is one registration of a stream namespace and the reader and
-writer serving it. A hot store and its archive can serve one namespace through a
-tiered reader and the hot writer. Tracing and tiering preserve that registration's
-identity. Two registrations have distinct identities even if they use the same
-provider type.
+A **logical store** groups the endpoints serving one stream namespace under one
+entry in the host's persistence catalog. `AddPersistence()` selects the default
+entry shared by unkeyed registrations. `AddPersistence(key)` selects the entry
+for that key. Multiple stream declarations can target one entry. Different keys
+identify different stores even when the provider type is the same.
 
-`AddPersistence()` selects the default, unkeyed store. For multiple stores, add a
-keyed overload to [`AddEventStore`](../../src/Extensions/src/Eventuous.Extensions.DependencyInjection/Registrations/Stores.cs)
-and pass the same key to `AddPersistence`. Here each store serves a different set
-of accounts.
+Add keyed overloads for both the type and factory forms of all four
+[registration methods](../../src/Extensions/src/Eventuous.Extensions.DependencyInjection/Registrations/Stores.cs),
+including the [hot store and archive overloads](../../src/Extensions/src/Eventuous.Extensions.DependencyInjection/Registrations/StoreWithArchive.cs).
+The same grouping rules apply with or without a key.
+
+| Registration | Interfaces bound to the catalog entry |
+| --- | --- |
+| `AddEventStore` | `IEventStore`, `IEventReader` and `IEventWriter` |
+| `AddEventReaderWriter` | `IEventReader` and `IEventWriter` |
+| `AddEventReader` | `IEventReader` |
+| `AddEventWriter` | `IEventWriter` |
+
+For example, two stores can serve different sets of accounts.
 
 ```csharp
 services.AddEventStore<RetailStore>(key: "retail");
@@ -274,16 +283,35 @@ services.AddPersistence("business").Stream<AccountId>("Ledger", accountEvents,
     stream => stream.For<AccountState>());
 ```
 
-Each key resolves the bound `IEventStore`, `IEventReader` and `IEventWriter` for
-that registration. Reject two stores with the same key or a declaration targeting
-an unknown key at startup. Multiple stream declarations can target one store.
-For example, a handler can use `ResolveStore` to choose between the two keyed
-stores. The same `AccountId("42")` then resolves to `Account-42` in retail and
-`Ledger-42` in business.
+A handler can use `ResolveStore` to choose between these two stores. The same
+`AccountId("42")` resolves to `Account-42` in retail and `Ledger-42` in business.
 
 **Every store the handler can select must cover the declared state and ID type.**
 Removing the business declaration would make a command routed there fail before I/O.
 Stores that never serve this command need no account declaration.
+
+### Separate readers and writers
+
+To read retail accounts from a hot store and its archive while writing to the hot
+store, replace the retail `AddEventStore` call above with these two calls. Here
+`hot` is an `IEventStore` and `archive` is an `IEventReader`.
+
+```csharp
+services.AddEventReader("retail", _ => new TieredEventReader(hot, archive));
+services.AddEventWriter("retail", _ => hot);
+```
+
+Both endpoints share the same `AddPersistence("retail")` declaration, regardless of
+registration order. Bind the outer reader and writer after tracing and tiering.
+Use `ResolveReader` and `ResolveWriter` for this pair or for `AddEventReaderWriter`.
+Neither form creates an [`IEventStore`](../../src/Core/src/Eventuous.Persistence/EventStore/IEventStore.cs)
+with operations such as stream deletion.
+
+For stores using persistence declarations, reject an unknown key or duplicate roles
+at startup. Record each role before `TryAddSingleton` can hide a conflict. For example,
+adding a writer to `AddEventReaderWriter` would supply two writers. A reader alone
+can serve a direct load. Check that the operation has every endpoint it needs before
+I/O. Never fill a missing role from another key or the default store.
 
 ### Resolving a stream
 
@@ -379,7 +407,7 @@ Keep stream resolution, typed load and commit in `Eventuous.Persistence`. Raw
 
 Freeze the host's declarations into an immutable `PersistenceCatalog` at startup.
 Register it as a singleton in the host so a constructor can request it directly.
-Each bound store, reader and writer exposes the catalog and its store registration
+Each bound store, reader and writer exposes the catalog and its logical store entry
 through an internal interface. Put the binding on the outermost wrapper, including
 [`TieredEventReader`](../../src/Core/src/Eventuous.Persistence/EventStore/TieredEventReader.cs).
 Direct typed calls use the binding on their receiver.
@@ -411,7 +439,7 @@ always require a binding. There is no process-wide registry.
 If a stream description in the catalog covers the state or ID type, require the
 matching profile on the chosen store even when the handler replaces both endpoints.
 Call `ResolveStore` once per command. For separate `ResolveReader` and `ResolveWriter`
-callbacks, compare the actual store registrations in the catalog. Reject missing or
+callbacks, require both endpoints to share the same catalog entry. Reject missing or
 mismatched bindings before I/O, including on creation. A command service bound to the
 account catalog must reject a bare tiered reader before it can read `BankAccount-42`.
 
@@ -562,6 +590,11 @@ a resolver-only service. Try a missing declaration on one store, an unbound tier
 reader, a mismatched writer and a second stream claimed for the same ID type. Assert
 zero reads and writes on each failure for both command styles. Verify that an explicit
 `AccountLimits-42` and a distinct `AccountLimitsId` both work.
+
+Repeat the retail case with `AddEventReaderWriter` and with a tiered reader and hot
+writer registered separately. Cover keyed and unkeyed registrations, both registration
+orders and tracing on and off. Verify that both endpoints share one profile, that a
+reader alone supports loads and that duplicate roles and cross-store pairs fail.
 
 Read one stream as both states and verify the deposit count, shortened balance replay
 and shared physical head. Check separate snapshot placement for an explicit source
