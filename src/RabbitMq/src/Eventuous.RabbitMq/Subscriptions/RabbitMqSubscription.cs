@@ -93,9 +93,11 @@ public class RabbitMqSubscription : EventSubscription<RabbitMqSubscriptionOption
         // it opened, channel before connection.
         var connection = await _connectionFactory.CreateConnectionAsync(run.Token).NoContext();
         run.OnDisconnect(CloseConnection);
+        connection.ConnectionShutdownAsync += HandleShutdown;
 
         var channel = await connection.CreateChannelAsync(cancellationToken: run.Token).NoContext();
         run.OnDisconnect(CloseChannel);
+        channel.ChannelShutdownAsync += HandleShutdown;
 
         var prefetch = Options.PrefetchCount > 0 ? Options.PrefetchCount : Options.ConcurrencyLimit * 2;
         await channel.BasicQosAsync(0, (ushort)prefetch, false, run.Token).NoContext();
@@ -145,16 +147,34 @@ public class RabbitMqSubscription : EventSubscription<RabbitMqSubscriptionOption
         // Channel captured as a local rather than looked up at ack time, since a delivery tag only means
         // something on the channel it came from, and a resubscribe would have moved on to a different one.
         var consumer = new AsyncEventingBasicConsumer(channel);
-        consumer.ReceivedAsync += (_, received) => HandleReceived(run, channel, received);
+        consumer.ReceivedAsync     += (_, received) => HandleReceived(run, channel, received);
+        consumer.UnregisteredAsync += HandleUnregistered;
 
         await channel.BasicConsumeAsync(queue, false, consumer, run.Token).NoContext();
 
         return;
 
+        // Any shutdown ends the run, including one the client's automatic recovery could heal: the supervisor
+        // owns recovery. Teardown stops the client's own attempt, since closing the channel forgets its
+        // consumer and closing the connection ends the recovery loop, so the two never consume side by side.
+        Task HandleShutdown(object _, ShutdownEventArgs args) => FailRun(new OperationInterruptedException(args));
+
+        // The broker cancels the consumer when its queue goes away, leaving the channel and connection open.
+        Task HandleUnregistered(object _, ConsumerEventArgs args)
+            => FailRun(new InvalidOperationException($"Consumer of queue {queue} was cancelled"));
+
+        Task FailRun(Exception exception) {
+            // Teardown cancels the token before it closes anything, so past that point it's our own shutdown.
+            if (!run.Token.IsCancellationRequested) run.Fail(DropReason.ServerError, exception);
+
+            return Task.CompletedTask;
+        }
+
         // Each disposal is in its own finally: closes tend to fail exactly when the broker is unhealthy,
         // which is when a leak costs most, and a throwing channel close must not skip the connection close.
         async ValueTask CloseChannel(CancellationToken cancellationToken) {
             try {
+                channel.ChannelShutdownAsync -= HandleShutdown;
                 await channel.CloseAsync(cancellationToken).NoContext();
             } finally {
                 channel.Dispose();
@@ -163,6 +183,7 @@ public class RabbitMqSubscription : EventSubscription<RabbitMqSubscriptionOption
 
         async ValueTask CloseConnection(CancellationToken cancellationToken) {
             try {
+                connection.ConnectionShutdownAsync -= HandleShutdown;
                 await connection.CloseAsync(cancellationToken: cancellationToken).NoContext();
             } finally {
                 connection.Dispose();

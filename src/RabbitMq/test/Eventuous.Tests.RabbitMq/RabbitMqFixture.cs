@@ -14,5 +14,14 @@ public class RabbitMqFixture : IAsyncInitializer, IAsyncDisposable {
         ConnectionFactory = new() { Uri = new(_rabbitMq.GetConnectionString()) };
     }
 
+    /// <summary>
+    /// Makes the broker close every client connection, as an operator or a node shutdown would.
+    /// </summary>
+    public async Task CloseAllConnections(CancellationToken cancellationToken) {
+        var result = await _rabbitMq.ExecAsync(["rabbitmqctl", "close_all_connections", "Closed by test"], cancellationToken);
+
+        if (result.ExitCode != 0) throw new InvalidOperationException($"Could not close connections: {result.Stderr}");
+    }
+
     public async ValueTask DisposeAsync() => await _rabbitMq.DisposeAsync();
 }
