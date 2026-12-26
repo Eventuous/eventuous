@@ -310,32 +310,43 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
 
     static bool IsEvent(IObjectCreationOperation create) => create.Type is { } type && IsConcreteEvent(type) && !IsBatch(create, type);
 
-    // A collection supplies the events, unless it's used as one of them
-    static bool IsBatch(IObjectCreationOperation create, ITypeSymbol type)
-        => IsCollection(type) && !GetUses(create).Any(x => x.Type is { SpecialType: SpecialType.System_Object });
+    // A collection supplies the events, unless it's an element of another one
+    static bool IsBatch(IObjectCreationOperation create, ITypeSymbol type) => IsCollection(type) && !GetUses(create, NewLocalSet()).Any(IsElement);
+
+    static bool IsElement(IOperation value)
+        => value.Parent switch {
+            IArrayInitializerOperation or ICollectionExpressionOperation                        => true,
+            IReturnOperation { Kind: OperationKind.YieldReturn }                                => true,
+            IArgumentOperation { Parent: IInvocationOperation { TargetMethod: var method } }    => method.Name is "Add" or "Insert" && IsCollection(method.ContainingType),
+            _                                                                                   => false,
+        };
 
     // An object created in the arguments or the initializer of an event is its value, such as Money in new Deposited(new Money(5)).
     // The value can also be in a local variable or a collection first. If it's used anywhere else, it can be an event.
-    static bool IsPartOfEvent(IOperation value) => GetUses(value).All(IsInsideEvent);
+    static bool IsPartOfEvent(IOperation value) => IsPartOfEvent(value, NewLocalSet());
 
-    static bool IsInsideEvent(IOperation value) {
+    static bool IsPartOfEvent(IOperation value, HashSet<ISymbol> visited) => GetUses(value, visited).All(x => IsInsideEvent(x, visited));
+
+    static bool IsInsideEvent(IOperation value, HashSet<ISymbol> visited) {
         for (var p = value.Parent; p is not (null or IAnonymousFunctionOperation or ILocalFunctionOperation); p = p.Parent) {
             switch (p) {
                 case IObjectCreationOperation create when IsEvent(create):
                     return true;
-                case IObjectCreationOperation or IArrayCreationOperation:
-                    return IsPartOfEvent(p);
+                case IObjectCreationOperation or IArrayCreationOperation or ICollectionExpressionOperation:
+                    return IsPartOfEvent(p, visited);
             }
         }
 
         return false;
     }
 
-    // Follows the value through conversions, branches and local variables to where it's used
-    static IEnumerable<IOperation> GetUses(IOperation value) {
+    // Follows the value through conversions, branches and local variables to where it's used.
+    // A local can be used in its own initializer, or reached in several ways, so each of them is only followed once.
+    static IEnumerable<IOperation> GetUses(IOperation value, HashSet<ISymbol> visited) {
         while (IsSameValue(value, value.Parent)) value = value.Parent!;
 
         if (value.Parent is not IVariableInitializerOperation { Parent: IVariableDeclaratorOperation { Symbol: var local } }) return [value];
+        if (!visited.Add(local)) return [];
 
         var root = value;
 
@@ -346,8 +357,10 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
             .Where(x => SymbolEqualityComparer.Default.Equals(x.Local, local))
             .ToArray();
 
-        return references.Length == 0 ? [value] : references.SelectMany(GetUses);
+        return references.Length == 0 ? [value] : [.. references.SelectMany(x => GetUses(x, visited))];
     }
+
+    static HashSet<ISymbol> NewLocalSet() => new(SymbolEqualityComparer.Default);
 
     static bool IsSameValue(IOperation value, IOperation? parent)
         => parent switch {
