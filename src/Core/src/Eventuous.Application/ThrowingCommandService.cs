@@ -5,13 +5,14 @@ namespace Eventuous;
 
 /// <summary>
 /// Command service wrapper that throws an exception if the actual service returned an error result.
+/// Use it when the caller handles all failures as exceptions, including those thrown by command handlers, missing streams, and version conflicts.
 /// </summary>
 /// <param name="inner">The actual command service.</param>
 /// <typeparam name="TState"></typeparam>
 public class ThrowingCommandService<TState>(ICommandService<TState> inner) : ICommandService<TState>
     where TState : State<TState>, new() {
     public async Task<Result<TState>> Handle<TCommand>(TCommand command, CancellationToken cancellationToken) where TCommand : class {
-        var result = await inner.Handle(command, cancellationToken);
+        var result = await inner.Handle(command, cancellationToken).NoContext();
 
         result.ThrowIfError();
 

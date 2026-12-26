@@ -124,11 +124,8 @@ public class CommandServiceFixture<TState> : IServiceFixtureGiven<TState>, IServ
             throw new InvalidOperationException("You need to call Given() before calling Then()");
         }
 
-        if (_result.IsFaulted) {
-            throw _result.Exception!;
-        }
-
-        var result = _result.IsCompletedSuccessfully ? _result.Result : await _result;
+        // Throws the original exception if the service failed with something other than an error result
+        var result = await _result;
         var stream = await _store.ReadStream(_streamName, StreamReadPosition.Start, false);
 
         await assert(new(result, stream, _nextExpectedVersion + 1));
