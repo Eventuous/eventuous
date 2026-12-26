@@ -1,7 +1,6 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
-using Eventuous.Diagnostics;
 using Eventuous.Diagnostics.Tracing;
 using Eventuous.Sut.Domain.Accounts;
 using Eventuous.Testing;
@@ -556,18 +555,5 @@ public class PersistenceRegistrationTests {
         }
 
         public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-    }
-
-    sealed class DiagnosticsSetting : IDisposable {
-        readonly bool _previous = EventuousDiagnostics.Enabled;
-
-        public DiagnosticsSetting(bool enabled) => Set(enabled);
-
-        public void Dispose() => Set(_previous);
-
-        static void Set(bool enabled) {
-            if (enabled) EventuousDiagnostics.Enable();
-            else EventuousDiagnostics.Disable();
-        }
     }
 }

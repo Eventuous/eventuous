@@ -59,6 +59,26 @@ public class ResolverOnlyService : CommandService<AccountState> {
             .Act((_, _, cmd) => [new Deposited(new(cmd.Amount))]);
 }
 
+public record RoutedDeposit(string Store, string AccountId, decimal Amount) : Deposit(AccountId, Amount);
+
+/// <summary>
+/// Selects one of two keyed stores per command.
+/// </summary>
+public class RoutingService : CommandService<AccountState> {
+    public RoutingService([FromKeyedServices("retail")] IEventStore retail, [FromKeyedServices("business")] IEventStore business) : base(retail)
+        => On<RoutedDeposit>()
+            .InState(ExpectedState.Any)
+            .GetId(cmd => new AccountId(cmd.AccountId))
+            .ResolveStore(cmd => cmd.Store == "retail" ? retail : business)
+            .Act((_, _, cmd) => [new Deposited(new(cmd.Amount))]);
+}
+
+public class KeyedReaderWriterService([FromKeyedServices("retail")] IEventReader reader, [FromKeyedServices("retail")] IEventWriter writer)
+    : AccountServiceBase(reader, writer, "keyed reader and writer");
+
+public class KeyedReaderDefaultWriterService([FromKeyedServices("retail")] IEventReader reader, IEventWriter writer)
+    : AccountServiceBase(reader, writer, "keyed reader and default writer");
+
 public class MissingDependencyService(IEventStore store, IMissingDependency missing) : AccountServiceBase(store, store, "missing") {
     public IMissingDependency Missing { get; } = missing;
 }
