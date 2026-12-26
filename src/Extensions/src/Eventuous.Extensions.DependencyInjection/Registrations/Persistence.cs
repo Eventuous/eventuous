@@ -17,7 +17,8 @@ public static class PersistenceRegistrationExtensions {
         /// </summary>
         /// <remarks>
         /// Only stores registered using <c>AddEventStore</c>, <c>AddEventReaderWriter</c>, <c>AddEventReader</c> and <c>AddEventWriter</c>
-        /// are bound to the declarations. Stores registered in any other way, such as <c>AddSingleton&lt;IEventStore&gt;</c>, are not.
+        /// are bound to the declarations. Stores registered in any other way, such as <c>AddSingleton&lt;IEventStore&gt;</c>
+        /// or the obsolete <c>AddAggregateStore</c>, are not.
         /// <para>
         /// The declarations are available as a singleton <see cref="PersistenceCatalog"/>. It's created when the host starts,
         /// or when a store is resolved for the first time. Invalid declarations and conflicting store registrations
@@ -25,7 +26,8 @@ public static class PersistenceRegistrationExtensions {
         /// </para>
         /// </remarks>
         /// <returns>Builder for the declarations of the default store</returns>
-        /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created from these registrations</exception>
+        /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created from these registrations,
+        /// or if the service collection is a copy that shares declarations with another collection</exception>
         public LogicalStoreBuilder AddPersistence() {
             var registrations = PersistenceRegistrations.For(services);
 
@@ -33,6 +35,14 @@ public static class PersistenceRegistrationExtensions {
                 services.AddSingleton(registrations.Build);
                 services.AddHostedService<PersistenceCatalogInitializer>();
                 registrations.BindCommandServices(services);
+            }
+            else if (!services.Any(x => x.ServiceType == typeof(PersistenceCatalog) && !x.IsKeyedService)) {
+                // Without the catalog, stores in this collection would silently ignore the declarations
+                throw new PersistenceConfigurationException(
+                    "The service collection has no persistence catalog, but its registrations already have declarations. "
+                  + "This happens to a copy of another service collection when AddPersistence was called for the other one. "
+                  + "Register the stores in a new service collection instead of copying them"
+                );
             }
 
             return registrations.Declare(null);
@@ -43,9 +53,10 @@ public static class PersistenceRegistrationExtensions {
         /// </summary>
         /// <param name="events">Event map</param>
         /// <typeparam name="TState">State type</typeparam>
-        /// <returns></returns>
+        /// <returns>The same service collection</returns>
         /// <exception cref="PersistenceConfigurationException">Thrown if the state is already declared in the default store,
-        /// or if the catalog is already created from these registrations</exception>
+        /// if the catalog is already created from these registrations, or if the service collection is a copy
+        /// that shares declarations with another collection</exception>
         public IServiceCollection AddPersistence<TState>(EventMap events) where TState : State<TState>, new() {
             services.AddPersistence().State<TState>(events);
 

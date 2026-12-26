@@ -15,7 +15,8 @@ public static partial class ServiceCollectionExtensions {
         /// </summary>
         /// <remarks>
         /// With persistence declarations, the service is created by <see cref="ActivatorUtilities"/>,
-        /// so its dependencies aren't checked when the service provider is built.
+        /// so its dependencies aren't checked when the service provider is built. Creating a service fails if it has two constructors
+        /// with the same parameter types in a different order. Use <see cref="ActivatorUtilitiesConstructorAttribute"/> to select one of them.
         /// </remarks>
         /// <typeparam name="T"></typeparam>
         /// <typeparam name="TState"></typeparam>
