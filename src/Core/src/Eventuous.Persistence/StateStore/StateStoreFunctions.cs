@@ -22,19 +22,33 @@ public static class StateStoreFunctions {
                 bool              failIfNotFound    = true,
                 CancellationToken cancellationToken = default
             ) where TState : State<TState>, new() {
-            try {
-                var streamEvents    = await reader.ReadStream(streamName, StreamReadPosition.Start, failIfNotFound, cancellationToken).NoContext();
-                var events          = streamEvents.Select(x => x.Payload!).ToArray();
-                var expectedVersion = events.Length == 0 ? ExpectedStreamVersion.NoStream : new(streamEvents.Last().Revision);
+            var target = StreamResolver.ForStream<TState>(null, reader, null, streamName);
 
-                return (new(streamName, expectedVersion, events));
-            } catch (StreamNotFound) when (!failIfNotFound) {
-                return new(streamName, ExpectedStreamVersion.NoStream, []);
-            } catch (Exception e) {
-                Log.UnableToLoadStream(streamName, e);
+            return await reader.Load<TState>(target, failIfNotFound, cancellationToken).NoContext();
+        }
 
-                throw;
-            }
+        /// <summary>
+        /// Reads the event stream declared for the identity type and folds it into a state object.
+        /// The reader must be bound to a <see cref="PersistenceCatalog"/> with a stream declaration for the identity type.
+        /// </summary>
+        /// <param name="id">State identity value</param>
+        /// <param name="failIfNotFound">When set to false and there's no stream, the function will return an empty instance.</param>
+        /// <param name="cancellationToken">Cancellation token</param>
+        /// <typeparam name="TState">State object type</typeparam>
+        /// <typeparam name="TId">State identity type</typeparam>
+        /// <returns>Instance of <seealso cref="FoldedEventStream{T}"/> containing events and folded state</returns>
+        /// <exception cref="PersistenceConfigurationException">Thrown if the state is not declared in a stream of the identity type</exception>
+        /// <exception cref="StreamNotFound">Thrown if there's no stream and failIfNotFound is true</exception>
+        public async Task<FoldedEventStream<TState>> LoadState<TState, TId>(
+                TId               id,
+                bool              failIfNotFound    = true,
+                CancellationToken cancellationToken = default
+            )
+            where TState : State<TState>, new() where TId : Id {
+            var target       = StreamResolver.ForDeclaredId<TState, TId>(null, reader, null, id);
+            var foldedStream = await reader.Load<TState>(target, failIfNotFound, cancellationToken).NoContext();
+
+            return foldedStream with { State = foldedStream.State.WithId(id) };
         }
 
         /// <summary>
@@ -54,9 +68,29 @@ public static class StateStoreFunctions {
                 CancellationToken cancellationToken = default
             )
             where TState : State<TState>, new() where TId : Id {
-            var foldedStream = await reader.LoadState<TState>(streamNameMap.GetStreamName(id), failIfNotFound, cancellationToken).NoContext();
+            var target       = StreamResolver.ForId<TState, TId>(null, reader, null, id, streamNameMap, () => streamNameMap.GetStreamName(id));
+            var foldedStream = await reader.Load<TState>(target, failIfNotFound, cancellationToken).NoContext();
 
             return foldedStream with { State = foldedStream.State.WithId(id) };
+        }
+    }
+
+    static async Task<FoldedEventStream<TState>> Load<TState>(
+            this IEventReader reader,
+            PersistenceTarget target,
+            bool              failIfNotFound,
+            CancellationToken cancellationToken
+        ) where TState : State<TState>, new() {
+        try {
+            var (version, events) = await TypedPersistence.Load(reader, target, failIfNotFound, cancellationToken).NoContext();
+
+            return new(target.Stream, version, events);
+        } catch (StreamNotFound) when (!failIfNotFound) {
+            return new(target.Stream, ExpectedStreamVersion.NoStream, []);
+        } catch (Exception e) {
+            Log.UnableToLoadStream(target.Stream, e);
+
+            throw;
         }
     }
 

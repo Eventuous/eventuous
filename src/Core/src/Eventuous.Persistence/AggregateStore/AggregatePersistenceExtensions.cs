@@ -28,8 +28,10 @@ public static class AggregatePersistenceExtensions {
             ) where TAggregate : Aggregate<TState> where TState : State<TState>, new() {
             Ensure.NotNull(aggregate);
 
+            var target = StreamResolver.ForStream<TState>(null, null, eventWriter, streamName);
+
             try {
-                return await eventWriter.Store(streamName, new(aggregate.OriginalVersion), aggregate.Changes, amendEvent, cancellationToken).NoContext();
+                return await eventWriter.StoreChanges(target, aggregate, amendEvent, cancellationToken).NoContext();
             } catch (OptimisticConcurrencyException e) {
                 Log.UnableToStoreAggregate<TAggregate, TState>(streamName, e);
 
@@ -63,9 +65,9 @@ public static class AggregatePersistenceExtensions {
                 throw new InvalidOperationException($"Provided aggregate id {id} doesn't match an existing aggregate id {stateWithId.Id}");
             }
 
-            var streamName = streamNameMap?.GetStreamName<TAggregate, TState, TId>(id) ?? StreamNameFactory.For<TAggregate, TState, TId>(id);
+            var target = StreamResolver.ForId<TState, TId>(null, null, eventWriter, id, streamNameMap, () => GetLegacyName<TAggregate, TState, TId>(id, streamNameMap));
 
-            return eventWriter.Store(streamName, new(aggregate.OriginalVersion), aggregate.Changes, amendEvent, cancellationToken);
+            return eventWriter.StoreChanges(target, aggregate, amendEvent, cancellationToken);
         }
 
         /// <summary>
@@ -88,10 +90,10 @@ public static class AggregatePersistenceExtensions {
             ) where TAggregate : Aggregate<TState> where TState : State<TState, TId>, new() where TId : Id {
             Ensure.NotNull(aggregate);
 
-            var streamName = streamNameMap?.GetStreamName<TAggregate, TState, TId>(aggregate.State.Id) ??
-                StreamNameFactory.For<TAggregate, TState, TId>(aggregate.State.Id);
+            var id     = aggregate.State.Id;
+            var target = StreamResolver.ForId<TState, TId>(null, null, eventWriter, id, streamNameMap, () => GetLegacyName<TAggregate, TState, TId>(id, streamNameMap));
 
-            return eventWriter.Store(streamName, new(aggregate.OriginalVersion), aggregate.Changes, amendEvent, cancellationToken);
+            return eventWriter.StoreChanges(target, aggregate, amendEvent, cancellationToken);
         }
     }
 
@@ -116,21 +118,9 @@ public static class AggregatePersistenceExtensions {
                 CancellationToken         cancellationToken = default
             )
             where TAggregate : Aggregate<TState> where TState : State<TState>, new() {
-            var aggregate = (factoryRegistry ?? AggregateFactoryRegistry.Instance).CreateInstance<TAggregate, TState>();
+            var target = StreamResolver.ForStream<TState>(null, eventReader, null, streamName);
 
-            try {
-                var events = await eventReader.ReadStream(streamName, StreamReadPosition.Start, failIfNotFound, cancellationToken).NoContext();
-                if (events.Length == 0) return aggregate;
-                aggregate.Load(events[^1].Revision, events.Select(x => x.Payload));
-            } catch (StreamNotFound) when (!failIfNotFound) {
-                return aggregate;
-            } catch (Exception e) {
-                Log.UnableToLoadAggregate<TAggregate, TState>(streamName, e);
-
-                throw e is StreamNotFound ? new AggregateNotFoundException<TAggregate, TState>(streamName, e) : e;
-            }
-
-            return aggregate;
+            return await eventReader.Load<TAggregate, TState>(target, failIfNotFound, factoryRegistry, cancellationToken).NoContext();
         }
 
         /// <summary>
@@ -155,11 +145,74 @@ public static class AggregatePersistenceExtensions {
                 CancellationToken         cancellationToken = default
             )
             where TAggregate : Aggregate<TState> where TState : State<TState>, new() where TId : Id {
-            var streamName = streamNameMap?.GetStreamName<TAggregate, TState, TId>(aggregateId)
-             ?? StreamNameFactory.For<TAggregate, TState, TId>(aggregateId);
-            var aggregate = await eventReader.LoadAggregate<TAggregate, TState>(streamName, failIfNotFound, factoryRegistry, cancellationToken).NoContext();
+            var target = StreamResolver.ForId<TState, TId>(
+                null,
+                eventReader,
+                null,
+                aggregateId,
+                streamNameMap,
+                () => GetLegacyName<TAggregate, TState, TId>(aggregateId, streamNameMap)
+            );
+            var aggregate = await eventReader.Load<TAggregate, TState>(target, failIfNotFound, factoryRegistry, cancellationToken).NoContext();
 
             return aggregate.WithId<TAggregate, TState, TId>(aggregateId);
         }
+    }
+
+    static StreamName GetLegacyName<TAggregate, TState, TId>(TId id, StreamNameMap? streamNameMap)
+        where TAggregate : Aggregate<TState> where TState : State<TState>, new() where TId : Id
+        => streamNameMap?.GetStreamName<TAggregate, TState, TId>(id) ?? StreamNameFactory.For<TAggregate, TState, TId>(id);
+
+    // Asynchronous, so that a failure of the amendment function is returned as a failed task
+    static async Task<AppendEventsResult> StoreChanges<TState>(
+            this IEventWriter eventWriter,
+            PersistenceTarget target,
+            Aggregate<TState> aggregate,
+            AmendEvent?       amendEvent,
+            CancellationToken cancellationToken
+        ) where TState : State<TState>, new() {
+        NewStreamEvent[] events = [.. aggregate.Changes.Select(ToStreamEvent)];
+
+        return await TypedPersistence.Commit(
+                eventWriter,
+                target,
+                target.Stream,
+                new(aggregate.OriginalVersion),
+                aggregate.Changes,
+                events,
+                cancellationToken
+            )
+            .NoContext();
+
+        NewStreamEvent ToStreamEvent(object evt) {
+            var streamEvent = new NewStreamEvent(Guid.NewGuid(), evt, new());
+
+            return amendEvent?.Invoke(streamEvent) ?? streamEvent;
+        }
+    }
+
+    static async Task<TAggregate> Load<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TAggregate, TState>(
+            this IEventReader         eventReader,
+            PersistenceTarget         target,
+            bool                      failIfNotFound,
+            AggregateFactoryRegistry? factoryRegistry,
+            CancellationToken         cancellationToken
+        )
+        where TAggregate : Aggregate<TState> where TState : State<TState>, new() {
+        var aggregate = (factoryRegistry ?? AggregateFactoryRegistry.Instance).CreateInstance<TAggregate, TState>();
+
+        try {
+            var (version, events) = await TypedPersistence.Load(eventReader, target, failIfNotFound, cancellationToken).NoContext();
+            if (events.Length == 0) return aggregate;
+            aggregate.Load(version.Value, events);
+        } catch (StreamNotFound) when (!failIfNotFound) {
+            return aggregate;
+        } catch (Exception e) {
+            Log.UnableToLoadAggregate<TAggregate, TState>(target.Stream, e);
+
+            throw e is StreamNotFound ? new AggregateNotFoundException<TAggregate, TState>(target.Stream, e) : e;
+        }
+
+        return aggregate;
     }
 }
