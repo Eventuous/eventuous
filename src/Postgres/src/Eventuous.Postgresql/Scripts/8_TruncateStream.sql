@@ -9,9 +9,11 @@ declare
     _current_version integer;
     _stream_id integer;
 begin
+    -- The row lock makes concurrent appends wait, so events added after the version check are not deleted
     select s.version, s.stream_id into _current_version, _stream_id
     from __schema__.streams s
-    where s.stream_name = _stream_name;
+    where s.stream_name = _stream_name
+    for update;
 
     if _stream_id is null then
         raise exception 'StreamNotFound';
