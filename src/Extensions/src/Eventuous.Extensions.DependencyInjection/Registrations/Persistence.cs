@@ -28,25 +28,28 @@ public static class PersistenceRegistrationExtensions {
         /// <returns>Builder for the declarations of the default store</returns>
         /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created from these registrations,
         /// or if the service collection is a copy that shares declarations with another collection</exception>
-        public LogicalStoreBuilder AddPersistence() {
-            var registrations = PersistenceRegistrations.For(services);
+        public LogicalStoreBuilder AddPersistence() => Declare(services, null);
 
-            if (!registrations.HasDeclarations) {
-                services.AddSingleton(registrations.Build);
-                services.AddHostedService<PersistenceCatalogInitializer>();
-                registrations.BindCommandServices(services);
-            }
-            else if (!services.Any(x => x.ServiceType == typeof(PersistenceCatalog) && !x.IsKeyedService)) {
-                // Without the catalog, stores in this collection would silently ignore the declarations
-                throw new PersistenceConfigurationException(
-                    "The service collection has no persistence catalog, but its registrations already have declarations. "
-                  + "This happens to a copy of another service collection when AddPersistence was called for the other one. "
-                  + "Register the stores in a new service collection instead of copying them"
-                );
-            }
-
-            return registrations.Declare(null);
-        }
+        /// <summary>
+        /// Declares the streams and states of the store registered with the given key.
+        /// Stores and command services use the declarations regardless of the registration order.
+        /// Calling it again with the same key adds to the same declarations.
+        /// </summary>
+        /// <remarks>
+        /// Only stores registered with the same key using <c>AddEventStore</c>, <c>AddEventReaderWriter</c>, <c>AddEventReader</c>
+        /// and <c>AddEventWriter</c> are bound to the declarations. A store with several keys needs declarations for each of them.
+        /// If the key has only a reader or only a writer, the missing one is never taken from another store.
+        /// <para>
+        /// The declarations are a part of the same <see cref="PersistenceCatalog"/> as the ones of the default store.
+        /// Using a key with no store registered causes <see cref="PersistenceConfigurationException"/> when the catalog is created.
+        /// </para>
+        /// </remarks>
+        /// <param name="key">Store key</param>
+        /// <returns>Builder for the declarations of the store</returns>
+        /// <exception cref="ArgumentException">The key is null, empty or blank</exception>
+        /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created from these registrations,
+        /// or if the service collection is a copy that shares declarations with another collection</exception>
+        public LogicalStoreBuilder AddPersistence(string key) => Declare(services, ServiceCollectionExtensions.EnsureKey(key));
 
         /// <summary>
         /// Declares the event map of a state in the default store. The state keeps its existing stream names.
@@ -62,6 +65,43 @@ public static class PersistenceRegistrationExtensions {
 
             return services;
         }
+
+        /// <summary>
+        /// Declares the event map of a state in the store registered with the given key. The state keeps its existing stream names.
+        /// </summary>
+        /// <param name="key">Store key</param>
+        /// <param name="events">Event map</param>
+        /// <typeparam name="TState">State type</typeparam>
+        /// <returns>The same service collection</returns>
+        /// <exception cref="ArgumentException">The key is null, empty or blank</exception>
+        /// <exception cref="PersistenceConfigurationException">Thrown if the state is already declared in the same store,
+        /// if the catalog is already created from these registrations, or if the service collection is a copy
+        /// that shares declarations with another collection</exception>
+        public IServiceCollection AddPersistence<TState>(string key, EventMap events) where TState : State<TState>, new() {
+            services.AddPersistence(key).State<TState>(events);
+
+            return services;
+        }
+    }
+
+    static LogicalStoreBuilder Declare(IServiceCollection services, string? key) {
+        var registrations = PersistenceRegistrations.For(services);
+
+        if (!registrations.HasDeclarations) {
+            services.AddSingleton(registrations.Build);
+            services.AddHostedService<PersistenceCatalogInitializer>();
+            registrations.BindCommandServices(services);
+        }
+        else if (!services.Any(x => x.ServiceType == typeof(PersistenceCatalog) && !x.IsKeyedService)) {
+            // Without the catalog, stores in this collection would silently ignore the declarations
+            throw new PersistenceConfigurationException(
+                "The service collection has no persistence catalog, but its registrations already have declarations. "
+              + "This happens to a copy of another service collection when AddPersistence was called for the other one. "
+              + "Register the stores in a new service collection instead of copying them"
+            );
+        }
+
+        return registrations.Declare(key);
     }
 }
 
@@ -203,7 +243,7 @@ sealed class PersistenceRegistrations {
     PersistenceCatalog? GetCatalog(IServiceProvider provider) => HasDeclarations ? provider.GetService<PersistenceCatalog>() : null;
 
     void ValidateEndpoints() {
-        foreach (var store in _endpoints.GroupBy(x => x.Key)) {
+        foreach (var store in _endpoints.Where(x => _declaredKeys.Contains(x.Key)).GroupBy(x => x.Key)) {
             RejectDuplicates(store, StoreRoles.Reader, "reader", nameof(ServiceCollectionExtensions.AddEventReader));
             RejectDuplicates(store, StoreRoles.Writer, "writer", nameof(ServiceCollectionExtensions.AddEventWriter));
         }
@@ -213,7 +253,7 @@ sealed class PersistenceRegistrations {
 
             throw new PersistenceConfigurationException(
                 $"No event store, reader or writer is registered for {StoreEntry.GetDisplayName(key)}, which has persistence declarations. "
-              + $"Register one using {nameof(ServiceCollectionExtensions.AddEventStore)}, {nameof(ServiceCollectionExtensions.AddEventReaderWriter)}, "
+              + $"Register one{(key == null ? "" : " with the same key")} using {nameof(ServiceCollectionExtensions.AddEventStore)}, {nameof(ServiceCollectionExtensions.AddEventReaderWriter)}, "
               + $"{nameof(ServiceCollectionExtensions.AddEventReader)} or {nameof(ServiceCollectionExtensions.AddEventWriter)}"
             );
         }
