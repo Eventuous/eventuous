@@ -15,12 +15,6 @@ namespace Eventuous.Tests.Subscriptions;
 sealed class CapturingLoggerFactory(LogLevel minimum = LogLevel.Warning) : ILoggerFactory {
     readonly ConcurrentQueue<string> _lines = [];
 
-    /// <summary>
-    /// Polls rather than waiting out the full timeout, checking once more after the deadline for a
-    /// boundary-line match.
-    /// </summary>
-    public Task<bool> WaitForWarning(string contains, TimeSpan timeout) => Wait.Until(() => Contains(contains), timeout);
-
     public bool Contains(string text) => _lines.Any(line => line.Contains(text));
 
     public int Count(string text) => _lines.Count(line => line.Contains(text));
