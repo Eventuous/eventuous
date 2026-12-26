@@ -20,6 +20,12 @@ public class StreamNameMap {
     public void Register<TId>(Func<TId, StreamName> map) where TId : Id => _typeMap.Add<TId>(id => map((TId)id));
 
     /// <summary>
+    /// Checks if a mapping function is registered for the identifier type.
+    /// </summary>
+    /// <typeparam name="TId">The type of the identifier that inherits from <see cref="Id"/>.</typeparam>
+    internal bool HasMapping<TId>() where TId : Id => _typeMap.TryGetValue<TId>(out _);
+
+    /// <summary>
     /// Gets the stream name for an aggregate with a specific identifier.
     /// Uses the registered mapping function if available, otherwise falls back to the default factory.
     /// </summary>
