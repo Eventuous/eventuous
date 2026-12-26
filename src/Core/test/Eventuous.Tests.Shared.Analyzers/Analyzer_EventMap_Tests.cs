@@ -89,6 +89,10 @@ public class Analyzer_EventMap_Tests {
 
     [Test]
     public async Task Should_cover_only_replay_of_domain_event_by_read()
+        => await AssertFindings([Domain, Handlers, Map(ReadV1)], Apply, Act, DomainOn, StoredOn);
+
+    [Test]
+    public async Task Should_cover_stored_contract_by_read()
         => await AssertFindings([Domain, Handlers, Map(ReadV2)], Apply, Act, DomainOn);
 
     [Test]
@@ -237,14 +241,35 @@ public class Analyzer_EventMap_Tests {
         );
 
     [Test]
-    public async Task Should_check_names_from_attribute()
+    // One type: the rules name it differently, if the attribute counts
+    [Arguments("""m.Map<Deposited, First>("other", e => new(e.Amount), e => new(e.Amount)); m.Read<First, Deposited>(e => new(e.Amount));""")]
+    // Two types with one name, if the attribute counts
+    [Arguments("""m.Map<Deposited, DepositV2>("deposited", e => new(e.Amount), e => new(e.Amount)); m.Read<First, Deposited>(e => new(e.Amount));""")]
+    [Arguments("m.Map<Deposited, First>(e => new(e.Amount), e => new(e.Amount)); m.Read<Second, Deposited>(e => new(e.Amount));")]
+    public async Task Should_ignore_rules_without_name(string rules)
+        // The type mapper can have another name for the type, and it wins over the attribute
         => await AssertFindings(
             [
                 Domain,
-                """[Eventuous.EventType("deposited.v2")] public record Attributed(decimal Amount);""",
-                Map(MapToV2 + " m.Read<Attributed, Deposited>(e => new(e.Amount));"),
-            ],
-            new Finding(NameConflict, "Attributed", "Read<Attributed, Deposited>(e => new(e.Amount))")
+                """
+                [Eventuous.EventType("deposited")] public record First(decimal Amount);
+                [Eventuous.EventType("deposited")] public record Second(decimal Amount);
+                """,
+                Map(rules),
+            ]
+        );
+
+    [Test]
+    [Arguments("""m.AddDeposits().Map<DepositV2>("a");""")]
+    [Arguments("""var builder = m; builder.Map<DepositV2>("a");""")]
+    [Arguments("""_ = m.Map<DepositV2>("a");""")]
+    public async Task Should_ignore_rules_not_chained_from_lambda_parameter(string rules)
+        => await AssertFindings(
+            [
+                Domain,
+                Usings + "public static class Rules { public static EventMapBuilder AddDeposits(this EventMapBuilder m) => m; }",
+                Map("""m.Map<Deposited>("a"); """ + rules),
+            ]
         );
 
     [Test]
