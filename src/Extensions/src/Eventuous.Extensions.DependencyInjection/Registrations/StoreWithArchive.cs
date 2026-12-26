@@ -98,7 +98,6 @@ public static class StoreWithArchiveRegistrations {
 
     static IServiceCollection AddTieredStore(IServiceCollection services, string? key, Func<IServiceProvider, TieredEventStore> getStore) {
         var persistence = PersistenceRegistrations.For(services);
-        persistence.AddEndpoint(key, StoreRoles.Reader | StoreRoles.Writer, typeof(IEventStore), typeof(IEventReader), typeof(IEventWriter));
         services.Add(Describe(key, getStore));
 
         if (EventuousDiagnostics.Enabled) {
@@ -110,6 +109,7 @@ public static class StoreWithArchiveRegistrations {
 
         persistence.AddInterface(services, Describe(key, sp => persistence.Bind<IEventReader>(sp, key, GetStore<IEventStore>(sp, key))));
         persistence.AddInterface(services, Describe(key, sp => persistence.Bind<IEventWriter>(sp, key, GetStore<IEventStore>(sp, key))));
+        persistence.AddEndpoint(services, key, StoreRoles.Reader | StoreRoles.Writer, typeof(IEventStore), typeof(IEventReader), typeof(IEventWriter));
 
         return services;
     }
