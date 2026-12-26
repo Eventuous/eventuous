@@ -98,6 +98,34 @@ public class TryInsertTombstoneTests(StoreFixture fixture) {
         await Assert.That(rows).IsEqualTo(2);
     }
 
+    /// <summary>
+    /// The return code tells an append that is still open from a position that is resolved.
+    /// </summary>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ShouldReportWhetherPositionIsResolved(bool commit, CancellationToken cancellationToken) {
+        await using var connection = await Open(cancellationToken);
+        await using var slow       = await Open(cancellationToken);
+
+        await using var transaction = (SqlTransaction)await slow.BeginTransactionAsync(cancellationToken);
+        var position = await Append(slow, "slow", transaction);
+        await Append(connection, "stream", commit: true);
+
+        await Assert.That(await TryInsertTombstone(connection, position)).IsEqualTo(Pending);
+
+        if (commit) await transaction.CommitAsync(cancellationToken);
+        else await transaction.RollbackAsync(cancellationToken);
+
+        await Assert.That(await TryInsertTombstone(connection, position)).IsEqualTo(Resolved);
+
+        var type = await Scalar<string>(connection, $"SELECT MessageType FROM {fixture.SchemaName}.Messages WHERE GlobalPosition = {position}");
+        await Assert.That(type).IsEqualTo(commit ? "TestEvent" : "$tombstone");
+    }
+
+    const int Resolved = 0;
+    const int Pending  = 1;
+
     async Task<SqlConnection> Open(CancellationToken cancellationToken) {
         var connection = new SqlConnection(fixture.Container.GetConnectionString());
         await connection.OpenAsync(cancellationToken);
@@ -105,14 +133,18 @@ public class TryInsertTombstoneTests(StoreFixture fixture) {
         return connection;
     }
 
-    async Task TryInsertTombstone(SqlConnection connection, long position) {
+    async Task<int> TryInsertTombstone(SqlConnection connection, long position) {
         await using var command = new SqlCommand(new Schema(fixture.SchemaName).TryInsertTombstone, connection);
         command.CommandType = CommandType.StoredProcedure;
         command.Parameters.AddWithValue("@gap_position", position);
         command.Parameters.AddWithValue("@stream_name", "__tombstones__");
         command.Parameters.AddWithValue("@message_type", "$tombstone");
         command.Parameters.AddWithValue("@message_id", Guid.NewGuid());
+        var result = command.Parameters.Add("@result", SqlDbType.Int);
+        result.Direction = ParameterDirection.ReturnValue;
         await command.ExecuteNonQueryAsync();
+
+        return (int)result.Value;
     }
 
     /// <summary>
@@ -121,6 +153,15 @@ public class TryInsertTombstoneTests(StoreFixture fixture) {
     async Task<long> Append(SqlConnection connection, string stream, bool commit) {
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
 
+        var position = await Append(connection, stream, transaction);
+
+        if (commit) await transaction.CommitAsync();
+        else await transaction.RollbackAsync();
+
+        return position;
+    }
+
+    async Task<long> Append(SqlConnection connection, string stream, SqlTransaction transaction) {
         await using var command = new SqlCommand(
             $"""
              DECLARE @messages {fixture.SchemaName}.StreamMessage;
@@ -132,17 +173,11 @@ public class TryInsertTombstoneTests(StoreFixture fixture) {
         );
         command.Parameters.AddWithValue("@json", "{}");
         command.Parameters.AddWithValue("@stream", stream);
-        long position;
 
-        await using (var reader = await command.ExecuteReaderAsync()) {
-            await reader.ReadAsync();
-            position = reader.GetInt64(1);
-        }
+        await using var reader = await command.ExecuteReaderAsync();
+        await reader.ReadAsync();
 
-        if (commit) await transaction.CommitAsync();
-        else await transaction.RollbackAsync();
-
-        return position;
+        return reader.GetInt64(1);
     }
 
     static async Task<T> Scalar<T>(SqlConnection connection, string sql) {
