@@ -7,7 +7,8 @@ namespace Eventuous;
 
 /// <summary>
 /// Immutable conversion rules between stored contracts and domain events.
-/// Types are matched by their exact runtime type, and a conversion runs once: conversions are never chained.
+/// Types are matched by their exact runtime type, so a converter must return exactly its declared type.
+/// A conversion runs once: conversions are never chained.
 /// </summary>
 [PublicAPI]
 public sealed class EventMap {
@@ -130,7 +131,14 @@ public sealed class EventMap {
             throw new EventMappingException(source.GetType(), targetType, "the converter failed", e);
         }
 
-        return result ?? throw new EventMappingException(source.GetType(), targetType, "the converter returned null");
+        if (result == null) throw new EventMappingException(source.GetType(), targetType, "the converter returned null");
+
+        // A subtype would be serialized under another name, or skipped by state handlers
+        if (result.GetType() != targetType) {
+            throw new EventMappingException(source.GetType(), targetType, $"the converter returned {result.GetType().FullName}");
+        }
+
+        return result;
     }
 
     // A null converter means the stored contract is the domain event
