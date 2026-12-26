@@ -1,4 +1,13 @@
+####################################################################################################################
+# WARNING: Do not store sensitive information in this file, as its contents will be included in the Qodana report. #
+####################################################################################################################
+
 version: "1.0"
-linter: jetbrains/qodana-dotnet:2023.2
+linter: qodana-cdnet
+profile:
+  name: qodana.recommended
 dotnet:
-  solution: Eventuous.sln
+  solution: Eventuous.slnx
+# Restore before the analysis starts. Otherwise, Qodana doesn't see types from some packages (such as TUnit)
+# in a clean checkout, and reports them as unresolved symbols.
+bootstrap: dotnet restore Eventuous.slnx -nodeReuse:false
