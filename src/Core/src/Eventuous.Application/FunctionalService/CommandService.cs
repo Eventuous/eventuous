@@ -87,7 +87,7 @@ public abstract class CommandService<TState>(IEventReader reader, IEventWriter w
         var (resolvedReader, resolvedWriter) = registeredHandler.ResolveEndpoints(command);
 
         try {
-            var target = source.Resolve(_catalog, resolvedReader, resolvedWriter);
+            var target = source.Resolve(_catalog, resolvedReader, resolvedWriter).RequireEndpoints(resolvedReader, resolvedWriter);
 
             var loadedState = registeredHandler.ExpectedState switch {
                 ExpectedState.Any      => await resolvedReader.Load<TState>(target, false, cancellationToken).NoContext(),

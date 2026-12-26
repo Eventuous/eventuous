@@ -40,9 +40,33 @@ public sealed class PersistenceCatalogBuilder {
         _frozen = true;
 
         // A state can handle events registered by the map of another store, so all the maps go first
-        foreach (var store in _stores) store.RegisterTypes(typeMapper);
+        foreach (var store in _stores) store.RegisterTypes(typeMapper, true);
+        foreach (var store in _stores) store.RegisterTypes(typeMapper, false);
 
         return new([.. _stores.Select(x => x.Build(typeMapper))]);
+    }
+
+    /// <summary>
+    /// Throws if the event serializer uses another type mapper, which has other names for the stored types.
+    /// Types that it doesn't know at all are not checked, because the serializer rejects them.
+    /// </summary>
+    internal void RejectOtherNames(ITypeMapper typeMapper, ITypeMapper serializerMapper) {
+        if (ReferenceEquals(typeMapper, serializerMapper)) return;
+
+        foreach (var type in _stores.SelectMany(x => x.StoredTypes)) {
+            if (!typeMapper.TryGetTypeName(type, out var name)) continue;
+
+            var hasOtherName = serializerMapper.TryGetTypeName(type, out var otherName) && otherName != name;
+            var hasOtherType = serializerMapper.TryGetType(name, out var otherType) && otherType != type;
+
+            if (!hasOtherName && !hasOtherType) continue;
+
+            throw new PersistenceConfigurationException(
+                $"{type.FullName} is declared as {name}, but the event serializer uses another type mapper, where "
+              + (hasOtherName ? $"its name is {otherName}" : $"this name belongs to {otherType!.FullName}")
+              + ". Use the same type mapper for the event serializer and the persistence declarations"
+            );
+        }
     }
 
     internal void EnsureNotFrozen() {
@@ -146,10 +170,12 @@ public sealed class LogicalStoreBuilder {
         }
     }
 
-    internal void RegisterTypes(ITypeMapper typeMapper) {
+    internal IEnumerable<Type> StoredTypes => _maps.SelectMany(x => x.StoredTypes);
+
+    internal void RegisterTypes(ITypeMapper typeMapper, bool named) {
         foreach (var map in _maps) {
             try {
-                map.RegisterTypes(typeMapper);
+                map.RegisterTypes(typeMapper, named);
             } catch (ArgumentException e) {
                 throw new PersistenceConfigurationException($"Cannot register the stored event types of {DisplayName}: {e.Message}", e);
             }

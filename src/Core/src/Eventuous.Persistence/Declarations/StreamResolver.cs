@@ -58,6 +58,18 @@ static class StreamResolver {
         where TId : Id
         => Resolve<TState, TId>(catalog, reader, writer, id, null, null);
 
+    /// <summary>
+    /// Commands need both endpoints, so a missing one must be found before the other one is used.
+    /// Without a profile, it fails when it is used, as always.
+    /// </summary>
+    public static PersistenceTarget RequireEndpoints(this PersistenceTarget target, IEventReader? reader, IEventWriter? writer) {
+        if (target.Profile == null || (reader != null && writer != null)) return target;
+
+        throw new PersistenceConfigurationException(
+            $"The command handler resolved no event {(reader == null ? "reader" : "writer")} for {target.Profile.StateType.FullName}, which has persistence declarations"
+        );
+    }
+
     static PersistenceTarget Resolve<TState, TId>(
             PersistenceCatalog? catalog,
             IEventReader?       reader,

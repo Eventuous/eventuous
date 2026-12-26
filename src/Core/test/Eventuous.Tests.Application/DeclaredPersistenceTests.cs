@@ -210,6 +210,24 @@ public class DeclaredPersistenceTests {
     [Test]
     [Arguments(ServiceType.Aggregate)]
     [Arguments(ServiceType.Functional)]
+    public async Task ShouldRejectMissingEndpoint(ServiceType type, CancellationToken cancellationToken) {
+        await AssertRejectedBeforeAccess(
+            type,
+            new() { ResolveReader = _ => null!, ResolveWriter = _ => _store },
+            "resolved no event reader",
+            cancellationToken
+        );
+        await AssertRejectedBeforeAccess(
+            type,
+            new() { ResolveReader = _ => _store, ResolveWriter = _ => null! },
+            "resolved no event writer",
+            cancellationToken
+        );
+    }
+
+    [Test]
+    [Arguments(ServiceType.Aggregate)]
+    [Arguments(ServiceType.Functional)]
     public async Task ShouldRejectUnboundWrapperOfBoundStore(ServiceType type, CancellationToken cancellationToken) {
         const string reason = "Bind the outermost wrapper using WithPersistence";
 

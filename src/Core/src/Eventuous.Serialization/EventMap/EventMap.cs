@@ -23,7 +23,7 @@ public sealed class EventMap {
     }
 
     /// <summary>
-    /// Creates an event map. Creating a map registers nothing, see <see cref="RegisterTypes"/>.
+    /// Creates an event map. Creating a map registers nothing, see <see cref="RegisterTypes(ITypeMapper)"/>.
     /// </summary>
     /// <param name="configure">Function that declares the conversion rules</param>
     /// <returns>New event map</returns>
@@ -111,8 +111,22 @@ public sealed class EventMap {
     public void RegisterTypes(ITypeMapper typeMapper) {
         ArgumentNullException.ThrowIfNull(typeMapper);
 
+        RegisterTypes(typeMapper, true);
+        RegisterTypes(typeMapper, false);
+    }
+
+    /// <summary>
+    /// Stored contracts of all the rules.
+    /// </summary>
+    internal IEnumerable<Type> StoredTypes => _readers.Keys;
+
+    /// <summary>
+    /// Registers either the contracts that have a name in the map, or the ones that get it elsewhere. Another map can be the one
+    /// that names them, so with several maps, the named contracts of all the maps go first.
+    /// </summary>
+    internal void RegisterTypes(ITypeMapper typeMapper, bool named) {
         // Each stored type has exactly one reader
-        foreach (var (storedType, reader) in _readers) {
+        foreach (var (storedType, reader) in _readers.Where(x => x.Value.Name != null == named)) {
             if (typeMapper is TypeMapper mapper) {
                 // Without a name, an existing registration wins over the attribute
                 if (reader.Name != null || !mapper.TryGetTypeName(storedType, out _)) mapper.AddType(storedType, reader.Name);
