@@ -35,7 +35,7 @@ public class TieredEventStoreTests {
     public async Task Empty_existing_archive_stream_still_exists() {
         var archive = new InMemoryEventStore();
         await Seed(archive);
-        await archive.TruncateStream(Stream, new(2), ExpectedStreamVersion.Any, default);
+        await archive.TruncateStream(Stream, new(3), ExpectedStreamVersion.Any, default);
         var store = new TieredEventStore(new InMemoryEventStore(), new ReaderOnly(archive));
         (await store.StreamExists(Stream)).ShouldBeTrue();
     }
@@ -119,7 +119,7 @@ public class TieredEventStoreTests {
             (await hot.StreamExists(Stream, default)).ShouldBeFalse();
         }
         else {
-            await store.TruncateStream(Stream, new(0), new(2));
+            await store.TruncateStream(Stream, new(1), new(2));
             (await Read(hot)).ShouldBe(new[] { 1, 2 });
         }
         (await Read(archive)).ShouldBe(new[] { 0, 1, 2 });

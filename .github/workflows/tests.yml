@@ -102,6 +102,8 @@ jobs:
             project: src/Azure/test/Eventuous.Tests.Azure.ServiceBus/Eventuous.Tests.Azure.ServiceBus.csproj
           - name: azure-blobs
             project: src/Azure/test/Eventuous.Tests.Azure.Storage.Blobs/Eventuous.Tests.Azure.Storage.Blobs.csproj
+            # A run once passed with 5 of the 21 tests reported. Raise this when adding tests.
+            minimum-tests: 21
           - name: googlepubsub
             project: src/GooglePubSub/test/Eventuous.Tests.GooglePubSub/Eventuous.Tests.GooglePubSub.csproj
           - name: signalr-integration
@@ -119,7 +121,7 @@ jobs:
             11.0.x
       -
         name: Run tests
-        run: dotnet test "${{ matrix.suite.project }}" -c "Debug CI" -f net11.0
+        run: dotnet test "${{ matrix.suite.project }}" -c "Debug CI" -f net11.0 --minimum-expected-tests ${{ matrix.suite.minimum-tests || 1 }}
       -
         name: Upload Test Results
         if: always()
