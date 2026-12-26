@@ -297,38 +297,45 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
         // If the object creation is within a method that appears to be an Act handler (returns NewEvents/ IEnumerable<object>), warn.
         if (ctx.Operation is not IObjectCreationOperation create) return;
 
-        if (!IsEventCreation(create)) return;
-
-        var method = GetEnclosingMethod(ctx.Operation);
-
-        if (method == null) return;
+        // This runs for all the code in the project, so the cheap check goes first
+        if (GetEnclosingMethod(create) is not { } method || !ReturnsNewEvents(method)) return;
 
         // Creations inside lambdas passed to Act/ActAsync are reported by the invocation traversal; skip them here
-        if (ReturnsNewEvents(method) && !IsWithinFunctionalActInvocation(create, knownTypes)) {
+        if (!IsWithinFunctionalActInvocation(create, knownTypes) && IsEventCreation(create)) {
             events.AddUsage(create.Type, UsageKind.Write, create.Syntax);
         }
     }
 
-    static bool IsEventCreation(IObjectCreationOperation create)
-        => create.Type is { } type && IsConcreteEvent(type) && !IsCollection(type) && !IsPartOfEvent(create) && !IsLocalPartOfEvent(create);
+    static bool IsEventCreation(IObjectCreationOperation create) => IsEvent(create) && !IsPartOfEvent(create);
+
+    static bool IsEvent(IObjectCreationOperation create) => create.Type is { } type && IsConcreteEvent(type) && !IsBatch(create, type);
+
+    // A collection supplies the events, unless it's used as one of them
+    static bool IsBatch(IObjectCreationOperation create, ITypeSymbol type)
+        => IsCollection(type) && !GetUses(create).Any(x => x.Type is { SpecialType: SpecialType.System_Object });
 
     // An object created in the arguments or the initializer of an event is its value, such as Money in new Deposited(new Money(5)).
-    // Collections aren't events, so what they contain is still checked.
-    static bool IsPartOfEvent(IOperation value) {
+    // The value can also be in a local variable or a collection first. If it's used anywhere else, it can be an event.
+    static bool IsPartOfEvent(IOperation value) => GetUses(value).All(IsInsideEvent);
+
+    static bool IsInsideEvent(IOperation value) {
         for (var p = value.Parent; p is not (null or IAnonymousFunctionOperation or ILocalFunctionOperation); p = p.Parent) {
-            if (p is IObjectCreationOperation { Type: { } type } && IsConcreteEvent(type) && !IsCollection(type)) return true;
+            switch (p) {
+                case IObjectCreationOperation create when IsEvent(create):
+                    return true;
+                case IObjectCreationOperation or IArrayCreationOperation:
+                    return IsPartOfEvent(p);
+            }
         }
 
         return false;
     }
 
-    // The same value can be in a local variable first. If it's used anywhere else, it can be an event.
-    static bool IsLocalPartOfEvent(IObjectCreationOperation create) {
-        IOperation value = create;
+    // Follows the value through conversions, branches and local variables to where it's used
+    static IEnumerable<IOperation> GetUses(IOperation value) {
+        while (IsSameValue(value, value.Parent)) value = value.Parent!;
 
-        while (value.Parent is IConversionOperation conversion) value = conversion;
-
-        if (value.Parent is not IVariableInitializerOperation { Parent: IVariableDeclaratorOperation { Symbol: var local } }) return false;
+        if (value.Parent is not IVariableInitializerOperation { Parent: IVariableDeclaratorOperation { Symbol: var local } }) return [value];
 
         var root = value;
 
@@ -339,8 +346,17 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
             .Where(x => SymbolEqualityComparer.Default.Equals(x.Local, local))
             .ToArray();
 
-        return references.Length > 0 && references.All(IsPartOfEvent);
+        return references.Length == 0 ? [value] : references.SelectMany(GetUses);
     }
+
+    static bool IsSameValue(IOperation value, IOperation? parent)
+        => parent switch {
+            IConversionOperation or IParenthesizedOperation or ICoalesceOperation => true,
+            IConditionalOperation conditional                                     => conditional.Condition != value && conditional.Type != null,
+            ISwitchExpressionArmOperation arm                                     => arm.Value == value,
+            ISwitchExpressionOperation switchExpression                           => switchExpression.Value != value,
+            _                                                                     => false,
+        };
 
     static bool IsCollection(ITypeSymbol type) => type.AllInterfaces.Any(x => x.SpecialType == SpecialType.System_Collections_IEnumerable);
 
