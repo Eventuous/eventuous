@@ -51,14 +51,17 @@ public static class StoreWithArchiveRegistrations {
     }
 
     static void AddReaderWriter(IServiceCollection services) {
+        var persistence = PersistenceRegistrations.For(services);
+        persistence.AddEndpoint(null, StoreRoles.Reader | StoreRoles.Writer);
+
         if (EventuousDiagnostics.Enabled) {
-            services.AddSingleton(sp => TracedEventStore.Trace(sp.GetRequiredService<TieredEventStore>()));
+            services.AddSingleton(sp => persistence.Bind(sp, null, TracedEventStore.Trace(sp.GetRequiredService<TieredEventStore>())));
         }
         else {
-            services.AddSingleton<IEventStore>(sp => sp.GetRequiredService<TieredEventStore>());
+            services.AddSingleton(sp => persistence.Bind<IEventStore>(sp, null, sp.GetRequiredService<TieredEventStore>()));
         }
 
-        services.AddSingleton<IEventReader>(sp => sp.GetRequiredService<IEventStore>());
-        services.AddSingleton<IEventWriter>(sp => sp.GetRequiredService<IEventStore>());
+        services.AddSingleton(sp => persistence.Bind<IEventReader>(sp, null, sp.GetRequiredService<IEventStore>()));
+        services.AddSingleton(sp => persistence.Bind<IEventWriter>(sp, null, sp.GetRequiredService<IEventStore>()));
     }
 }

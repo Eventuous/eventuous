@@ -11,7 +11,7 @@ public static partial class ServiceCollectionExtensions {
     /// <param name="services"></param>
     extension(IServiceCollection services) {
         /// <summary>
-        /// Registers the application service in the container
+        /// Registers the application service in the container. The service gets the persistence declarations added by <c>AddPersistence</c>.
         /// </summary>
         /// <typeparam name="T"></typeparam>
         /// <typeparam name="TState"></typeparam>
@@ -19,7 +19,8 @@ public static partial class ServiceCollectionExtensions {
         public IServiceCollection AddCommandService<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T, TState>()
             where T : class, ICommandService<TState>
             where TState : State<TState>, new() {
-            services.AddSingleton<T>();
+            var persistence = PersistenceRegistrations.For(services);
+            services.AddSingleton(sp => persistence.BindService(sp, ActivatorUtilities.CreateInstance<T>(sp)));
 
             if (EventuousDiagnostics.Enabled) {
                 services.AddSingleton(sp => TracedCommandService<TState>.Trace(sp.GetRequiredService<T>()));
@@ -32,7 +33,7 @@ public static partial class ServiceCollectionExtensions {
         }
 
         /// <summary>
-        /// Registers the application service in the container
+        /// Registers the application service in the container. The service gets the persistence declarations added by <c>AddPersistence</c>.
         /// </summary>
         /// <param name="getService">Function to create an app service instance</param>
         /// <typeparam name="T"></typeparam>
@@ -40,7 +41,8 @@ public static partial class ServiceCollectionExtensions {
         /// <returns></returns>
         public IServiceCollection AddCommandService<T, TState>(Func<IServiceProvider, T> getService)
             where T : class, ICommandService<TState> where TState : State<TState>, new() {
-            services.AddSingleton(getService);
+            var persistence = PersistenceRegistrations.For(services);
+            services.AddSingleton(sp => persistence.BindService(sp, getService(sp)));
 
             if (EventuousDiagnostics.Enabled) {
                 services.AddSingleton(sp => TracedCommandService<TState>.Trace(sp.GetRequiredService<T>()));

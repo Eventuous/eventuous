@@ -1,0 +1,205 @@
+// Copyright (C) Eventuous HQ OÜ. All rights reserved
+// Licensed under the Apache License, Version 2.0.
+
+using Microsoft.Extensions.Hosting;
+
+// ReSharper disable once CheckNamespace
+namespace Microsoft.Extensions.DependencyInjection;
+
+[PublicAPI]
+public static class PersistenceRegistrationExtensions {
+    /// <param name="services"></param>
+    extension(IServiceCollection services) {
+        /// <summary>
+        /// Declares the streams and states of the default store, which is the one registered without a key.
+        /// Registered stores, readers, writers and command services use the declarations regardless of the registration order.
+        /// Calling it again adds to the same declarations.
+        /// </summary>
+        /// <remarks>
+        /// The declarations are available as a singleton <see cref="PersistenceCatalog"/>. It's created when the host starts,
+        /// or when a store is resolved for the first time. Invalid declarations and conflicting store registrations
+        /// cause <see cref="PersistenceConfigurationException"/> at that point.
+        /// </remarks>
+        /// <returns>Builder for the declarations of the default store</returns>
+        /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created from these registrations</exception>
+        public LogicalStoreBuilder AddPersistence() {
+            var registrations = PersistenceRegistrations.For(services);
+
+            if (!registrations.HasDeclarations) {
+                services.AddSingleton(registrations.Build);
+                services.AddHostedService<PersistenceCatalogInitializer>();
+            }
+
+            return registrations.Declare(null);
+        }
+
+        /// <summary>
+        /// Declares the event map of a state in the default store. The state keeps its existing stream names.
+        /// </summary>
+        /// <param name="events">Event map</param>
+        /// <typeparam name="TState">State type</typeparam>
+        /// <returns></returns>
+        /// <exception cref="PersistenceConfigurationException">Thrown if the state is already declared in the default store,
+        /// or if the catalog is already created from these registrations</exception>
+        public IServiceCollection AddPersistence<TState>(EventMap events) where TState : State<TState>, new() {
+            services.AddPersistence().State<TState>(events);
+
+            return services;
+        }
+    }
+}
+
+[Flags]
+enum StoreRoles {
+    Reader = 1,
+    Writer = 2,
+}
+
+/// <summary>
+/// Collects store endpoints and persistence declarations of one service collection.
+/// </summary>
+sealed class PersistenceRegistrations {
+    readonly List<Endpoint>   _endpoints    = [];
+    readonly HashSet<string?> _declaredKeys = [];
+    readonly HashSet<string?> _catalogKeys  = [];
+    readonly object           _lock         = new();
+
+    PersistenceCatalogBuilder? _builder;
+
+    public bool HasDeclarations => _builder != null;
+
+    /// <summary>
+    /// Gets the instance that belongs to the service collection.
+    /// </summary>
+    public static PersistenceRegistrations For(IServiceCollection services) {
+        var existing = services.FirstOrDefault(x => x.ServiceType == typeof(PersistenceRegistrations) && !x.IsKeyedService);
+
+        if (existing?.ImplementationInstance is PersistenceRegistrations registrations) return registrations;
+
+        registrations = new();
+        services.AddSingleton(registrations);
+
+        return registrations;
+    }
+
+    /// <summary>
+    /// Records the roles supplied by a store registration, even when the registration has no effect because the role is already taken.
+    /// </summary>
+    public void AddEndpoint(string? key, StoreRoles roles) => _endpoints.Add(new(key, roles));
+
+    public LogicalStoreBuilder Declare(string? key) {
+        _builder ??= new();
+        var store = _builder.Store(key);
+        _declaredKeys.Add(key);
+
+        return store;
+    }
+
+    /// <summary>
+    /// Binds a store, reader or writer to the catalog, or returns it as is when there are no declarations.
+    /// It must get the outermost instance, and <typeparamref name="T"/> must be the interface it's registered as.
+    /// </summary>
+    public T Bind<T>(IServiceProvider provider, string? key, T endpoint) where T : class {
+        if (GetCatalog(provider) is not { } catalog) return endpoint;
+
+        if (typeof(T) == typeof(IEventStore)) return (T)((IEventStore)endpoint).WithPersistence(catalog, key);
+        if (typeof(T) == typeof(IEventReader)) return (T)((IEventReader)endpoint).WithPersistence(catalog, key);
+        if (typeof(T) == typeof(IEventWriter)) return (T)((IEventWriter)endpoint).WithPersistence(catalog, key);
+
+        throw new ArgumentException($"{typeof(T)} is not an event store, reader or writer interface", nameof(endpoint));
+    }
+
+    /// <summary>
+    /// Supplies the catalog to a command service if it can use one and there are declarations.
+    /// </summary>
+    public T BindService<T>(IServiceProvider provider, T service) where T : class {
+        if (service is IPersistenceAware aware && GetCatalog(provider) is { } catalog) aware.Bind(catalog);
+
+        return service;
+    }
+
+    /// <summary>
+    /// Creates the catalog. It must not resolve stores because they need the catalog.
+    /// </summary>
+    public PersistenceCatalog Build(IServiceProvider provider) {
+        ValidateEndpoints();
+
+        var typeMapper = provider.GetService<ITypeMapper>() ?? TypeMap.Instance;
+        var catalog    = CreateCatalog();
+
+        if (provider.GetService<StreamNameMap>() is { } streamNameMap) catalog.RejectLegacyMap(streamNameMap);
+
+        return catalog;
+
+        PersistenceCatalog CreateCatalog() {
+            // One collection can have several providers, and each of them creates its own catalog
+            lock (_lock) {
+                var builder = _builder ??= new();
+
+                // An endpoint without declarations gets an empty entry, so using it for a declared state fails with a clear reason.
+                // The builder doesn't accept new entries after the first catalog, so it only gets each of them once.
+                foreach (var endpoint in _endpoints) {
+                    if (_catalogKeys.Contains(endpoint.Key)) continue;
+
+                    builder.Store(endpoint.Key);
+                    _catalogKeys.Add(endpoint.Key);
+                }
+
+                return builder.Build(typeMapper);
+            }
+        }
+    }
+
+    // A provider built before the first declaration doesn't have the catalog
+    PersistenceCatalog? GetCatalog(IServiceProvider provider) => HasDeclarations ? provider.GetService<PersistenceCatalog>() : null;
+
+    void ValidateEndpoints() {
+        foreach (var store in _endpoints.GroupBy(x => x.Key)) {
+            RejectDuplicates(store, StoreRoles.Reader, "reader", nameof(ServiceCollectionExtensions.AddEventReader));
+            RejectDuplicates(store, StoreRoles.Writer, "writer", nameof(ServiceCollectionExtensions.AddEventWriter));
+        }
+
+        foreach (var key in _declaredKeys) {
+            if (_endpoints.Exists(x => x.Key == key)) continue;
+
+            throw new PersistenceConfigurationException(
+                $"No event store, reader or writer is registered for {StoreEntry.GetDisplayName(key)}, which has persistence declarations. "
+              + $"Register one using {nameof(ServiceCollectionExtensions.AddEventStore)}, {nameof(ServiceCollectionExtensions.AddEventReaderWriter)}, "
+              + $"{nameof(ServiceCollectionExtensions.AddEventReader)} or {nameof(ServiceCollectionExtensions.AddEventWriter)}"
+            );
+        }
+    }
+
+    static void RejectDuplicates(IGrouping<string?, Endpoint> store, StoreRoles role, string name, string method) {
+        if (store.Count(x => x.Roles.HasFlag(role)) < 2) return;
+
+        throw new PersistenceConfigurationException(
+            $"Event {name} is registered more than once for {StoreEntry.GetDisplayName(store.Key)}, which isn't allowed with persistence declarations. "
+          + $"Keep one of the {nameof(ServiceCollectionExtensions.AddEventStore)}, {nameof(ServiceCollectionExtensions.AddEventReaderWriter)} "
+          + $"or {method} calls"
+        );
+    }
+
+    readonly record struct Endpoint(string? Key, StoreRoles Roles);
+}
+
+/// <summary>
+/// Creates the catalog before any hosted service starts, so subscriptions find all the stored event types registered.
+/// </summary>
+sealed class PersistenceCatalogInitializer(IServiceProvider provider) : IHostedLifecycleService {
+    public Task StartingAsync(CancellationToken cancellationToken) {
+        provider.GetRequiredService<PersistenceCatalog>();
+
+        return Task.CompletedTask;
+    }
+
+    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+}
