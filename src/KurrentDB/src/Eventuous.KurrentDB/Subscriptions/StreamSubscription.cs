@@ -86,9 +86,18 @@ public class StreamSubscription : KurrentDBCatchUpSubscriptionBase<StreamSubscri
     /// Starts a catch-up subscription
     /// </summary>
     protected override async ValueTask Connect(SubscriptionRun run) {
-        var (_, position) = await GetCheckpoint(run).NoContext();
+        var checkpoint = await GetCheckpoint(run).NoContext();
 
-        var fromStream = GetStreamPosition();
+        // Subscribing from the end leaves no trace of where the subscription started until it handles an event, so
+        // events appended while it's down would be skipped after a restart. Resolve the end and store it instead.
+        if (checkpoint.IsEmpty && Options.StartFrom == InitialPosition.Latest) {
+            checkpoint = await GetLatestCheckpoint(run.Token).NoContext();
+            await CheckpointStore.StoreCheckpoint(checkpoint, true, run.Token).NoContext();
+        }
+
+        var fromStream = checkpoint.Position is { } position
+            ? FromStream.After(StreamPosition.FromInt64((long)position))
+            : FromStream.Start;
 
         var subscription = await Client.SubscribeToStreamAsync(
                 Options.StreamName,
@@ -107,12 +116,6 @@ public class StreamSubscription : KurrentDBCatchUpSubscriptionBase<StreamSubscri
 
         return;
 
-        FromStream GetStreamPosition() => position switch {
-            null when Options.StartFrom == InitialPosition.Latest => FromStream.End,
-            null                                                  => FromStream.Start,
-            _                                                     => FromStream.After(StreamPosition.FromInt64((long)position))
-        };
-
         async Task HandleEvent(ResolvedEvent re, CancellationToken ct) {
             // Despite ResolvedEvent.Event being not marked as nullable, it returns null for deleted events
             // ReSharper disable once ConditionIsAlwaysTrueOrFalse
@@ -126,6 +129,26 @@ public class StreamSubscription : KurrentDBCatchUpSubscriptionBase<StreamSubscri
 
         void HandleDrop(global::KurrentDB.Client.StreamSubscription _, SubscriptionDroppedReason reason, Exception? ex)
             => run.Fail(KurrentDBMappings.AsDropReason(reason), ex);
+    }
+
+    async Task<Checkpoint> GetLatestCheckpoint(CancellationToken cancellationToken) {
+        var read = Client.ReadStreamAsync(
+            Direction.Backwards,
+            Options.StreamName,
+            StreamPosition.End,
+            1,
+            userCredentials: Options.Credentials,
+            cancellationToken: cancellationToken
+        );
+
+        if (await read.ReadState.NoContext() == ReadState.StreamNotFound) return Checkpoint.StartOfStream(SubscriptionId);
+
+        var last = await read.ToArrayAsync(cancellationToken).NoContext();
+
+        // The stream can exist without any readable events, for example when they all expired
+        return last.Length == 0
+            ? Checkpoint.StartOfStream(SubscriptionId)
+            : new(SubscriptionId, last[0].OriginalEventNumber.ToUInt64());
     }
 
     MessageConsumeContext CreateContext(SubscriptionRun run, ResolvedEvent re, CancellationToken cancellationToken) {

@@ -219,14 +219,14 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
         var checkpoint = await GetCheckpoint(run).NoContext();
         var position   = checkpoint.Position;
 
-        if (position == null && Options.StartFrom == InitialPosition.Latest && !_startedOnEmpty) {
-            position = await GetLatestPosition(run.Token).NoContext();
-
-            if (position.HasValue) {
-                await CheckpointStore.StoreCheckpoint(new(SubscriptionId, position), true, run.Token).NoContext();
-            } else {
-                _startedOnEmpty = true;
+        if (checkpoint.IsEmpty && Options.StartFrom == InitialPosition.Latest) {
+            if (!_startedOnEmpty) {
+                position        = await GetLatestPosition(run.Token).NoContext();
+                _startedOnEmpty = position == null;
             }
+
+            checkpoint = _startedOnEmpty ? Checkpoint.StartOfStream(SubscriptionId) : new(SubscriptionId, position);
+            await CheckpointStore.StoreCheckpoint(checkpoint, true, run.Token).NoContext();
         }
 
         // Local rather than a field: a later Connect on this instance must not move the position under a
@@ -253,8 +253,9 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
     }
 
     // Set when the subscription started from the latest position with nothing to read, and there is no position before
-    // the first event to store as a checkpoint. Everything that appears later is new, so if the subscription reconnects
-    // before it stores a checkpoint, it must read from the beginning instead of looking for the latest position again.
+    // the first event. Everything that appears later is new, so a reconnect must read from the beginning instead of
+    // looking for the latest position again. The stored checkpoint says the same, but storing it can fail, and custom
+    // checkpoint stores might not support it.
     bool _startedOnEmpty;
 
     /// <summary>

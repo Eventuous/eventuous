@@ -43,11 +43,41 @@ public abstract class StartFromLatestBase<TContainer, TSubscription, TSubscripti
         await fixture.StopSubscription();
     }
 
+    /// <summary>
+    /// A new subscription instance has only the checkpoint store to tell that the subscription started on an empty store.
+    /// </summary>
+    protected async Task ShouldHandleFirstEventAppendedBeforeRestart(CancellationToken cancellationToken) {
+        await fixture.StartSubscription();
+        await fixture.StopSubscription();
+        var evt = await Append(ExpectedStreamVersion.NoStream);
+
+        await fixture.ReplaceSubscription();
+        await fixture.StartSubscription();
+        await fixture.Handler.AssertCollection(TimeSpan.FromSeconds(2), [evt]).Validate(cancellationToken);
+        await fixture.StopSubscription();
+    }
+
     protected async Task ShouldNotHandleSingleEventAppendedBeforeStart(CancellationToken cancellationToken) {
         await Append(ExpectedStreamVersion.NoStream);
         await fixture.StartSubscription();
         var evt = await Append(new(0));
 
+        await fixture.Handler.AssertCollection(TimeSpan.FromSeconds(2), [evt]).Validate(cancellationToken);
+        await fixture.StopSubscription();
+        await Assert.That(fixture.Handler.Count).IsEqualTo(1);
+    }
+
+    /// <summary>
+    /// The position the subscription started from must survive a restart, even if it never handled an event.
+    /// </summary>
+    protected async Task ShouldHandleEventAppendedToExistingStreamBeforeRestart(CancellationToken cancellationToken) {
+        await Append(ExpectedStreamVersion.NoStream);
+        await fixture.StartSubscription();
+        await fixture.StopSubscription();
+        var evt = await Append(new(0));
+
+        await fixture.ReplaceSubscription();
+        await fixture.StartSubscription();
         await fixture.Handler.AssertCollection(TimeSpan.FromSeconds(2), [evt]).Validate(cancellationToken);
         await fixture.StopSubscription();
         await Assert.That(fixture.Handler.Count).IsEqualTo(1);
