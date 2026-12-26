@@ -271,6 +271,23 @@ public class DeclaredPersistenceTests {
     [Test]
     [Arguments(ServiceType.Aggregate)]
     [Arguments(ServiceType.Functional)]
+    public async Task ShouldRejectStoredContractFromHandler(ServiceType type, CancellationToken cancellationToken) {
+        await Seed(_raw, Stream, cancellationToken, new DepositV2(1));
+        var writes = _raw.Writes;
+
+        foreach (var contract in new object[] { new DepositV2(10), new DepositV1(1000) }) {
+            var exception = await HandleError<EventMappingException>(CreateService(type, _store, new() { Event = contract }), cancellationToken);
+
+            await Assert.That(exception.Message).Contains($"emit {typeof(Deposited).FullName} instead");
+        }
+
+        await Assert.That(_raw.Writes).IsEqualTo(writes);
+        await AssertStored(_raw, Stream, cancellationToken, new DepositV2(1));
+    }
+
+    [Test]
+    [Arguments(ServiceType.Aggregate)]
+    [Arguments(ServiceType.Functional)]
     public async Task ShouldKeepAmendedMetadata(ServiceType type, CancellationToken cancellationToken) {
         var service = CreateService(
             type,
@@ -430,6 +447,7 @@ public class DeclaredPersistenceTests {
     record ServiceOptions {
         public ExpectedState                ExpectedState     { get; init; } = ExpectedState.Any;
         public bool                         GetIdAsync        { get; init; }
+        public object?                      Event             { get; init; }
         public Func<Deposit, StreamName>?   GetStream         { get; init; }
         public Func<Deposit, IEventStore>?  ResolveStore      { get; init; }
         public Func<Deposit, IEventReader>? ResolveReader     { get; init; }
@@ -444,6 +462,8 @@ public class DeclaredPersistenceTests {
 
     class BankAccount : Aggregate<AccountState> {
         public void Deposit(decimal amount) => Apply(new Deposited(new(amount)));
+
+        public void Emit(object evt) => Apply(evt);
     }
 
     class AggregateAccountService : CommandService<BankAccount, AccountState, AccountId> {
@@ -462,7 +482,11 @@ public class DeclaredPersistenceTests {
             if (options.ResolveReader != null) builder.ResolveReader(options.ResolveReader);
             if (options.ResolveWriter != null) builder.ResolveWriter(options.ResolveWriter);
 
-            var handler = builder.Act((account, cmd) => account.Deposit(cmd.Amount));
+            var handler = builder.Act((account, cmd) => {
+                    if (options.Event != null) account.Emit(options.Event);
+                    else account.Deposit(cmd.Amount);
+                }
+            );
 
             if (options.AmendAppend != null) handler.AmendAppend(options.AmendAppend);
         }
@@ -486,7 +510,7 @@ public class DeclaredPersistenceTests {
             if (options.ResolveReader != null) builder.ResolveReader(options.ResolveReader);
             if (options.ResolveWriter != null) builder.ResolveWriter(options.ResolveWriter);
 
-            var handler = builder.Act((_, _, cmd) => [new Deposited(new(cmd.Amount))]);
+            var handler = builder.Act((_, _, cmd) => [options.Event ?? new Deposited(new(cmd.Amount))]);
 
             if (options.AmendAppend != null) handler.AmendAppend(options.AmendAppend);
         }

@@ -138,6 +138,41 @@ public partial class EventMapTests {
     }
 
     [Test]
+    public async Task ShouldNotWriteStoredContractAsDomainEvent() {
+        await AssertRejected(Map, new DepositV1(1250), typeof(Deposited));
+        await AssertRejected(Map, new DepositV2(12.50m), typeof(Deposited));
+        await AssertRejected(Map, new BalanceV1(12.50m), typeof(BalanceBroughtForward));
+
+        // The contract is also produced by reading an older one, but it still isn't what the state gets
+        var chain = EventMap.Create(m => {
+                m.Read<DepositV1, DepositV2>(e => new(e.Cents / 100m));
+                m.Read<DepositV2, Deposited>(e => new(new Money(e.Amount)));
+            }
+        );
+        await AssertRejected(chain, new DepositV2(12.50m), typeof(Deposited));
+
+        return;
+
+        static async Task AssertRejected(EventMap map, object contract, Type domainType) {
+            var exception = await Assert.That(() => map.ToStored(contract)).Throws<EventMappingException>();
+
+            await Assert.That(exception!.Message).Contains(contract.GetType().FullName!);
+            await Assert.That(exception.Message).Contains($"emit {domainType.FullName} instead");
+        }
+    }
+
+    [Test]
+    public async Task ShouldWriteStoredContractThatHasOwnWriter() {
+        var map = EventMap.Create(m => {
+                m.Map<Deposited, DepositV2>(e => new(e.Amount.Value), e => new(new Money(e.Amount)));
+                m.Map<DepositV2, DepositV1>(e => new((long)(e.Amount * 100)), e => new(e.Cents / 100m));
+            }
+        );
+
+        await Assert.That(map.ToStored(new DepositV2(12.50m))).IsEqualTo(new DepositV1(1250));
+    }
+
+    [Test]
     public async Task ShouldFailWhenConverterReturnsNull() {
         var map = EventMap.Create(m => m.Map<Deposited, DepositV2>(_ => null!, _ => null!));
 
