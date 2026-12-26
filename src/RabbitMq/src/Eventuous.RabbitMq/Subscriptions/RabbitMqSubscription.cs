@@ -89,11 +89,13 @@ public class RabbitMqSubscription : EventSubscription<RabbitMqSubscriptionOption
     ) { }
 
     protected override async ValueTask Connect(SubscriptionRun run) {
+        var connectionLost = false;
+
         // Registered as each handle opens, so a partial Connect still leaves teardown able to close what
         // it opened, channel before connection.
         var connection = await _connectionFactory.CreateConnectionAsync(run.Token).NoContext();
         run.OnDisconnect(CloseConnection);
-        connection.ConnectionShutdownAsync += HandleShutdown;
+        connection.ConnectionShutdownAsync += HandleConnectionShutdown;
 
         var channel = await connection.CreateChannelAsync(cancellationToken: run.Token).NoContext();
         run.OnDisconnect(CloseChannel);
@@ -159,6 +161,12 @@ public class RabbitMqSubscription : EventSubscription<RabbitMqSubscriptionOption
         // consumer and closing the connection ends the recovery loop, so the two never consume side by side.
         Task HandleShutdown(object _, ShutdownEventArgs args) => FailRun(new OperationInterruptedException(args));
 
+        Task HandleConnectionShutdown(object sender, ShutdownEventArgs args) {
+            connectionLost = true;
+
+            return HandleShutdown(sender, args);
+        }
+
         // The broker cancels the consumer when its queue goes away, leaving the channel and connection open.
         Task HandleUnregistered(object _, ConsumerEventArgs args)
             => FailRun(new InvalidOperationException($"Consumer of queue {queue} was cancelled"));
@@ -175,15 +183,22 @@ public class RabbitMqSubscription : EventSubscription<RabbitMqSubscriptionOption
         async ValueTask CloseChannel(CancellationToken cancellationToken) {
             try {
                 channel.ChannelShutdownAsync -= HandleShutdown;
-                await channel.CloseAsync(cancellationToken).NoContext();
+
+                // Closing the channel waits, without a timeout, for a recovery in progress to let go of it, so
+                // the recovery has to be stopped first. Closing the connection again later does nothing.
+                if (connectionLost) await connection.CloseAsync(cancellationToken: cancellationToken).NoContext();
             } finally {
-                channel.Dispose();
+                try {
+                    await channel.CloseAsync(cancellationToken).NoContext();
+                } finally {
+                    channel.Dispose();
+                }
             }
         }
 
         async ValueTask CloseConnection(CancellationToken cancellationToken) {
             try {
-                connection.ConnectionShutdownAsync -= HandleShutdown;
+                connection.ConnectionShutdownAsync -= HandleConnectionShutdown;
                 await connection.CloseAsync(cancellationToken: cancellationToken).NoContext();
             } finally {
                 connection.Dispose();
@@ -197,6 +212,10 @@ public class RabbitMqSubscription : EventSubscription<RabbitMqSubscriptionOption
     /// subscription kept running as if nothing had happened.
     /// </summary>
     async Task HandleReceived(SubscriptionRun run, IChannel channel, BasicDeliverEventArgs received) {
+        // The client's recovery can bring the consumer back before teardown gets to stop it. Left undecided, the
+        // delivery goes to the replacement run once this channel closes.
+        if (run.Ended.IsCompleted) return;
+
         Logger.Current = Log;
 
         try {
