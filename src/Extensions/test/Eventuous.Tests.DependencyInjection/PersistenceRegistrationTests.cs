@@ -432,6 +432,24 @@ public class PersistenceRegistrationTests {
         }
     }
 
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public void DeclarationsInCopiedCollectionAreRejected(bool declareInCopy) {
+        // Copies share the declarations, but only one of the collections has the catalog
+        IServiceCollection original = new ServiceCollection().AddEventStore<InMemoryEventStore>();
+        IServiceCollection copy     = new ServiceCollection();
+        foreach (var descriptor in original) copy.Add(descriptor);
+        var (declared, other) = declareInCopy ? (copy, original) : (original, copy);
+        declared.AddPersistence();
+
+        var exception = Should.Throw<PersistenceConfigurationException>(() => other.AddPersistence());
+
+        exception.Message.ShouldContain("copy of another service collection");
+        // The collection with the catalog isn't affected
+        Should.NotThrow(() => Declare(declared));
+    }
+
     // Without declarations
 
     [Test]
