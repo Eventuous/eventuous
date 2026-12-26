@@ -6,5 +6,5 @@ version: "1.0"
 linter: qodana-cdnet
 profile:
   name: qodana.recommended
-include:
-  - name: CheckDependencyLicenses
+dotnet:
+  solution: Eventuous.slnx
