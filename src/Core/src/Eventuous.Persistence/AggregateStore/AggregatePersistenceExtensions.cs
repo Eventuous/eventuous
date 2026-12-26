@@ -159,7 +159,7 @@ public static class AggregatePersistenceExtensions {
         }
     }
 
-    static StreamName GetLegacyName<TAggregate, TState, TId>(TId id, StreamNameMap? streamNameMap)
+    internal static StreamName GetLegacyName<TAggregate, TState, TId>(TId id, StreamNameMap? streamNameMap)
         where TAggregate : Aggregate<TState> where TState : State<TState>, new() where TId : Id
         => streamNameMap?.GetStreamName<TAggregate, TState, TId>(id) ?? StreamNameFactory.For<TAggregate, TState, TId>(id);
 
