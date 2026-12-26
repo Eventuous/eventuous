@@ -1,8 +1,10 @@
-<Project Sdk="Aspire.AppHost.Sdk/13.4.6">
+<Project Sdk="Aspire.AppHost.Sdk/13.6.5">
 
     <PropertyGroup>
         <OutputType>Exe</OutputType>
         <UserSecretsId>830ae8e6-48ba-4d84-b460-a2922dc3ec63</UserSecretsId>
+        <!-- The sample doesn't need the features that require the Aspire CLI bundle -->
+        <NoWarn>$(NoWarn);ASPIRE010</NoWarn>
     </PropertyGroup>
 
     <ItemGroup>
@@ -14,6 +16,8 @@
         <PackageReference Include="Aspire.Hosting.Azure.Storage"/>
         <PackageReference Include="Aspire.Hosting.MongoDB"/>
         <PackageReference Include="Scalar.Aspire"/>
+        <!-- Aspire.Hosting still depends on a version with a known vulnerability (GHSA-r5w3-c3gf-w53h) -->
+        <PackageReference Include="YamlDotNet"/>
     </ItemGroup>
 
 </Project>
