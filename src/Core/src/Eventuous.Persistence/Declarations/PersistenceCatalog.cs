@@ -61,13 +61,12 @@ public sealed class PersistenceCatalog {
     /// </summary>
     internal void RejectLegacyMap(StreamNameMap map) {
         foreach (var stream in _streams) {
-            if (stream.HasMapping(map)) {
-                throw new PersistenceConfigurationException(
-                    $"{stream.IdType.FullName} has both a stream declaration and a rule in {nameof(StreamNameMap)}, remove one of them"
-                );
-            }
+            if (stream.HasMapping(map)) throw LegacyMapConflict(stream.IdType);
         }
     }
+
+    internal static PersistenceConfigurationException LegacyMapConflict(Type idType)
+        => new($"{idType.FullName} has both a stream declaration and a rule in {nameof(StreamNameMap)}, remove one of them");
 }
 
 /// <summary>
@@ -81,6 +80,13 @@ sealed class StoreEntry(string? key, IEnumerable<StreamDescription> streams, IEn
     /// Store key, null for the default store.
     /// </summary>
     public string? Key { get; } = key;
+
+    /// <summary>
+    /// Store name for messages.
+    /// </summary>
+    public string DisplayName => GetDisplayName(Key);
+
+    public static string GetDisplayName(string? key) => key == null ? "the default store" : $"store '{key}'";
 
     public IEnumerable<StreamDescription> Streams => _streams.Values;
 

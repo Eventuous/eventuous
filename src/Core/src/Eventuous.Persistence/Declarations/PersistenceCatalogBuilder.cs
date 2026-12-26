@@ -183,7 +183,7 @@ public sealed class LogicalStoreBuilder {
         }
     }
 
-    string DisplayName => Key == null ? "the default store" : $"store '{Key}'";
+    string DisplayName => StoreEntry.GetDisplayName(Key);
 
     static Type? GetStateIdType(Type stateType) {
         for (var type = stateType.BaseType; type != null; type = type.BaseType) {
