@@ -6,8 +6,6 @@ public interface ICountDisposals {
     int Disposals { get; }
 }
 
-public class OtherStore : InMemoryEventStore;
-
 public class DisposableStore : InMemoryEventStore, IDisposable, ICountDisposals {
     public int Disposals { get; private set; }
 
@@ -22,6 +20,15 @@ public class AsyncDisposableStore : InMemoryEventStore, IAsyncDisposable, ICount
 
         return ValueTask.CompletedTask;
     }
+}
+
+public interface IMissingDependency;
+
+/// <summary>
+/// The container can't create it, so it fails build-time validation when registered.
+/// </summary>
+public class UnconstructableStore(IMissingDependency dependency) : InMemoryEventStore {
+    public IMissingDependency Dependency { get; } = dependency;
 }
 
 /// <summary>

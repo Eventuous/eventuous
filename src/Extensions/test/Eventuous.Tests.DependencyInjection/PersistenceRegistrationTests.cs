@@ -1,0 +1,493 @@
+// Copyright (C) Eventuous HQ OÜ. All rights reserved
+// Licensed under the Apache License, Version 2.0.
+
+using Eventuous.Diagnostics;
+using Eventuous.Diagnostics.Tracing;
+using Eventuous.Sut.Domain.Accounts;
+using Eventuous.Testing;
+using Eventuous.Tests.DependencyInjection.Sut;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Shouldly;
+
+namespace Eventuous.Tests.DependencyInjection;
+
+// Diagnostics is process-wide. No other tests may observe the temporary setting.
+[NotInParallel]
+public class PersistenceRegistrationTests {
+    const string TwoWriters  = "Event writer is registered more than once for the default store";
+    const string TwoReaders  = "Event reader is registered more than once for the default store";
+    const string NoEndpoints = "No event store, reader or writer is registered for the default store";
+    const string LegacyMap   = "has both a stream declaration and a rule in StreamNameMap";
+
+    static readonly AccountId  Id     = new("42");
+    static readonly StreamName Stream = new("Account-42");
+
+    // Stores
+
+    [Test]
+    [MatrixDataSource]
+    public async Task DeclaredStreamServesCommandsAndDirectLoads([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool storeFirst) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       raw         = new InMemoryEventStore();
+
+        using var host = CreateHost(services => {
+                if (storeFirst) services.AddEventStore(_ => raw);
+                Declare(services);
+                if (!storeFirst) services.AddEventStore(_ => raw);
+                services.AddCommandService<AccountService, AccountState>();
+            }
+        );
+        await host.StartAsync();
+
+        var service = host.Services.GetRequiredService<ICommandService<AccountState>>();
+        await DepositOk(service, 10);
+        await DepositOk(service, 5);
+
+        (await ReadPayloads(raw)).ShouldBe([new DepositV2(10), new DepositV2(5)]);
+
+        var store = host.Services.GetRequiredService<IEventStore>();
+        (await store.LoadState<AccountState, AccountId>(Id)).State.Balance.ShouldBe(new(15));
+        (await store.LoadState<FraudDetectionState, AccountId>(Id)).State.DepositCount.ShouldBe(2);
+        await host.StopAsync();
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task ReaderAndWriterShareTheProfile(
+            [Matrix(true, false)] bool tracing,
+            [Matrix(true, false)] bool declareFirst,
+            [Matrix] Endpoints         endpoints
+        ) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       hot         = new InMemoryEventStore();
+        var       archive     = new InMemoryEventStore();
+
+        if (endpoints != Endpoints.ReaderWriter) {
+            // The first event is only in the archive
+            await Append(hot, new DepositV1(1250));
+            await Append(archive, new DepositV1(1250));
+            await hot.TruncateStream(Stream, new(0), new(0), default);
+        }
+
+        IServiceCollection services = new ServiceCollection();
+        if (declareFirst) Declare(services);
+        services.AddCommandService<AccountService, AccountState>();
+
+        switch (endpoints) {
+            case Endpoints.ReaderWriter:
+                services.AddEventReaderWriter(_ => hot);
+                break;
+            case Endpoints.TieredReader:
+                services.AddEventReader(_ => new TieredEventReader(hot, archive)).AddEventWriter(_ => hot);
+                break;
+            case Endpoints.StoreWithArchive:
+                services.AddEventStore(_ => hot, _ => archive);
+                break;
+        }
+
+        if (!declareFirst) Declare(services);
+        await using var provider = Build(services);
+
+        await DepositOk(provider.GetRequiredService<ICommandService<AccountState>>(), 7);
+
+        (await ReadPayloads(hot)).ShouldBe([new DepositV2(7)]);
+        var expected = endpoints == Endpoints.ReaderWriter ? 7m : 19.5m;
+        (await provider.GetRequiredService<IEventReader>().LoadState<AccountState, AccountId>(Id)).State.Balance.ShouldBe(new(expected));
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ArchiveStoreTypesUseTheProfile(bool tracing) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       services    = new ServiceCollection().AddEventStore<InMemoryEventStore, DisposableStore>();
+        await using var provider = Build(Declare(services));
+
+        await Append(provider.GetRequiredService<DisposableStore>(), new DepositV1(1250));
+
+        (await provider.GetRequiredService<IEventStore>().LoadState<AccountState, AccountId>(Id)).State.Balance.ShouldBe(new(12.5m));
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ReaderAloneSupportsDirectLoad(bool tracing) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       raw         = new InMemoryEventStore();
+        await Append(raw, new DepositV1(1250), new DepositV2(2));
+
+        using var host = CreateHost(services => Declare(services).AddEventReader(_ => raw));
+        await host.StartAsync();
+
+        (await host.Services.GetRequiredService<IEventReader>().LoadState<AccountState, AccountId>(Id)).State.Balance.ShouldBe(new(14.5m));
+        await host.StopAsync();
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task StateDeclarationKeepsTheStreamName(bool tracing) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       raw         = new InMemoryEventStore();
+        await Append(raw, new DepositV1(1250));
+
+        var services = new ServiceCollection().AddEventStore(_ => raw).AddPersistence<AccountState>(AccountEventMap.Create());
+        await using var provider = Build(services);
+
+        (await provider.GetRequiredService<IEventStore>().LoadState<AccountState>(Stream)).State.Balance.ShouldBe(new(12.5m));
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task BoundStoreIsDisposedOnce([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool factory) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       services    = Declare(new ServiceCollection());
+        if (factory) services.AddEventStore<DisposableStore>(_ => new());
+        else services.AddEventStore<DisposableStore>();
+        DisposableStore store;
+
+        await using (var provider = Build(services)) {
+            store = provider.GetRequiredService<DisposableStore>();
+            provider.GetRequiredService<IEventStore>();
+            provider.GetRequiredService<IEventReader>();
+            provider.GetRequiredService<IEventWriter>();
+        }
+
+        store.Disposals.ShouldBe(1);
+    }
+
+    // Command services
+
+    [Test]
+    [MatrixDataSource]
+    public async Task CommandServiceRegistrationSuppliesTheCatalog(
+            [Matrix(true, false)] bool tracing,
+            [Matrix(true, false)] bool factory,
+            [Matrix(true, false)] bool byInterface
+        ) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       raw         = new InMemoryEventStore();
+        // Declarations come last, so the registration of the service cannot depend on them
+        var services = new ServiceCollection().AddEventStore(_ => raw);
+        if (factory) services.AddCommandService<UnboundStoreService, AccountState>(sp => new(sp.GetRequiredService<InMemoryEventStore>()));
+        else services.AddCommandService<UnboundStoreService, AccountState>();
+        await using var provider = Build(Declare(services));
+
+        ICommandService<AccountState> service = byInterface
+            ? provider.GetRequiredService<ICommandService<AccountState>>()
+            : provider.GetRequiredService<UnboundStoreService>();
+        var result = await service.Handle(new Deposit(Id, 10), default);
+
+        // Without the catalog, the service would report that there is none
+        result.Exception.ShouldBeOfType<PersistenceConfigurationException>().Message.ShouldContain("is not bound to the persistence catalog");
+        (await raw.StreamExists(Stream, default)).ShouldBeFalse();
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task CustomCommandServiceGetsTheCatalogOnce([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool factory) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       services    = Declare(new ServiceCollection().AddEventStore<InMemoryEventStore>());
+        AddCustomService(services, factory);
+        await using var provider = Build(services);
+
+        provider.GetRequiredService<ICommandService<AccountState>>();
+
+        provider.GetRequiredService<CustomService>().Catalogs.ShouldHaveSingleItem().ShouldBeSameAs(provider.GetRequiredService<PersistenceCatalog>());
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task CustomCommandServiceIsNotBoundWithoutDeclarations(bool factory) {
+        var services = new ServiceCollection().AddEventStore<InMemoryEventStore>();
+        AddCustomService(services, factory);
+        await using var provider = Build(services);
+
+        provider.GetRequiredService<CustomService>().Catalogs.ShouldBeEmpty();
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task PlainSingletonGetsTheCatalogFromTheStore(bool tracing) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       raw         = new InMemoryEventStore();
+        var       services    = Declare(new ServiceCollection().AddEventStore(_ => raw).AddSingleton<AccountService>());
+        await using var provider = Build(services);
+
+        await DepositOk(provider.GetRequiredService<AccountService>(), 10);
+
+        (await ReadPayloads(raw)).ShouldBe([new DepositV2(10)]);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task ServiceWithStoreAndReaderWriterConstructorsIsActivated(
+            [Matrix(true, false)] bool tracing,
+            [Matrix(true, false)] bool declared,
+            [Matrix(true, false)] bool store
+        ) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       services    = new ServiceCollection().AddCommandService<StoreOrReaderWriterService, AccountState>();
+        if (store) services.AddEventStore<InMemoryEventStore>();
+        else services.AddEventReaderWriter<InMemoryEventStore>();
+        if (declared) Declare(services);
+        await using var provider = Build(services);
+
+        var service = provider.GetRequiredService<StoreOrReaderWriterService>();
+
+        service.Constructor.ShouldBe("reader and writer");
+        if (declared) await DepositOk(service, 10);
+    }
+
+    [Test]
+    public async Task ServiceActivationMatchesTheContainer() {
+        var audit = new InMemoryEventStore();
+
+        await using var provider = Build(
+            Register(new ServiceCollection())
+                .AddCommandService<OptionalDependencyService, AccountState>()
+                .AddCommandService<OverloadedService, AccountState>()
+                .AddCommandService<KeyedDependencyService, AccountState>()
+        );
+
+        await using var container = Build(
+            Register(new ServiceCollection())
+                .AddSingleton<OptionalDependencyService>()
+                .AddSingleton<OverloadedService>()
+                .AddSingleton<KeyedDependencyService>()
+        );
+
+        foreach (var current in new[] { provider, container }) {
+            current.GetRequiredService<OptionalDependencyService>().Missing.ShouldBeNull();
+            current.GetRequiredService<OverloadedService>().Constructor.ShouldBe("store and mapper");
+            current.GetRequiredService<KeyedDependencyService>().Audit.ShouldBeSameAs(audit);
+        }
+
+        IServiceCollection Register(IServiceCollection services)
+            => services.AddEventStore<InMemoryEventStore>().AddSingleton<ITypeMapper>(new TypeMapper()).AddKeyedSingleton<IEventStore>("audit", audit);
+    }
+
+    // Catalog
+
+    [Test]
+    public async Task CatalogIsInjectable() {
+        await using var provider = Build(Declare(new ServiceCollection().AddEventStore<InMemoryEventStore>().AddSingleton<CatalogUser>()));
+
+        provider.GetRequiredService<CatalogUser>().Catalog.ShouldBeSameAs(provider.GetRequiredService<PersistenceCatalog>());
+    }
+
+    [Test]
+    public async Task StoredTypesAreRegisteredBeforeHostedServicesStart() {
+        var mapper   = new TypeMapper();
+        var observer = new TypeObserver(mapper);
+
+        using var host = CreateHost(services => {
+                // Registered before the declarations, so it also starts before anything they add
+                services.AddSingleton<IHostedService>(observer);
+                services.AddSingleton<ITypeMapper>(mapper);
+                Declare(services.AddEventStore<InMemoryEventStore>());
+            }
+        );
+        await host.StartAsync();
+
+        observer.TypeName.ShouldBe("account.deposited.v2");
+        await host.StopAsync();
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task InvalidSetupIsRejected([Matrix(true, false)] bool tracing, [Matrix] InvalidSetup setup) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        using var host        = CreateHost(services => AddInvalidSetup(services, setup));
+
+        var exception = await Should.ThrowAsync<PersistenceConfigurationException>(() => host.StartAsync());
+
+        exception.Message.ShouldContain(GetReason(setup));
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task InvalidSetupIsRejectedWithoutHost([Matrix(true, false)] bool tracing, [Matrix] InvalidSetup setup) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        await using var provider = Build(AddInvalidSetup(new ServiceCollection(), setup));
+        // There's nothing to resolve but the catalog when no endpoints are registered
+        var service = setup switch {
+            InvalidSetup.NoEndpoints                                      => typeof(PersistenceCatalog),
+            InvalidSetup.WriterAfterReaderWriter or InvalidSetup.TwoReaders => typeof(IEventReader),
+            _                                                             => typeof(IEventStore),
+        };
+
+        // The outcome must not depend on the attempt
+        for (var i = 0; i < 2; i++) {
+            Should.Throw<PersistenceConfigurationException>(() => provider.GetRequiredService(service)).Message.ShouldContain(GetReason(setup));
+        }
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task UnrelatedStreamNameMapIsAccepted(bool tracing) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       map         = new StreamNameMap();
+        map.Register<OtherId>(id => new($"Other-{id}"));
+
+        using var host = CreateHost(services => Declare(services.AddEventStore<InMemoryEventStore>().AddSingleton(map)));
+
+        await host.StartAsync();
+        await host.StopAsync();
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task TwoHostsWithTheSameDeclarationsStart(bool tracing) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        using var first       = CreateHost(services => Declare(services.AddEventStore<InMemoryEventStore>()));
+        using var second      = CreateHost(services => Declare(services.AddEventStore<InMemoryEventStore>()));
+
+        await first.StartAsync();
+        await second.StartAsync();
+
+        second.Services.GetRequiredService<PersistenceCatalog>().ShouldNotBeSameAs(first.Services.GetRequiredService<PersistenceCatalog>());
+        await second.StopAsync();
+        await first.StopAsync();
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task TwoProvidersOfOneCollectionWork(bool tracing) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       services    = Declare(new ServiceCollection().AddEventStore<InMemoryEventStore>());
+
+        for (var i = 0; i < 2; i++) {
+            await using var provider = Build(services);
+            await Append(provider.GetRequiredService<InMemoryEventStore>(), new DepositV2(3));
+            (await provider.GetRequiredService<IEventStore>().LoadState<AccountState, AccountId>(Id)).State.Balance.ShouldBe(new(3));
+        }
+    }
+
+    // Without declarations
+
+    [Test]
+    public async Task StoreIsOnlyTracedWithoutDeclarations() {
+        using var diagnostics = new DiagnosticsSetting(true);
+        var       services    = new ServiceCollection().AddEventStore<InMemoryEventStore>();
+        await using var provider = Build(services);
+
+        provider.GetRequiredService<IEventStore>().ShouldBeOfType<TracedEventStore>();
+        provider.GetRequiredService<IEventReader>().ShouldBeSameAs(provider.GetRequiredService<IEventStore>());
+        provider.GetRequiredService<IEventWriter>().ShouldBeSameAs(provider.GetRequiredService<IEventStore>());
+        provider.GetService<PersistenceCatalog>().ShouldBeNull();
+        provider.GetServices<IHostedService>().ShouldBeEmpty();
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task DuplicateRolesAreAllowedWithoutDeclarations(bool tracing) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       first       = new InMemoryEventStore();
+        var       second      = new DisposableStore();
+
+        using var host = CreateHost(services => services.AddEventReaderWriter(_ => first).AddEventWriter(_ => second).AddEventReader(_ => second));
+        await host.StartAsync();
+
+        await Append(host.Services.GetRequiredService<IEventWriter>(), new DepositV2(1));
+
+        (await ReadPayloads(first)).ShouldBe([new DepositV2(1)]);
+        await host.StopAsync();
+    }
+
+    static IServiceCollection Declare(IServiceCollection services) {
+        services.AddPersistence().Stream<AccountId>("Account", AccountEventMap.Create(), stream => stream.For<AccountState>().For<FraudDetectionState>());
+
+        return services;
+    }
+
+    static IServiceCollection AddInvalidSetup(IServiceCollection services, InvalidSetup setup) {
+        switch (setup) {
+            case InvalidSetup.WriterAfterReaderWriter:
+                services.AddEventReaderWriter<InMemoryEventStore>().AddEventWriter<DisposableStore>();
+                break;
+            case InvalidSetup.TwoReaders:
+                services.AddEventReader<InMemoryEventStore>().AddEventReader<DisposableStore>();
+                break;
+            case InvalidSetup.TwoStoresWithArchive:
+                services.AddEventStore<InMemoryEventStore>().AddEventStore<InMemoryEventStore, DisposableStore>();
+                break;
+            case InvalidSetup.LegacyMap:
+                var map = new StreamNameMap();
+                map.Register<AccountId>(id => new($"Legacy-{id}"));
+                services.AddEventStore<InMemoryEventStore>().AddSingleton(map);
+                break;
+        }
+
+        return Declare(services);
+    }
+
+    static string GetReason(InvalidSetup setup)
+        => setup switch {
+            InvalidSetup.WriterAfterReaderWriter => TwoWriters,
+            InvalidSetup.LegacyMap               => LegacyMap,
+            InvalidSetup.NoEndpoints             => NoEndpoints,
+            _                                    => TwoReaders,
+        };
+
+    static void AddCustomService(IServiceCollection services, bool factory) {
+        if (factory) services.AddCommandService<CustomService, AccountState>(_ => new());
+        else services.AddCommandService<CustomService, AccountState>();
+    }
+
+    static IHost CreateHost(Action<IServiceCollection> configure) => new HostBuilder().ConfigureServices(configure).Build();
+
+    static ServiceProvider Build(IServiceCollection services)
+        => services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
+
+    static async Task DepositOk(ICommandService<AccountState> service, decimal amount)
+        => (await service.Handle(new Deposit(Id, amount), default)).ThrowIfError();
+
+    static Task Append(IEventWriter writer, params object[] events)
+        => writer.AppendEvents(Stream, ExpectedStreamVersion.NoStream, events.Select(x => new NewStreamEvent(Guid.NewGuid(), x, new())).ToArray(), default);
+
+    static async Task<object?[]> ReadPayloads(IEventReader reader)
+        => (await reader.ReadEvents(Stream, StreamReadPosition.Start, 10, true, default)).Select(x => x.Payload).ToArray();
+
+    public enum Endpoints { ReaderWriter, TieredReader, StoreWithArchive }
+
+    public enum InvalidSetup { WriterAfterReaderWriter, TwoReaders, TwoStoresWithArchive, NoEndpoints, LegacyMap }
+
+    record OtherId(string Value) : Id(Value);
+
+    class CatalogUser(PersistenceCatalog catalog) {
+        public PersistenceCatalog Catalog { get; } = catalog;
+    }
+
+    class TypeObserver(ITypeMapper mapper) : IHostedService {
+        public string? TypeName { get; private set; }
+
+        public Task StartAsync(CancellationToken cancellationToken) {
+            TypeName = mapper.TryGetTypeName(typeof(DepositV2), out var name) ? name : null;
+
+            return Task.CompletedTask;
+        }
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    sealed class DiagnosticsSetting : IDisposable {
+        readonly bool _previous = EventuousDiagnostics.Enabled;
+
+        public DiagnosticsSetting(bool enabled) => Set(enabled);
+
+        public void Dispose() => Set(_previous);
+
+        static void Set(bool enabled) {
+            if (enabled) EventuousDiagnostics.Enable();
+            else EventuousDiagnostics.Disable();
+        }
+    }
+}
