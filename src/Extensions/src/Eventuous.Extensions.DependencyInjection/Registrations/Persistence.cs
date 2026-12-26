@@ -303,10 +303,10 @@ sealed class PersistenceRegistrations {
     public LogicalStoreBuilder Declare(IServiceCollection services, string? key) {
         _builder ??= new();
         var store = _builder.Store(key);
+        // Each provider gets the declarations that existed when it was built. The collection can be read-only, so it goes first.
+        services.AddSingleton(new Declaration(key));
         _declaredKeys.Add(key);
         _declarationCount++;
-        // Each provider gets the declarations that existed when it was built
-        services.AddSingleton(new Declaration(key));
 
         return store;
     }
@@ -359,18 +359,33 @@ sealed class PersistenceRegistrations {
         return new(catalog, GetHeldStoreRoles(services, endpoints));
 
         void RejectSerializerWithOtherNames() {
-            if ((GetSerializer() ?? EventSerializer.Current) is IUseTypeMapper serializer) _builder!.RejectOtherNames(typeMapper, serializer.TypeMapper);
+            IEventSerializer? serializer;
+
+            try {
+                // Stores are singletons, so they get the serializer from the root provider too
+                serializer = provider.GetService<IEventSerializer>();
+            } catch (InvalidOperationException) {
+                // The serializer can need a scoped service. If it fails for another reason, it fails here again, or gets checked.
+                RejectScopedSerializerWithOtherNames();
+                serializer = null;
+            }
+
+            RejectOtherNames(serializer ?? EventSerializer.Current);
         }
 
-        // Stores are singletons, so they get the serializer from the root provider too
-        IEventSerializer? GetSerializer() {
+        void RejectScopedSerializerWithOtherNames() {
+            var scope = provider.CreateAsyncScope();
+
             try {
-                return provider.GetService<IEventSerializer>();
-            } catch (Exception) {
-                // Stores can't get this serializer either, for example, when it needs a scoped service.
-                // A store that uses it fails with the same error, and it doesn't matter for the others.
-                return null;
+                RejectOtherNames(scope.ServiceProvider.GetService<IEventSerializer>());
+            } finally {
+                // Services with only asynchronous disposal can't be disposed synchronously
+                scope.DisposeAsync().AsTask().GetAwaiter().GetResult();
             }
+        }
+
+        void RejectOtherNames(IEventSerializer? serializer) {
+            if (serializer is IUseTypeMapper x) _builder!.RejectOtherNames(typeMapper, x.TypeMapper);
         }
 
         PersistenceCatalog CreateCatalog() {

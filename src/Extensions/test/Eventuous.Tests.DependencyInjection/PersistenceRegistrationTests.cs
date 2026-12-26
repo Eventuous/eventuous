@@ -571,6 +571,47 @@ public class PersistenceRegistrationTests {
     }
 
     [Test]
+    [Arguments(ServiceLifetime.Singleton)]
+    [Arguments(ServiceLifetime.Transient)]
+    public async Task SerializerThatFailsOnceIsChecked(ServiceLifetime lifetime) {
+        var serializerMapper = new TypeMapper();
+        serializerMapper.AddType<DepositV2>("deposit");
+        var calls    = 0;
+        var services = Declare(new ServiceCollection()).AddEventStore<InMemoryEventStore>();
+        services.Add(
+            new(
+                typeof(IEventSerializer),
+                _ => calls++ == 0 ? throw new InvalidOperationException("Not ready") : CreateSerializer(serializerMapper),
+                lifetime
+            )
+        );
+        await using var provider = Build(services);
+
+        Should.Throw<PersistenceConfigurationException>(() => provider.GetRequiredService<IEventStore>()).Message.ShouldContain("its name is deposit");
+    }
+
+    [Test]
+    public async Task SerializerFailureIsNotHidden() {
+        var services = Declare(new ServiceCollection()).AddEventStore<InMemoryEventStore>();
+        services.AddSingleton<IEventSerializer>(_ => throw new InvalidOperationException("Not ready"));
+        await using var provider = Build(services);
+
+        Should.Throw<InvalidOperationException>(() => provider.GetRequiredService<IEventStore>()).Message.ShouldBe("Not ready");
+    }
+
+    [Test]
+    public async Task FailedDeclarationKeepsTheProviderValid() {
+        var services = new ServiceCollection();
+        Declare(services).AddEventStore<InMemoryEventStore>();
+        await using var provider = Build(services);
+        services.MakeReadOnly();
+
+        Should.Throw<InvalidOperationException>(() => services.AddPersistence());
+
+        provider.GetRequiredService<IEventStore>().ShouldNotBeNull();
+    }
+
+    [Test]
     public async Task SerializerWithOtherNamesOfPassThroughEventsIsRejected() {
         var typeMapper       = new TypeMapper();
         var serializerMapper = new TypeMapper();
