@@ -305,19 +305,4 @@ public class Analyzer_EventMap_Tests {
     static string Map(string rules, string prefix = "") => prefix + Usings + $"public static class TestMap {{ public static readonly EventMap Value = EventMap.Create(m => {{ {rules} }}); }}";
 
     static string MapExpression(string rules) => Usings + $"public static class TestMap {{ public static readonly EventMap Value = EventMap.Create(m => {rules}); }}";
-
-    static Task AssertFindings(string[] sources, params Finding[] expected) => AssertFindings(sources, [], expected);
-
-    static async Task AssertFindings(string[] sources, Dictionary<string, string> globalOptions, params Finding[] expected) {
-        var compilation = CreateCompilation([.. sources.Select((source, i) => ($"{i}.cs", source))]);
-        var diagnostics = await GetAnalyzerDiagnostics(compilation, globalOptions: globalOptions);
-
-        await Assert.That(diagnostics.Select(ToFinding)).IsEquivalentTo(expected);
-    }
-
-    // The first quoted value in all messages is the reported type
-    static Finding ToFinding(Diagnostic diagnostic)
-        => new(diagnostic.Id, diagnostic.GetMessage().Split('\'')[1], diagnostic.Location.SourceTree!.GetText().ToString(diagnostic.Location.SourceSpan));
-
-    record Finding(string Id, string Type, string Code);
 }

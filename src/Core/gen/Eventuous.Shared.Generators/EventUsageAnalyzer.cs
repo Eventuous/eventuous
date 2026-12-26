@@ -32,7 +32,7 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
         customTags: WellKnownDiagnosticTags.CompilationEnd
     );
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => [MissingEventTypeName, EventMapNameConflict];
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => [MissingEventTypeName, EventMapNameConflict, StreamHelperIgnoresDeclaration];
 
     public override void Initialize(AnalysisContext context) {
         // Registrations in generated code count, but nothing is reported there
@@ -44,8 +44,10 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
             var compilation = compilationContext.Compilation;
             var knownTypes = new KnownTypeSymbols(compilation);
 
+            RegisterStreamHelperCheck(compilationContext, knownTypes);
+
             // Without these two, annotations and explicit registrations cannot be checked,
-            // so any diagnostic would be an unverifiable false positive — stay silent instead
+            // so any diagnostic about event types would be an unverifiable false positive — stay silent instead
             if (knownTypes.EventTypeAttribute == null || knownTypes.TypeMapper == null) return;
 
             var events = new EventTypes(knownTypes, ShouldDeferDomainChecks(compilationContext.Options));
@@ -67,17 +69,19 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
     /// are pinned by tests against the real Eventuous assemblies.
     /// </summary>
     sealed class KnownTypeSymbols(Compilation compilation) {
-        public INamedTypeSymbol? EventTypeAttribute      { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.EventTypeAttribute);
-        public INamedTypeSymbol? TypeMapper              { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.TypeMapper);
-        public INamedTypeSymbol? Aggregate               { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.Aggregate);
-        public INamedTypeSymbol? State                   { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.State);
-        public INamedTypeSymbol? CommandHandlerBuilder   { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.CommandHandlerBuilder);
-        public INamedTypeSymbol? IDefineExecution        { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.IDefineExecution);
-        public INamedTypeSymbol? ICommandHandlerBuilder  { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.ICommandHandlerBuilder);
-        public INamedTypeSymbol? IDefineStoreOrExecution { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.IDefineStoreOrExecution);
-        public INamedTypeSymbol? BaseEventHandler        { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.BaseEventHandler);
-        public INamedTypeSymbol? EventMap                { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.EventMap);
-        public INamedTypeSymbol? EventMapBuilder         { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.EventMapBuilder);
+        public INamedTypeSymbol? EventTypeAttribute       { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.EventTypeAttribute);
+        public INamedTypeSymbol? TypeMapper               { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.TypeMapper);
+        public INamedTypeSymbol? Aggregate                { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.Aggregate);
+        public INamedTypeSymbol? State                    { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.State);
+        public INamedTypeSymbol? CommandHandlerBuilder    { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.CommandHandlerBuilder);
+        public INamedTypeSymbol? IDefineExecution         { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.IDefineExecution);
+        public INamedTypeSymbol? ICommandHandlerBuilder   { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.ICommandHandlerBuilder);
+        public INamedTypeSymbol? IDefineStoreOrExecution  { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.IDefineStoreOrExecution);
+        public INamedTypeSymbol? BaseEventHandler         { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.BaseEventHandler);
+        public INamedTypeSymbol? EventMap                 { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.EventMap);
+        public INamedTypeSymbol? EventMapBuilder          { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.EventMapBuilder);
+        public INamedTypeSymbol? FunctionalCommandService { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.FunctionalCommandService);
+        public INamedTypeSymbol? StreamBuilder            { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.StreamBuilder);
 
         // GetTypeByMetadataName returns null not only when the type is missing but also when more than
         // one referenced assembly defines it; in the ambiguous case pick the single accessible candidate
