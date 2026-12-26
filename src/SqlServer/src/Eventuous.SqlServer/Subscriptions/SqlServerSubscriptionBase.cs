@@ -40,6 +40,10 @@ public abstract class SqlServerSubscriptionBase<T> : SqlSubscriptionBase<T, SqlC
     protected override async ValueTask<SqlConnection> OpenConnection(CancellationToken cancellationToken)
         => await ConnectionFactory.GetConnection(_connectionString, cancellationToken).NoContext();
 
+    /// <inheritdoc />
+    /// <remarks>The identity of the Messages table is seeded with zero.</remarks>
+    protected override long FirstGlobalPosition => 0;
+
     protected override bool IsTransient(Exception exception) => exception is SqlException sqlException && TransientErrorNumbers.Contains(sqlException.Number);
 
     // ReSharper disable once StaticMemberInGenericType

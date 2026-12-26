@@ -175,8 +175,14 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
         }
     }
 
+    /// <summary>
+    /// Global position of the first event in an empty store. A subscription that starts from the beginning waits for
+    /// this position, so the value must match the identity seed of the messages table. Default is 1.
+    /// </summary>
+    protected virtual long FirstGlobalPosition => 1;
+
     DetectedGap? DetectGap(long start, PersistedEvent persistedEvent, DetectedGap? previousGap) {
-        var expectedNext = start < 0 ? 1 : start + 1; // global position identity starts at 1
+        var expectedNext = start < 0 ? FirstGlobalPosition : start + 1;
 
         if (persistedEvent.GlobalPosition <= expectedNext) return null;
 
