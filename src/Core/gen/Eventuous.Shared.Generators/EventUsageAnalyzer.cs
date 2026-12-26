@@ -400,20 +400,33 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
             _                                       => false,
         };
 
-    // Properties like Count or id.Value, and LINQ functions like Any and Count. The value itself doesn't go anywhere,
-    // but a property that returns a collection, such as Values of a dictionary, can supply its elements unless it's only read too.
+    // The code gets something from the value, like id.Value, notes.Count or notes.Any(), or compares it, but the value itself doesn't go anywhere.
+    // A property of a collection can supply its elements, such as Values of a dictionary, unless it's only read too.
     static bool IsOnlyRead(IOperation value) {
         while (value.Parent is IConversionOperation) value = value.Parent;
 
         return value.Parent switch {
-            IPropertyReferenceOperation property                    => property.Instance == value && !property.Property.IsIndexer
-             && (property.Type?.SpecialType == SpecialType.System_String || !IsCollection(property.Type) || IsOnlyRead(property)),
+            IPropertyReferenceOperation property => property.Instance == value
+             && !property.Property.IsIndexer
+             && (!IsCollection(value.Type) || !IsCollection(property.Type) || IsOnlyRead(property)),
             IArgumentOperation { Parent: IInvocationOperation call } => call.TargetMethod.ContainingType is { Name: "Enumerable" } type
              && IsInSystemNamespace(type)
-             && call.Type?.SpecialType is SpecialType.System_Boolean or SpecialType.System_Int32,
-            _ => false,
+             && IsBooleanOrInteger(call.Type),
+            // Such as notes?.Any() and notes?.Count
+            IConditionalAccessOperation access => access.Operation == value && IsBooleanOrInteger(access.Type),
+            IIsPatternOperation pattern        => !pattern.Pattern.DescendantsAndSelf().Any(HasVariable),
+            IBinaryOperation                   => true,
+            _                                  => false,
         };
+
+        static bool HasVariable(IOperation pattern)
+            => pattern is IDeclarationPatternOperation { DeclaredSymbol: not null } or IRecursivePatternOperation { DeclaredSymbol: not null };
     }
+
+    static bool IsBooleanOrInteger(ITypeSymbol? type)
+        => type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+            ? IsBooleanOrInteger(nullable.TypeArguments[0])
+            : type?.SpecialType is SpecialType.System_Boolean or SpecialType.System_Int32;
 
     static bool IsAssigned(IOperation target) => target.Parent is ISimpleAssignmentOperation assignment && assignment.Target == target;
 
