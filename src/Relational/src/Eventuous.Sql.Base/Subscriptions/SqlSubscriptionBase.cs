@@ -219,13 +219,14 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
         var checkpoint = await GetCheckpoint(run).NoContext();
         var position   = checkpoint.Position;
 
-        if (position == null && Options.StartFrom == InitialPosition.Latest) {
-            var endOfStream = await GetSubscriptionEndOfStream(run.Token).NoContext();
-            if (endOfStream == EndOfStream.Invalid) {
-                throw new InvalidOperationException($"Could not get the end of the stream for subscription {SubscriptionId}");
+        if (position == null && Options.StartFrom == InitialPosition.Latest && !_startedOnEmpty) {
+            position = await GetLatestPosition(run.Token).NoContext();
+
+            if (position.HasValue) {
+                await CheckpointStore.StoreCheckpoint(new(SubscriptionId, position), true, run.Token).NoContext();
+            } else {
+                _startedOnEmpty = true;
             }
-            await CheckpointStore.StoreCheckpoint(new(SubscriptionId, endOfStream.Position), true, run.Token).NoContext();
-            position = endOfStream.Position;
         }
 
         // Local rather than a field: a later Connect on this instance must not move the position under a
@@ -249,6 +250,25 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
 
         // No handle of its own to release: registered purely to join the loop before the next Connect starts.
         run.OnDisconnect(_ => new(pumping));
+    }
+
+    // Set when the subscription started from the latest position with nothing to read, and there is no position before
+    // the first event to store as a checkpoint. Everything that appears later is new, so if the subscription reconnects
+    // before it stores a checkpoint, it must read from the beginning instead of looking for the latest position again.
+    bool _startedOnEmpty;
+
+    /// <summary>
+    /// Returns the position to start after, or null when the subscription must read from the very first event.
+    /// </summary>
+    async Task<ulong?> GetLatestPosition(CancellationToken cancellationToken) {
+        var last = await ReadLastPosition(cancellationToken).NoContext();
+
+        if (last.HasValue) return (ulong)last.Value;
+
+        // Nothing to read yet. Zero can be the position of the first event, so it can't be used to say "no events".
+        var first = Kind == SubscriptionKind.All ? FirstGlobalPosition : 0;
+
+        return first > 0 ? (ulong)(first - 1) : null;
     }
 
     /// <summary>
@@ -361,21 +381,28 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
 
     async ValueTask<EndOfStream> GetSubscriptionEndOfStream(CancellationToken cancellationToken) {
         try {
-            await using var connection = await OpenConnection(cancellationToken).NoContext();
-            await using var cmd        = PrepareEndOfStreamCommand(connection);
-            await using var reader     = await cmd.ExecuteReaderAsync(cancellationToken).NoContext();
+            var position = await ReadLastPosition(cancellationToken).NoContext();
 
-            // MAX(...) returns NULL on an empty table, and providers may return the position column as either
-            // Int32 or Int64, so guard against DBNull and convert rather than calling the strict GetInt64.
-            var position = await reader.ReadAsync(cancellationToken).NoContext() && reader[0] is not DBNull
-                ? Convert.ToInt64(reader[0])
-                : 0;
-
-            return new(SubscriptionId, (ulong)position, DateTime.UtcNow);
+            return new(SubscriptionId, (ulong)(position ?? 0), DateTime.UtcNow);
         } catch (Exception e) {
             Log.WarnLog?.Log(e, "Failed to get end of stream");
 
             return EndOfStream.Invalid;
         }
+    }
+
+    /// <summary>
+    /// Reads the position of the last event, or null when there are no events.
+    /// </summary>
+    async Task<long?> ReadLastPosition(CancellationToken cancellationToken) {
+        await using var connection = await OpenConnection(cancellationToken).NoContext();
+        await using var cmd        = PrepareEndOfStreamCommand(connection);
+        await using var reader     = await cmd.ExecuteReaderAsync(cancellationToken).NoContext();
+
+        // MAX(...) returns NULL on an empty table, and providers may return the position column as either
+        // Int32 or Int64, so guard against DBNull and convert rather than calling the strict GetInt64.
+        return await reader.ReadAsync(cancellationToken).NoContext() && reader[0] is not DBNull
+            ? Convert.ToInt64(reader[0])
+            : null;
     }
 }
