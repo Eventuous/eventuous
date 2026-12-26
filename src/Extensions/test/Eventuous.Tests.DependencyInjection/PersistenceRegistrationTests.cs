@@ -215,7 +215,7 @@ public class PersistenceRegistrationTests {
         var       raw         = new DisposableStore();
         var       services    = new ServiceCollection().AddCommandService<AccountService, AccountState>();
         if (declareFirst) Declare(services);
-        if (separate) services.AddEventReader<IEventStore>(_ => raw).AddEventWriter<IEventStore>(_ => raw);
+        if (separate) services.AddEventReader(GetStore).AddEventWriter(GetStore);
         else services.AddEventStore<IEventStore>(_ => raw);
         if (!declareFirst) Declare(services);
 
@@ -225,6 +225,94 @@ public class PersistenceRegistrationTests {
         }
 
         raw.Disposals.ShouldBe(1);
+
+        IEventStore GetStore(IServiceProvider _) => raw;
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task SecondFactoryOfTheSameTypeIsRejected(
+            [Matrix(true, false)] bool tracing,
+            [Matrix(true, false)] bool declareFirst,
+            [Matrix(true, false)] bool readerFirst,
+            [Matrix] FirstRegistration first
+        ) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       services    = new ServiceCollection();
+        if (declareFirst) Declare(services);
+        AddReaderAndWriter(services, new(), new(), readerFirst, first);
+        if (!declareFirst) Declare(services);
+        await using var provider = Build(services);
+
+        // The outcome must not depend on the attempt
+        for (var i = 0; i < 2; i++) {
+            Should.Throw<PersistenceConfigurationException>(() => provider.GetRequiredService<IEventWriter>()).Message.ShouldSatisfyAllConditions(
+                x => x.ShouldContain($"creates the event {(readerFirst ? "writer" : "reader")} of the default store has no effect"),
+                x => x.ShouldContain((first == FirstRegistration.InterfaceFactory ? typeof(IEventStore) : typeof(InMemoryEventStore)).FullName!),
+                x => x.ShouldContain(nameof(ServiceCollectionExtensions.AddEventReaderWriter))
+            );
+        }
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task SecondFactoryOfTheSameTypeIsIgnoredWithoutDeclarations(
+            [Matrix(true, false)] bool tracing,
+            [Matrix(true, false)] bool readerFirst,
+            [Matrix(true, false)] bool byInterface
+        ) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       reader      = new InMemoryEventStore();
+        var       writer      = new InMemoryEventStore();
+        var       services    = new ServiceCollection();
+        AddReaderAndWriter(services, reader, writer, readerFirst, byInterface ? FirstRegistration.InterfaceFactory : FirstRegistration.Factory);
+        // Declarations of another store don't change it
+        services.AddEventStore<InMemoryEventStore>("retail").AddPersistence("retail");
+        await using var provider = Build(services);
+        provider.GetRequiredService<PersistenceCatalog>();
+
+        await Append(provider.GetRequiredService<IEventWriter>(), new DepositV2(1));
+
+        (await ReadPayloads(readerFirst ? reader : writer)).ShouldBe([new DepositV2(1)]);
+        (await (readerFirst ? writer : reader).StreamExists(Stream, default)).ShouldBeFalse();
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task ReaderAndWriterOfOneTypeShareTheStore([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool factory, [Matrix(true, false)] bool mixed) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       services    = Declare(new ServiceCollection().AddCommandService<AccountService, AccountState>());
+        if (factory) services.AddEventReader(Create);
+        else services.AddEventReader<InMemoryEventStore>();
+        // The type overload uses the store that is already registered
+        if (factory && !mixed) services.AddEventWriter(Create);
+        else services.AddEventWriter<InMemoryEventStore>();
+        await using var provider = Build(services);
+
+        await DepositOk(provider.GetRequiredService<ICommandService<AccountState>>(), 10);
+
+        (await ReadPayloads(provider.GetRequiredService<InMemoryEventStore>())).ShouldBe([new DepositV2(10)]);
+
+        static InMemoryEventStore Create(IServiceProvider _) => new();
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task FactoriesOfDifferentTypesKeepTheirStores([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool declareFirst) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       replica     = new InMemoryEventStore();
+        var       primary     = new InMemoryEventStore();
+        await Append(replica, new DepositV2(1));
+        var services = new ServiceCollection();
+        if (declareFirst) Declare(services);
+        services.AddEventReader<IEventReader>(_ => replica).AddEventWriter<IEventWriter>(_ => primary);
+        if (!declareFirst) Declare(services);
+        await using var provider = Build(services);
+
+        await Append(provider.GetRequiredService<IEventWriter>(), new DepositV2(2));
+
+        (await provider.GetRequiredService<IEventReader>().LoadState<AccountState, AccountId>(Id)).State.Balance.ShouldBe(new(1));
+        (await ReadPayloads(primary)).ShouldBe([new DepositV2(2)]);
     }
 
     [Test]
@@ -611,6 +699,26 @@ public class PersistenceRegistrationTests {
         return services;
     }
 
+    static void AddReaderAndWriter(IServiceCollection services, InMemoryEventStore reader, InMemoryEventStore writer, bool readerFirst, FirstRegistration first) {
+        if (readerFirst) {
+            AddFirst(() => services.AddEventReader<InMemoryEventStore>(), () => services.AddEventReader(_ => reader), () => services.AddEventReader<IEventStore>(_ => reader));
+            if (first == FirstRegistration.InterfaceFactory) services.AddEventWriter<IEventStore>(_ => writer);
+            else services.AddEventWriter(_ => writer);
+        }
+        else {
+            AddFirst(() => services.AddEventWriter<InMemoryEventStore>(), () => services.AddEventWriter(_ => writer), () => services.AddEventWriter<IEventStore>(_ => writer));
+            if (first == FirstRegistration.InterfaceFactory) services.AddEventReader<IEventStore>(_ => reader);
+            else services.AddEventReader(_ => reader);
+        }
+
+        void AddFirst(Action byType, Action byFactory, Action byInterfaceFactory)
+            => (first switch {
+                FirstRegistration.Type    => byType,
+                FirstRegistration.Factory => byFactory,
+                _                         => byInterfaceFactory,
+            })();
+    }
+
     static IServiceCollection AddInvalidSetup(IServiceCollection services, InvalidSetup setup) {
         switch (setup) {
             case InvalidSetup.WriterAfterReaderWriter:
@@ -658,6 +766,8 @@ public class PersistenceRegistrationTests {
 
     static async Task<object?[]> ReadPayloads(IEventReader reader)
         => (await reader.ReadEvents(Stream, StreamReadPosition.Start, 10, true, default)).Select(x => x.Payload).ToArray();
+
+    public enum FirstRegistration { Type, Factory, InterfaceFactory }
 
     public enum Endpoints { ReaderWriter, TieredReader, StoreWithArchive }
 
