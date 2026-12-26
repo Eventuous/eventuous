@@ -10,14 +10,6 @@
     <MicrosoftTestHostVer>10.0.10</MicrosoftTestHostVer>
     <MicrosoftExtensionsVer>10.0.10</MicrosoftExtensionsVer>
   </PropertyGroup>
-  <PropertyGroup Label="Package versions for .NET 9" Condition="'$(TargetFramework)' == 'net9.0'">
-    <MicrosoftTestHostVer>9.0.18</MicrosoftTestHostVer>
-    <MicrosoftExtensionsVer>10.0.10</MicrosoftExtensionsVer>
-  </PropertyGroup>
-  <PropertyGroup Label="Package versions for .NET 8" Condition="'$(TargetFramework)' == 'net8.0'">
-    <MicrosoftTestHostVer>8.0.29</MicrosoftTestHostVer>
-    <MicrosoftExtensionsVer>10.0.10</MicrosoftExtensionsVer>
-  </PropertyGroup>
   <PropertyGroup Label="Testcontainers version">
     <TestcontainersVersion>4.13.0</TestcontainersVersion>
   </PropertyGroup>
@@ -48,10 +40,7 @@
     <PackageVersion Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="$(MicrosoftExtensionsVer)" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
     <PackageVersion Include="Shouldly" Version="4.2.1" />
-    <PackageVersion Include="System.Diagnostics.DiagnosticSource" Version="$(MicrosoftExtensionsVer)" />
-    <PackageVersion Include="System.Linq.AsyncEnumerable" Version="10.0.10" />
     <PackageVersion Include="System.Reactive" Version="7.0.0" />
-    <PackageVersion Include="System.Text.Json" Version="10.0.16" />
     <PackageVersion Include="OpenTelemetry.Api" Version="1.17.0" />
     <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.17.0" />
     <PackageVersion Include="MongoDB.Driver" Version="3.10.0" />

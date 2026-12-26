@@ -19,7 +19,4 @@
       <ProjectReference Include="$(CoreRoot)\Eventuous.Persistence\Eventuous.Persistence.csproj" />
       <ProjectReference Include="$(CoreRoot)\Eventuous.Producers\Eventuous.Producers.csproj" />
     </ItemGroup>
-    <ItemGroup>
-      <PackageReference Include="System.Linq.AsyncEnumerable" />
-    </ItemGroup>
 </Project>

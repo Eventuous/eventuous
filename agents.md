@@ -5,7 +5,7 @@
 **Eventuous** is a production-grade Event Sourcing library for .NET that provides abstractions and implementations for building event-sourced systems following Domain-Driven Design (DDD) tactical patterns.
 
 - **Primary Language:** C#
-- **Target Frameworks:** .NET 10, 9, and 8
+- **Target Frameworks:** .NET 11 and 10
 - **License:** Apache 2.0
 - **Copyright:** Eventuous HQ OÜ
 - **Repository:** https://github.com/Eventuous/eventuous
