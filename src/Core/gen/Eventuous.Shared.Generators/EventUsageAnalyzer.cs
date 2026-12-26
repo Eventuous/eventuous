@@ -374,7 +374,7 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
 
         var references = GetReferences(collection, collection.Local);
 
-        return references.Length > 0 && references.SelectMany(x => GetUses(x, visited)).All(x => IsInsideEvent(x, visited));
+        return references.Length > 0 && references.Where(x => !IsOnlyRead(x)).SelectMany(x => GetUses(x, visited)).All(x => IsInsideEvent(x, visited));
     }
 
     static IObjectCreationOperation? GetCreation(IOperation? value)
@@ -384,18 +384,13 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
             _                               => null,
         };
 
-    // Finds where the value of the local goes, so changing the collection doesn't count.
-    // Reading a property only counts if that's all the code does with the value, such as id.Value.
-    static ILocalReferenceOperation[] GetReferences(IOperation operation, ILocalSymbol local) {
-        var references = GetRoot(operation).Descendants()
-            .OfType<ILocalReferenceOperation>()
-            .Where(x => SymbolEqualityComparer.Default.Equals(x.Local, local) && !IsOnlyChanged(x))
-            .ToArray();
-
-        var uses = references.Where(x => !IsOnlyRead(x)).ToArray();
-
-        return uses.Length > 0 ? uses : references;
-    }
+    // Finds where the local is used. Changing the collection doesn't count.
+    static ILocalReferenceOperation[] GetReferences(IOperation operation, ILocalSymbol local)
+        => [
+            .. GetRoot(operation).Descendants()
+                .OfType<ILocalReferenceOperation>()
+                .Where(x => SymbolEqualityComparer.Default.Equals(x.Local, local) && !IsOnlyChanged(x)),
+        ];
 
     static bool IsOnlyChanged(IOperation value)
         => value.Parent switch {
@@ -405,12 +400,14 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
             _                                       => false,
         };
 
-    // Properties like Count, and LINQ functions like Any and Count
+    // Properties like Count or id.Value, and LINQ functions like Any and Count. The value itself doesn't go anywhere,
+    // but a property that returns a collection, such as Values of a dictionary, can supply its elements.
     static bool IsOnlyRead(IOperation value) {
         while (value.Parent is IConversionOperation) value = value.Parent;
 
         return value.Parent switch {
-            IPropertyReferenceOperation property                    => property.Instance == value && !property.Property.IsIndexer,
+            IPropertyReferenceOperation property                    => property.Instance == value && !property.Property.IsIndexer
+             && (property.Type?.SpecialType == SpecialType.System_String || !IsCollection(property.Type)),
             IArgumentOperation { Parent: IInvocationOperation call } => call.TargetMethod.ContainingType is { Name: "Enumerable" } type
              && IsInSystemNamespace(type)
              && call.Type?.SpecialType is SpecialType.System_Boolean or SpecialType.System_Int32,
@@ -438,7 +435,7 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
 
         var references = GetReferences(value, local);
 
-        return references.Length == 0 ? [value] : [.. references.SelectMany(x => GetUses(x, visited))];
+        return references.Length == 0 ? [value] : [.. references.Where(x => !IsOnlyRead(x)).SelectMany(x => GetUses(x, visited))];
     }
 
     static HashSet<ISymbol> NewLocalSet() => new(SymbolEqualityComparer.Default);
