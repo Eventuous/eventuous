@@ -101,15 +101,15 @@ public static class StoreWithArchiveRegistrations {
         services.Add(Describe(key, getStore));
 
         if (EventuousDiagnostics.Enabled) {
-            persistence.AddInterface(services, Describe(key, sp => persistence.Bind(sp, key, TracedEventStore.Trace(GetStore<TieredEventStore>(sp, key)))));
+            persistence.AddInterface(services, key, sp => TracedEventStore.Trace(GetStore<TieredEventStore>(sp, key)));
         }
         else {
-            persistence.AddInterface(services, Describe(key, sp => persistence.Bind<IEventStore>(sp, key, GetStore<TieredEventStore>(sp, key))));
+            persistence.AddInterface<IEventStore>(services, key, sp => GetStore<TieredEventStore>(sp, key));
         }
 
-        persistence.AddInterface(services, Describe(key, sp => persistence.Bind<IEventReader>(sp, key, GetStore<IEventStore>(sp, key))));
-        persistence.AddInterface(services, Describe(key, sp => persistence.Bind<IEventWriter>(sp, key, GetStore<IEventStore>(sp, key))));
-        persistence.AddEndpoint(services, key, StoreRoles.Reader | StoreRoles.Writer, typeof(IEventStore), typeof(IEventReader), typeof(IEventWriter));
+        persistence.AddInterface<IEventReader>(services, key, sp => GetStore<IEventStore>(sp, key));
+        persistence.AddInterface<IEventWriter>(services, key, sp => GetStore<IEventStore>(sp, key));
+        persistence.AddEndpoint(services, key, StoreRoles.Reader | StoreRoles.Writer, null, StoreInterfaces);
 
         return services;
     }
