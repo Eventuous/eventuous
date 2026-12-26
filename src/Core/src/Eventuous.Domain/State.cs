@@ -38,8 +38,6 @@ public abstract record State<T> where T : State<T> {
     /// </summary>
     public ICollection<Type> GetRegisteredEventTypes() => _handlers.Keys;
 
-    internal IReadOnlyCollection<Type> HandledEventTypes => _handlers.Keys;
-
     readonly Dictionary<Type, Func<T, object, T>> _handlers = new();
 }
 

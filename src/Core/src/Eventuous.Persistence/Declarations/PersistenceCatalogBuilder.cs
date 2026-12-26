@@ -40,13 +40,7 @@ public sealed class PersistenceCatalogBuilder {
         _frozen = true;
 
         // A state can handle events registered by the map of another store, so all the maps go first
-        foreach (var map in _stores.SelectMany(x => x.Maps).Distinct()) {
-            try {
-                map.RegisterTypes(typeMapper);
-            } catch (ArgumentException e) {
-                throw new PersistenceConfigurationException($"Cannot register the stored event types: {e.Message}", e);
-            }
-        }
+        foreach (var store in _stores) store.RegisterTypes(typeMapper);
 
         return new([.. _stores.Select(x => x.Build(typeMapper))]);
     }
@@ -72,8 +66,6 @@ public sealed class LogicalStoreBuilder {
     }
 
     internal string? Key { get; }
-
-    internal IEnumerable<EventMap> Maps => _maps;
 
     /// <summary>
     /// Declares streams named <c>{prefix}-{id}</c> for an ID type, and the states loaded from them.
@@ -147,25 +139,48 @@ public sealed class LogicalStoreBuilder {
             );
         }
 
-        var state = new DeclaredState(new(stateType, idType, events), new TState().HandledEventTypes);
+        var state = new DeclaredState(new(stateType, idType, events), new TState().GetRegisteredEventTypes());
 
         if (!_states.TryAdd(stateType, state)) {
             throw new PersistenceConfigurationException($"{stateType.FullName} is already declared in {DisplayName}");
         }
     }
 
+    internal void RegisterTypes(ITypeMapper typeMapper) {
+        foreach (var map in _maps) {
+            try {
+                map.RegisterTypes(typeMapper);
+            } catch (ArgumentException e) {
+                throw new PersistenceConfigurationException($"Cannot register the stored event types of {DisplayName}: {e.Message}", e);
+            }
+        }
+    }
+
     internal StoreEntry Build(ITypeMapper typeMapper) {
         foreach (var (profile, handledEventTypes) in _states.Values) {
-            foreach (var eventType in handledEventTypes) {
-                if (profile.Events.CanWrite(eventType) || profile.Events.Produces(eventType) || typeMapper.TryGetTypeName(eventType, out _)) continue;
-
-                throw new PersistenceConfigurationException(
-                    $"{profile.StateType.FullName} handles {eventType.FullName}, which is neither in its event map nor registered in the type mapper"
-                );
-            }
+            foreach (var eventType in handledEventTypes) EnsureCanHandle(profile, eventType, typeMapper);
         }
 
         return new(Key, _streams.Values, _states.Values.Select(x => x.Profile));
+    }
+
+    static void EnsureCanHandle(StateProfile profile, Type eventType, ITypeMapper typeMapper) {
+        var events = profile.Events;
+
+        if (events.CanWrite(eventType) || events.Produces(eventType)) return;
+
+        // The contract is registered, but the state never gets it because it's converted on read
+        if (events.GetDomainType(eventType) is { } domainType) {
+            throw new PersistenceConfigurationException(
+                $"{profile.StateType.FullName} handles {eventType.FullName}, which its event map reads as {domainType.FullName}, handle that type instead"
+            );
+        }
+
+        if (!typeMapper.TryGetTypeName(eventType, out _)) {
+            throw new PersistenceConfigurationException(
+                $"{profile.StateType.FullName} handles {eventType.FullName}, which is neither in its event map nor registered in the type mapper"
+            );
+        }
     }
 
     string DisplayName => Key == null ? "the default store" : $"store '{Key}'";
@@ -178,7 +193,7 @@ public sealed class LogicalStoreBuilder {
         return null;
     }
 
-    readonly record struct DeclaredState(StateProfile Profile, IReadOnlyCollection<Type> HandledEventTypes);
+    readonly record struct DeclaredState(StateProfile Profile, ICollection<Type> HandledEventTypes);
 }
 
 /// <summary>
