@@ -14,6 +14,8 @@ BEGIN
     -- Note: The caller needs the ALTER permission on the Messages table, because SET IDENTITY_INSERT requires it.
     -- There is no EXECUTE AS OWNER here, as only the owner can create such a procedure, and this script would then fail
     -- for a deployment login that is, for example, a member of db_ddladmin.
+    -- Returns 0 when the position is resolved: it has the tombstone now, or it was already taken.
+    -- Returns 1 when it might still be filled by an open append, so it's not safe to skip it. Other failures are thrown.
     -- This procedure manages its own transaction, so don't call it inside another one.
 
     DECLARE
@@ -75,11 +77,13 @@ BEGIN
         SET IDENTITY_INSERT __schema__.Messages OFF;
 
         IF ERROR_NUMBER() = 1222 -- Lock timeout: an open append or another tombstone, the next poll tries again
-            RETURN;
+            RETURN 1;
 
         IF ERROR_NUMBER() = 2627 AND ERROR_MESSAGE() LIKE N'%PK[_]Events%' -- The position is taken, so there's no gap
-            RETURN;
+            RETURN 0;
 
         ;THROW;
     END CATCH;
+
+    RETURN 0;
 END;
