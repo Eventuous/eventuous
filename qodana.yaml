@@ -8,3 +8,6 @@ profile:
   name: qodana.recommended
 dotnet:
   solution: Eventuous.slnx
+# Restore before the analysis starts. Otherwise, Qodana doesn't see types from some packages (such as TUnit)
+# in a clean checkout, and reports them as unresolved symbols.
+bootstrap: dotnet restore Eventuous.slnx -nodeReuse:false
