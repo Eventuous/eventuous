@@ -23,7 +23,10 @@ IF OBJECT_ID('__schema__.Streams', 'U') IS NULL
 SET XACT_ABORT ON;
 BEGIN TRANSACTION;
 
-EXEC sp_getapplock @Resource = N'__schema__.UQ_StreamName', @LockMode = 'Exclusive', @LockOwner = 'Transaction';
+-- Lock names are case-sensitive and schema names might not be, so use the table id
+DECLARE @upgrade_lock NVARCHAR(255) = CONCAT(N'UQ_StreamName_', OBJECT_ID('__schema__.Streams')), @lock_result INT;
+EXEC @lock_result = sp_getapplock @Resource = @upgrade_lock, @LockMode = 'Exclusive', @LockOwner = 'Transaction';
+IF @lock_result < 0 THROW 50000, N'Unable to get the lock for the UQ_StreamName upgrade', 1;
 
 IF EXISTS (
     SELECT 1 FROM sys.key_constraints
