@@ -32,8 +32,9 @@ public static class ActivePassiveRegistrationExtensions {
         /// </summary>
         public IServiceCollection AddActivePassiveSubscriptions(string groupName, Action<ActivePassiveBuilder> configure) {
             Ensure.NotNull(configure);
+            Ensure.NotNull(services);
             EnsureUniqueGroupName(services, groupName);
-            var builder = new ActivePassiveBuilder(Ensure.NotNull(services), groupName);
+            var builder = new ActivePassiveBuilder(services, groupName);
 
             configure(builder);
             RegisterGroup(services, builder);

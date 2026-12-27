@@ -8,9 +8,10 @@ using MongoDB.Bson.Serialization.Attributes;
 namespace Eventuous.Projections.MongoDB;
 
 /// <summary>
-/// An <see cref="ILeaseStore"/> over MongoDB: one document per lease id holding the token and expiry.
-/// Read-first acquire; insert when missing (the unique id is atomic), conditional update to take over
-/// an expired document (the filter is the CAS). Renew and release are conditional on the holder token.
+/// An <see cref="ILeaseStore"/> over MongoDB: one document per lease id holding the token, expiry,
+/// and the acquisition period that renew extends by. A missing document is inserted (the unique id
+/// is atomic against concurrent creators); an expired one is taken over by a conditional update
+/// whose filter is the compare-and-swap. Renew and release are conditional on the holder token.
 /// </summary>
 public class MongoLeaseStore(IMongoDatabase database, MongoLeaseStoreOptions options) : ILeaseStore {
     [PublicAPI]
@@ -25,33 +26,19 @@ public class MongoLeaseStore(IMongoDatabase database, MongoLeaseStoreOptions opt
         var token = Guid.NewGuid().ToString("N");
         var now   = DateTime.UtcNow;
 
-        // Read first: one call in the common holding case, instead of a failed insert plus a
-        // no-op update. Acquires are rare, so the extra read on create is irrelevant.
+        // Read first: the common case (already held) costs one call instead of a failed insert.
         var existing = await Leases.Find(x => x.Id == leaseId).FirstOrDefaultAsync(cancellationToken).NoContext();
 
-        if (existing is not null) {
-            if (existing.ExpiresAt > now) return null; // Still held.
+        if (existing is null) return await TryInsert(leaseId, token, now, ttl, cancellationToken).NoContext();
+        if (existing.ExpiresAt > now) return null;
 
-            // Expired: conditional takeover — the filter is the CAS, exactly one contender's
-            // update matches (the winner's new expiry puts the document out of the filter's reach).
-            var taken = await Leases.UpdateOneAsync(
-                Filter.And(
-                    Filter.Eq(x => x.Id, leaseId),
-                    Filter.Lte(x => x.ExpiresAt, now)
-                ),
-                Update
-                    .Set(x => x.Token, token)
-                    .Set(x => x.ExpiresAt, now + ttl),
-                cancellationToken: cancellationToken
-            ).NoContext();
+        return await TryTakeover(leaseId, token, now, ttl, cancellationToken).NoContext();
+    }
 
-            return taken.MatchedCount == 1 ? new Lease(leaseId, token, now + ttl) : null;
-        }
-
-        // Missing: insert — the unique _id is atomic against concurrent creators. A duplicate-key
-        // error means someone else created it first; retry on the next poll.
+    // The unique _id makes concurrent inserts atomic; a duplicate key means someone else won the race.
+    async ValueTask<Lease?> TryInsert(string leaseId, string token, DateTime now, TimeSpan ttl, CancellationToken cancellationToken) {
         try {
-            await Leases.InsertOneAsync(new LeaseDocument(leaseId, token, now + ttl), cancellationToken: cancellationToken).NoContext();
+            await Leases.InsertOneAsync(new LeaseDocument(leaseId, token, now + ttl, ttl.Ticks), cancellationToken).NoContext();
 
             return new Lease(leaseId, token, now + ttl);
         } catch (MongoWriteException e) when (e.WriteError?.Category == ServerErrorCategory.DuplicateKey) {
@@ -59,14 +46,32 @@ public class MongoLeaseStore(IMongoDatabase database, MongoLeaseStoreOptions opt
         }
     }
 
-    public async ValueTask<Lease?> Renew(Lease lease, TimeSpan ttl, CancellationToken cancellationToken) {
-        var expiry = DateTime.UtcNow + ttl;
+    // The filter is the compare-and-swap: exactly one contender matches, because the winner's new
+    // expiry puts the document out of the filter's reach.
+    async ValueTask<Lease?> TryTakeover(string leaseId, string token, DateTime now, TimeSpan ttl, CancellationToken cancellationToken) {
+        var taken = await Leases.UpdateOneAsync(
+            Filter.And(Filter.Eq(x => x.Id, leaseId), Filter.Lte(x => x.ExpiresAt, now)),
+            Update.Set(x => x.Token, token).Set(x => x.ExpiresAt, now + ttl).Set(x => x.DurationTicks, ttl.Ticks),
+            cancellationToken: cancellationToken
+        ).NoContext();
+
+        return taken.MatchedCount == 1 ? new Lease(leaseId, token, now + ttl) : null;
+    }
+
+    public async ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken) {
+        var doc = await Leases.Find(x => x.Id == lease.Id).FirstOrDefaultAsync(cancellationToken).NoContext();
+
+        if (doc is null || doc.Token != lease.Token) return null;
+
+        // Renewing with no recorded period would extend by zero and hand the lease to a taker
+        // immediately, so fail loudly instead.
+        if (doc.DurationTicks <= 0)
+            throw new InvalidOperationException($"Lease document '{lease.Id}' has no recorded acquisition period");
+
+        var expiry = DateTime.UtcNow + TimeSpan.FromTicks(doc.DurationTicks);
 
         var renewed = await Leases.UpdateOneAsync(
-            Filter.And(
-                Filter.Eq(x => x.Id, lease.Id),
-                Filter.Eq(x => x.Token, lease.Token)
-            ),
+            Filter.And(Filter.Eq(x => x.Id, lease.Id), Filter.Eq(x => x.Token, lease.Token)),
             Update.Set(x => x.ExpiresAt, expiry),
             cancellationToken: cancellationToken
         ).NoContext();
@@ -76,10 +81,7 @@ public class MongoLeaseStore(IMongoDatabase database, MongoLeaseStoreOptions opt
 
     public async ValueTask Release(Lease lease, CancellationToken cancellationToken) {
         await Leases.DeleteOneAsync(
-            Filter.And(
-                Filter.Eq(x => x.Id, lease.Id),
-                Filter.Eq(x => x.Token, lease.Token)
-            ),
+            Filter.And(Filter.Eq(x => x.Id, lease.Id), Filter.Eq(x => x.Token, lease.Token)),
             cancellationToken
         ).NoContext();
     }
@@ -89,7 +91,7 @@ public class MongoLeaseStore(IMongoDatabase database, MongoLeaseStoreOptions opt
     static UpdateDefinitionBuilder<LeaseDocument> Update => Builders<LeaseDocument>.Update;
 
     [BsonIgnoreExtraElements]
-    public record LeaseDocument([property: BsonId] string Id, string Token, DateTime ExpiresAt);
+    public record LeaseDocument([property: BsonId] string Id, string Token, DateTime ExpiresAt, long DurationTicks);
 }
 
 /// <summary>

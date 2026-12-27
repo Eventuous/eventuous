@@ -5,16 +5,15 @@ namespace Eventuous.Subscriptions.Leasing;
 
 /// <summary>
 /// A held lease. <see cref="Token"/> identifies the holder and must be presented on renew and release;
-/// <see cref="State"/> carries opaque store-specific data (such as an ETag) between calls.
+/// <see cref="ExpiresAt"/> is the deadline reported by the store.
 /// </summary>
 [PublicAPI]
-public record Lease(string Id, string Token, DateTimeOffset ExpiresAt) {
-    public object? State { get; init; }
-}
+public record Lease(string Id, string Token, DateTimeOffset ExpiresAt);
 
 /// <summary>
 /// A store for group leases used by active-passive subscriptions. Implementations must make
-/// <see cref="TryAcquire"/> atomic: exactly one caller wins a given lease id at a time.
+/// <see cref="TryAcquire"/> atomic: exactly one caller wins a given lease id at a time. Each store
+/// records the acquisition period in its own storage; <see cref="Renew"/> extends by that period.
 /// </summary>
 [PublicAPI]
 public interface ILeaseStore {
@@ -25,10 +24,10 @@ public interface ILeaseStore {
     ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Renews a held lease, extending its expiry by <paramref name="ttl"/>. Returns the renewed lease,
-    /// or null when the lease was lost (expired and taken over, or released).
+    /// Renews a held lease, extending its expiry by the period set at acquisition. Returns the renewed
+    /// lease, or null when the lease was lost (expired and taken over, or released).
     /// </summary>
-    ValueTask<Lease?> Renew(Lease lease, TimeSpan ttl, CancellationToken cancellationToken);
+    ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken);
 
     /// <summary>
     /// Releases a held lease so another instance can acquire it immediately. Releasing a lease that is

@@ -27,6 +27,7 @@ public class MongoLeaseStoreTests(MongoLeaseFixture fixture) {
 
         var doc = await Collection.Find(x => x.Id == id).SingleAsync();
         await Assert.That(doc.Token).IsEqualTo(lease.Token);
+        await Assert.That(doc.DurationTicks).IsEqualTo(TimeSpan.FromSeconds(15).Ticks);
     }
 
     [Test]
@@ -46,7 +47,7 @@ public class MongoLeaseStoreTests(MongoLeaseFixture fixture) {
         var store = NewStore();
         var id    = Guid.NewGuid().ToString("N");
 
-        await Collection.InsertOneAsync(new MongoLeaseStore.LeaseDocument(id, "old-token", DateTime.UtcNow - TimeSpan.FromHours(1)));
+        await Collection.InsertOneAsync(new MongoLeaseStore.LeaseDocument(id, "old-token", DateTime.UtcNow - TimeSpan.FromHours(1), TimeSpan.FromSeconds(15).Ticks));
 
         var lease = await store.TryAcquire(id, TimeSpan.FromSeconds(15), CancellationToken.None);
 
@@ -60,7 +61,7 @@ public class MongoLeaseStoreTests(MongoLeaseFixture fixture) {
         var store2 = NewStore();
         var id     = Guid.NewGuid().ToString("N");
 
-        await Collection.InsertOneAsync(new MongoLeaseStore.LeaseDocument(id, "old-token", DateTime.UtcNow - TimeSpan.FromHours(1)));
+        await Collection.InsertOneAsync(new MongoLeaseStore.LeaseDocument(id, "old-token", DateTime.UtcNow - TimeSpan.FromHours(1), TimeSpan.FromSeconds(15).Ticks));
 
         var results = await Task.WhenAll(
             store1.TryAcquire(id, TimeSpan.FromSeconds(15), CancellationToken.None).AsTask(),
@@ -78,7 +79,7 @@ public class MongoLeaseStoreTests(MongoLeaseFixture fixture) {
         var lease = await store.TryAcquire(id, TimeSpan.FromSeconds(15), CancellationToken.None);
         await Assert.That(lease).IsNotNull();
 
-        var renewed = await store.Renew(lease!, TimeSpan.FromSeconds(60), CancellationToken.None);
+        var renewed = await store.Renew(lease!, CancellationToken.None);
 
         await Assert.That(renewed).IsNotNull();
         await Assert.That(renewed!.Token).IsEqualTo(lease!.Token);
@@ -97,7 +98,7 @@ public class MongoLeaseStoreTests(MongoLeaseFixture fixture) {
         await Assert.That(lease).IsNotNull();
 
         var bogus = lease! with { Token = "not-the-token" };
-        var renewed = await store.Renew(bogus, TimeSpan.FromSeconds(15), CancellationToken.None);
+        var renewed = await store.Renew(bogus, CancellationToken.None);
 
         await Assert.That(renewed).IsNull();
     }
@@ -110,9 +111,22 @@ public class MongoLeaseStoreTests(MongoLeaseFixture fixture) {
         var lease = await store.TryAcquire(id, TimeSpan.FromSeconds(15), CancellationToken.None);
         await store.Release(lease!, CancellationToken.None);
 
-        var renewed = await store.Renew(lease!, TimeSpan.FromSeconds(15), CancellationToken.None);
+        var renewed = await store.Renew(lease!, CancellationToken.None);
 
         await Assert.That(renewed).IsNull();
+    }
+
+    [Test]
+    public async Task Renew_without_recorded_period_throws() {
+        var store = NewStore();
+        var id    = Guid.NewGuid().ToString("N");
+
+        // A document written before the period was recorded must not renew silently for zero.
+        await Collection.InsertOneAsync(new MongoLeaseStore.LeaseDocument(id, "token", DateTime.UtcNow + TimeSpan.FromMinutes(1), 0));
+
+        var lease = new Lease(id, "token", DateTimeOffset.UtcNow + TimeSpan.FromMinutes(1));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.Renew(lease, CancellationToken.None).AsTask());
     }
 
     [Test]

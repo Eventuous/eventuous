@@ -30,8 +30,8 @@ public class ActivePassiveHostedService : IHostedService {
     TaskCompletionSource? _terminalSignal;
 
     // The latest renewed lease of the current active phase. RunActive runs once at a time per service,
-    // so a plain field is safe; teardown releases it, and its current store token (e.g. a blob ETag) must
-    // survive even when HoldGroup exits by throwing.
+    // so a plain field is safe; teardown releases it, and its current store token (e.g. a blob lease id)
+    // must survive even when HoldGroup exits by throwing.
     Lease _currentLease = null!;
 
     public ActivePassiveHostedService(
@@ -90,7 +90,7 @@ public class ActivePassiveHostedService : IHostedService {
                     _log?.LogDebug("Holding: lease {Group} is held by another instance", _group.GroupName);
                 }
                 else {
-                    await RunActive(lease, leaseStore, intervals.LeaseDuration, intervals.RenewInterval, ct).NoContext();
+                    await RunActive(lease, leaseStore, intervals.RenewInterval, ct).NoContext();
                 }
             } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
                 // Host shutdown.
@@ -105,7 +105,7 @@ public class ActivePassiveHostedService : IHostedService {
     // The active phase. Owns the lease and the subscription list: starts the group's subscriptions while
     // renewing the lease, and whatever ends the hold — lease loss, host stop, terminal subscription
     // failure, startup failure — the finally tears down and releases the latest lease.
-    async Task RunActive(Lease lease, ILeaseStore leaseStore, TimeSpan leaseDuration, TimeSpan renewInterval, CancellationToken ct) {
+    async Task RunActive(Lease lease, ILeaseStore leaseStore, TimeSpan renewInterval, CancellationToken ct) {
         var subscriptions = _group.Resolvers.Select(r => r(_services)).ToList();
 
         // Linked to the host token; the finally cancels it on lease loss or shutdown, so an in-progress
@@ -127,7 +127,7 @@ public class ActivePassiveHostedService : IHostedService {
 
             _group.MarkActive();
 
-            var end = await HoldGroup(startup, leaseStore, leaseDuration, renewInterval, ct).NoContext();
+            var end = await HoldGroup(startup, leaseStore, renewInterval, ct).NoContext();
 
             switch (end) {
                 case GroupEnd.LeaseLostDuringStartup:
@@ -161,11 +161,11 @@ public class ActivePassiveHostedService : IHostedService {
     // Renews the lease from the moment it is acquired — including while the group is still coming up,
     // so a slow connect can't let the lease expire mid-startup — until the lease is lost, the host stops,
     // or a subscription terminates on its own. Tracks the latest lease in _currentLease so teardown
-    // releases its current store token (e.g. a blob ETag), even when this exits by throwing.
-    async Task<GroupEnd> HoldGroup(Task startup, ILeaseStore leaseStore, TimeSpan leaseDuration, TimeSpan renewInterval, CancellationToken ct) {
+    // releases its current store token (e.g. a blob lease id), even when this exits by throwing.
+    async Task<GroupEnd> HoldGroup(Task startup, ILeaseStore leaseStore, TimeSpan renewInterval, CancellationToken ct) {
         // Renew while the group is still coming up.
         while (!startup.IsCompleted) {
-            if (!await RenewOnce(leaseStore, leaseDuration, renewInterval, ct).NoContext()) {
+            if (!await RenewOnce(leaseStore, renewInterval, ct).NoContext()) {
                 return GroupEnd.LeaseLostDuringStartup;
             }
         }
@@ -177,7 +177,7 @@ public class ActivePassiveHostedService : IHostedService {
         // Hold the lease until it is lost, the host stops, or a subscription terminates on its own. A
         // terminal failure leaves nothing running, so the group stops and the loop retries — or another
         // replica takes over.
-        while (await RenewOnce(leaseStore, leaseDuration, renewInterval, ct).NoContext()) {
+        while (await RenewOnce(leaseStore, renewInterval, ct).NoContext()) {
             if (_terminalSignal is { } signal && signal.Task.IsCompleted) {
                 return GroupEnd.Terminated;
             }
@@ -236,10 +236,10 @@ public class ActivePassiveHostedService : IHostedService {
     // One renew cycle: waits out the renew interval, then renews the current lease. Returns false when the
     // lease was lost; otherwise moves _currentLease to the renewed lease, whose new store token the next
     // renew and the release need.
-    async Task<bool> RenewOnce(ILeaseStore leaseStore, TimeSpan leaseDuration, TimeSpan renewInterval, CancellationToken ct) {
+    async Task<bool> RenewOnce(ILeaseStore leaseStore, TimeSpan renewInterval, CancellationToken ct) {
         await Task.Delay(renewInterval, ct).NoContext();
 
-        if (await leaseStore.Renew(_currentLease, leaseDuration, ct).NoContext() is not { } renewed) return false;
+        if (await leaseStore.Renew(_currentLease, ct).NoContext() is not { } renewed) return false;
 
         _currentLease = renewed;
 

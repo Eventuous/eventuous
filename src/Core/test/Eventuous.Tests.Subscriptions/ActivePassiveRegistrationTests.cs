@@ -161,6 +161,17 @@ public class ActivePassiveRegistrationTests {
     }
 
     [Test]
+    public void Null_services_throws_argument_null_exception() {
+        IServiceCollection services = null!;
+
+        // The services check must run before the group-name uniqueness scan, so the exception names
+        // 'services' rather than the 'source' parameter of the Enumerable.Any call inside it.
+        var exception = Should.Throw<ArgumentNullException>(() => services.AddActivePassiveSubscriptions("group", _ => { }));
+
+        exception.ParamName.ShouldBe("services");
+    }
+
+    [Test]
     public async Task Registering_groups_with_different_names_is_allowed() {
         var services = new ServiceCollection();
 

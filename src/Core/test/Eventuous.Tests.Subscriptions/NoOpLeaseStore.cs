@@ -13,8 +13,8 @@ sealed class NoOpLeaseStore : ILeaseStore {
     public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken)
         => new(new Lease(leaseId, Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow + ttl));
 
-    public ValueTask<Lease?> Renew(Lease lease, TimeSpan ttl, CancellationToken cancellationToken)
-        => new(lease with { ExpiresAt = DateTimeOffset.UtcNow + ttl });
+    public ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken)
+        => new(lease);
 
     public ValueTask Release(Lease lease, CancellationToken cancellationToken) => default;
 }

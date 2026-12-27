@@ -35,6 +35,19 @@ public class BlobLeaseStoreTests(IntegrationFixture fixture) {
     }
 
     [Test]
+    public async Task Acquire_records_period_in_blob_content() {
+        var (store, container) = await Setup("acquire-content");
+
+        var lease = await store.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None);
+        await Assert.That(lease).IsNotNull();
+
+        var blob    = fixture.BlobServiceClient.GetBlobContainerClient(container).GetBlobClient("group");
+        var content = await blob.DownloadContentAsync(CancellationToken.None);
+
+        await Assert.That(content.Value.Content.ToString()).IsEqualTo(TimeSpan.FromSeconds(15).Ticks.ToString());
+    }
+
+    [Test]
     public async Task Acquire_returns_deadline_about_one_ttl_out() {
         var (store, _) = await Setup("deadline");
 
@@ -97,7 +110,7 @@ public class BlobLeaseStoreTests(IntegrationFixture fixture) {
 
         await Task.Delay(1100); // Cross a second boundary: the Date header has one-second precision.
 
-        var renewed = await store.Renew(lease!, TimeSpan.FromSeconds(15), CancellationToken.None);
+        var renewed = await store.Renew(lease!, CancellationToken.None);
 
         await Assert.That(renewed).IsNotNull();
         await Assert.That(renewed!.Token).IsEqualTo(lease!.Token);
@@ -111,7 +124,7 @@ public class BlobLeaseStoreTests(IntegrationFixture fixture) {
         var lease = await store.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None);
         await store.Release(lease!, CancellationToken.None);
 
-        var renewed = await store.Renew(lease!, TimeSpan.FromSeconds(15), CancellationToken.None);
+        var renewed = await store.Renew(lease!, CancellationToken.None);
 
         await Assert.That(renewed).IsNull();
     }
@@ -130,7 +143,7 @@ public class BlobLeaseStoreTests(IntegrationFixture fixture) {
         var lease2 = await store2.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None);
         await Assert.That(lease2).IsNotNull();
 
-        var renewed = await store1.Renew(lease1, TimeSpan.FromSeconds(15), CancellationToken.None);
+        var renewed = await store1.Renew(lease1, CancellationToken.None);
 
         await Assert.That(renewed).IsNull();
     }
