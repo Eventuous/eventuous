@@ -2,8 +2,6 @@ using Eventuous.KurrentDB;
 using Eventuous.Sut.Domain;
 using Eventuous.Tests.Persistence.Base.Fixtures;
 using Eventuous.Tests.Persistence.Base.Store;
-using Grpc.Core;
-using Grpc.Core.Interceptors;
 using KurrentDB.Client;
 
 // ReSharper disable UnusedType.Global
@@ -27,25 +25,13 @@ public class TruncateVersionTests(StoreFixture fixture) : TruncateVersionTestsBa
         var stream = await CreateStream();
 
         var settings = KurrentDBClientSettings.Create(Fixture.Container.GetConnectionString());
-        settings.Interceptors = [new BeforeAppendRecords(() => Fixture.AppendEvent(stream, Helpers.CreateEvent(), ExpectedStreamVersion.Any))];
+        settings.Interceptors = [new BeforeMetadataWrite(() => Fixture.AppendEvent(stream, Helpers.CreateEvent(), ExpectedStreamVersion.Any))];
         await using var client = new KurrentDBClient(settings);
 
         var store = new KurrentDBEventStore(client, Fixture.Serializer);
 
         await Assert.That(() => store.TruncateStream(stream, new(100), new(EventCount - 1), cancellationToken)).Throws<TruncateStreamException>();
         await Assert.That(await ReadRevisions(stream, cancellationToken)).IsEquivalentTo([0L, 1L, 2L, 3L, 4L, 5L]);
-    }
-
-    class BeforeAppendRecords(Func<Task> action) : Interceptor {
-        public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(
-                TRequest                                        request,
-                ClientInterceptorContext<TRequest, TResponse>   context,
-                AsyncUnaryCallContinuation<TRequest, TResponse> continuation
-            ) {
-            if (context.Method.Name == "AppendRecords") Task.Run(action).GetAwaiter().GetResult();
-
-            return continuation(request, context);
-        }
     }
 }
 
