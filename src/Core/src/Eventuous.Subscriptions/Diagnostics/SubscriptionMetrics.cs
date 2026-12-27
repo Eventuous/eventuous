@@ -15,6 +15,7 @@ namespace Eventuous.Subscriptions.Diagnostics;
 using Context;
 using static SubscriptionsEventSource;
 
+[PublicAPI]
 public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
     const string MetricPrefix = DiagnosticName.BaseName;
     const string Category     = "subscription";

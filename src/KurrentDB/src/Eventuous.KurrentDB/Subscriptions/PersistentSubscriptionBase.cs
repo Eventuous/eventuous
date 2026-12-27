@@ -24,6 +24,7 @@ public delegate Task HandleEventProcessingFailure(
 /// Base class for EventStoreDB persistent subscriptions
 /// </summary>
 /// <typeparam name="T"></typeparam>
+[PublicAPI]
 public abstract class PersistentSubscriptionBase<T> : EventSubscription<T> where T : PersistentSubscriptionOptions {
     /// <summary>
     /// EventStoreDB persistent subscription client instance.

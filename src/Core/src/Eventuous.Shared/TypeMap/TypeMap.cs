@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 
 namespace Eventuous;
 
+[PublicAPI]
 public class TypeMap<TV> {
     MapEntry[] _values = new MapEntry[RecommendedCapacity];
 

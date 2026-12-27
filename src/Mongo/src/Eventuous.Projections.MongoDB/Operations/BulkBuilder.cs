@@ -6,6 +6,7 @@ namespace Eventuous.Projections.MongoDB;
 using Tools;
 
 public partial class MongoOperationBuilder<TEvent, T> where T : ProjectedDocument where TEvent : class {
+    [PublicAPI]
     public class BulkWriteBuilder : IMongoProjectorBuilder {
         Action<BulkWriteOptions>?                 _configureOptions;
         readonly List<BuildWriteModel<T, TEvent>> _builders = [];

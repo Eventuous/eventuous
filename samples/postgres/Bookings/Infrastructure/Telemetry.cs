@@ -33,10 +33,7 @@ public static class Telemetry {
                         .AddNpgsql()
                         .AddSource(typeof(DiagnosticsActivityEventSubscriber).Assembly.GetName().Name!);
 
-                    if (otelEnabled)
-                        builder.AddOtlpExporter();
-                    else
-                        builder.AddZipkinExporter();
+                    builder.AddOtlpExporter();
                 }
             );
     }

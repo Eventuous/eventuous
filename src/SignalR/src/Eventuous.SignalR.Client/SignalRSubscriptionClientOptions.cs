@@ -6,6 +6,7 @@ namespace Eventuous.SignalR.Client;
 /// <summary>
 /// Options for configuring <see cref="SignalRSubscriptionClient"/>.
 /// </summary>
+[PublicAPI]
 public class SignalRSubscriptionClientOptions {
     /// <summary>
     /// Optional event serializer. When not set, <see cref="EventSerializer.Default"/> is used.

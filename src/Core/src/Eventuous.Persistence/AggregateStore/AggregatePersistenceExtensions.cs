@@ -6,6 +6,7 @@ namespace Eventuous;
 using System.Diagnostics.CodeAnalysis;
 using static Diagnostics.PersistenceEventSource;
 
+[PublicAPI]
 public static class AggregatePersistenceExtensions {
     /// <param name="eventWriter">Event writer or event store</param>
     extension(IEventWriter eventWriter) {

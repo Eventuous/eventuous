@@ -7,6 +7,7 @@ namespace Eventuous.SignalR;
 /// Wire-format envelope for a single event transmitted over SignalR. Contains the JSON-serialized payload,
 /// position information, and optional trace metadata.
 /// </summary>
+[PublicAPI]
 public record StreamEventEnvelope {
     /// <summary>Unique identifier of the event.</summary>
     public required Guid EventId { get; init; }

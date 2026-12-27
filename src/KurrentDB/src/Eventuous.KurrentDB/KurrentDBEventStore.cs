@@ -263,7 +263,7 @@ public partial class KurrentDBEventStore : IEventStore {
             await using var enumerator = read(from, requested).GetAsyncEnumerator(cancellationToken);
 
             while (true) {
-                var          moved       = false;
+                bool         moved;
                 StreamEvent? streamEvent = null;
 
                 try {

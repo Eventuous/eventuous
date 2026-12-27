@@ -13,6 +13,7 @@ using Microsoft.Extensions.Options;
 // ReSharper disable once CheckNamespace
 namespace Microsoft.Extensions.DependencyInjection;
 
+[PublicAPI]
 public static class ServiceCollectionExtensions {
     /// <param name="services">Service collection</param>
     extension(IServiceCollection services) {

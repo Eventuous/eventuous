@@ -11,9 +11,11 @@ namespace Eventuous.Projections.MongoDB;
 using Tools;
 
 [Obsolete("Use MongoProjector instead")]
+[PublicAPI]
 public abstract class MongoProjection<T>(IMongoDatabase database, ITypeMapper? typeMap = null) : MongoProjector<T>(database, null, typeMap)
     where T : ProjectedDocument;
 
+[PublicAPI]
 public record MongoProjectionOptions<T> where T : Document {
     public string CollectionName { get; set; } = MongoCollectionName.For<T>();
 }

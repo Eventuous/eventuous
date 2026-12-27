@@ -15,6 +15,7 @@ using static TypeMapEventSource;
 /// The TypeMap maintains event type names for known event types so we avoid using CLR type names
 /// as event types. This way, we can rename event classes without breaking deserialization.
 /// </summary>
+[PublicAPI]
 public static class TypeMap {
     public static readonly TypeMapper Instance = new();
 
@@ -34,6 +35,7 @@ public static class TypeMap {
 /// <summary>
 /// The actual mapper behind static <see cref="TypeMap"/>.
 /// </summary>
+[PublicAPI]
 public class TypeMapper : ITypeMapperExt {
     readonly Dictionary<string, Type> _reverseMap = new();
     readonly Dictionary<Type, string> _map        = new();

@@ -9,6 +9,7 @@ using EventuousCheckpoint = Eventuous.Subscriptions.Checkpoints.Checkpoint;
 
 namespace Eventuous.ElasticSearch.Projections;
 
+[PublicAPI]
 public class ElasticCheckpointStore : ICheckpointStore {
     readonly IElasticClient _client;
     readonly int            _batchSize;

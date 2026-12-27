@@ -11,6 +11,7 @@ namespace Eventuous.Extensions.AspNetCore.Http;
 /// is optional, if you omit it, we'll use the command class name as the route.
 /// </summary>
 [AttributeUsage(AttributeTargets.Class)]
+[PublicAPI]
 public class HttpCommandAttribute : Attribute {
     /// <summary>
     /// HTTP POST route for the command
@@ -39,6 +40,7 @@ public class HttpCommandAttribute<TState> : HttpCommandAttribute where TState : 
 /// All commands nested in the class annotated with this attribute must operate on a single state type.
 /// </summary>
 [AttributeUsage(AttributeTargets.Class)]
+[PublicAPI]
 public class HttpCommandsAttribute(Type stateType) : Attribute {
     public Type StateType { get; set; } = stateType;
 }

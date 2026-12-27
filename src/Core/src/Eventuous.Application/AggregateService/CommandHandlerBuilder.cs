@@ -53,6 +53,7 @@ public interface IDefineStore<out TCommand, out TAggregate, out TState>
     IDefineExecution<TCommand, TAggregate, TState> ResolveStore(Func<TCommand, IEventStore> resolveStore);
 }
 
+[PublicAPI]
 public interface IDefineReader<out TCommand, out TAggregate, out TState>
     where TAggregate : Aggregate<TState>
     where TState : State<TState>, new()
@@ -66,6 +67,7 @@ public interface IDefineReader<out TCommand, out TAggregate, out TState>
     IDefineWriter<TCommand, TAggregate, TState> ResolveReader(Func<TCommand, IEventReader> resolveReader);
 }
 
+[PublicAPI]
 public interface IDefineWriter<out TCommand, out TAggregate, out TState>
     where TAggregate : Aggregate<TState>
     where TState : State<TState>, new()
@@ -91,6 +93,7 @@ public interface IDefineEventAmendment<out TCommand, out TAggregate, out TState>
     IDefineStoreOrExecution<TCommand, TAggregate, TState> AmendEvent(AmendEvent<TCommand> amendEvent);
 }
 
+[PublicAPI]
 public interface IDefineExecution<out TCommand, out TAggregate, out TState>
     where TAggregate : Aggregate<TState>
     where TState : State<TState>, new()

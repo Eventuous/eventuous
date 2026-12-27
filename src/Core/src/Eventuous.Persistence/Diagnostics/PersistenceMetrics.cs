@@ -8,6 +8,7 @@ namespace Eventuous.Diagnostics;
 
 using Metrics;
 
+[PublicAPI]
 public sealed class PersistenceMetrics : IWithCustomTags, IDisposable {
     public static readonly string MeterName = EventuousDiagnostics.GetMeterName(Category);
 

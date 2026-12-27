@@ -8,6 +8,7 @@ namespace Eventuous;
 using static Diagnostics.ApplicationEventSource;
 
 [Obsolete("Use CommandService<TState>")]
+[PublicAPI]
 public abstract class FunctionalCommandService<TState>(IEventReader reader, IEventWriter writer, ITypeMapper? typeMap = null, AmendEvent? amendEvent = null)
     : CommandService<TState>(reader, writer, typeMap, amendEvent) where TState : State<TState>, new() {
     protected FunctionalCommandService(IEventStore store, ITypeMapper? typeMap = null, AmendEvent? amendEvent = null)

@@ -6,6 +6,7 @@ namespace Eventuous.Azure.ServiceBus.Producers;
 /// <summary>
 /// Represents options for producing messages to Azure Service Bus.
 /// </summary>
+[PublicAPI]
 public class ServiceBusProduceOptions {
     /// <summary>
     /// Gets or sets the subject of the message.

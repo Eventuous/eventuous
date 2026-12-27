@@ -9,6 +9,7 @@ namespace Eventuous.Diagnostics;
 
 using static Tracing.Constants.Components;
 
+[PublicAPI]
 public sealed class CommandServiceMetrics : IWithCustomTags, IDisposable {
     public static readonly string MeterName = EventuousDiagnostics.GetMeterName(Category);
 

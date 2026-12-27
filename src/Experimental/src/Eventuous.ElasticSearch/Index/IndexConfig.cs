@@ -11,6 +11,7 @@ public record IndexConfig {
     public LifecycleConfig?          Lifecycle { get; init; }
 }
 
+[PublicAPI]
 public record DataStreamTemplateConfig {
     public string? TemplateName     { get; init; }
     public int     NumberOfShards   { get; init; } = 1;

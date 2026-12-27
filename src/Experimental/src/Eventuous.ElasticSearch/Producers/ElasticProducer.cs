@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Eventuous.ElasticSearch.Producers;
 
+[PublicAPI]
 public class ElasticProducer(IElasticClient elasticClient, ILogger<ElasticProducer> log) : BaseProducer<ElasticProduceOptions>(TracingOptions) {
     static readonly ProducerTracingOptions TracingOptions = new() {
         MessagingSystem  = "elasticsearch",
@@ -70,6 +71,7 @@ public class ElasticProducer(IElasticClient elasticClient, ILogger<ElasticProduc
 
 record ElasticDocument(Guid MessageId, object Message);
 
+[PublicAPI]
 public record ElasticProduceOptions {
     public ProduceMode ProduceMode { get; init; } = ProduceMode.Create;
 }
