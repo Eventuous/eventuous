@@ -37,7 +37,7 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
     public SubscriptionMetrics(IEnumerable<GetSubscriptionEndOfStream> measures) {
         var getGaps = measures.ToArray();
 
-        Dictionary<string, EndOfStream> streams = new();
+        Dictionary<string, CacheEntry> streams = new();
 
         ObserveMetric<long> observeGapValues = () => ObserveGapValues(getGaps);
 
@@ -71,7 +71,7 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
 
         IEnumerable<Measurement<double>> ObserveTimeValues()
             => streams.Values.Select(
-                x => Measure(Math.Round((_checkpointMetrics.GetLastTimestamp(x.SubscriptionId) - x.Timestamp).TotalSeconds), x.SubscriptionId)
+                x => Measure(Math.Round((_checkpointMetrics.GetLastTimestamp(x.Reading.SubscriptionId) - x.Reading.Timestamp).TotalSeconds), x.Reading.SubscriptionId)
             );
 
         IEnumerable<Measurement<long>> ObserveGapValues(GetSubscriptionEndOfStream[] getEndOfStreams)
@@ -114,11 +114,12 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
 
                 var endOfStream = t.IsCompletedSuccessfully ? t.Result : t.NoContext().GetAwaiter().GetResult();
 
-                // Invalid carries no subscription identity: skip it entirely rather than recording a
-                // bogus "error" entry or looking up a checkpoint position for it.
-                if (endOfStream == EndOfStream.Invalid) return (endOfStream, 0);
+                if (endOfStream == EndOfStream.Invalid) {
+                    EvictReadingsCachedBy(getEndOfStream);
+                    return (endOfStream, 0);
+                }
 
-                streams[endOfStream.SubscriptionId] = endOfStream;
+                streams[endOfStream.SubscriptionId] = new(endOfStream, getEndOfStream);
 
                 var lastProcessed = _checkpointMetrics.GetLastCommitPosition(endOfStream.SubscriptionId);
 
@@ -128,6 +129,12 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
 
                 return (EndOfStream.Invalid, 0);
             }
+        }
+
+        // Without this, a demoted instance keeps emitting a frozen time-lag series from the cache.
+        void EvictReadingsCachedBy(GetSubscriptionEndOfStream measure) {
+            foreach (var key in streams.Where(kv => kv.Value.Measure == measure).Select(kv => kv.Key).ToList())
+                streams.Remove(key);
         }
     }
 
@@ -162,6 +169,8 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
     }
 
     internal record SubscriptionMetricsContext(string EventHandler, IMessageConsumeContext Context);
+
+    record CacheEntry(EndOfStream Reading, GetSubscriptionEndOfStream Measure);
 
     delegate IEnumerable<Measurement<T>> ObserveMetric<T>() where T : struct;
 }
