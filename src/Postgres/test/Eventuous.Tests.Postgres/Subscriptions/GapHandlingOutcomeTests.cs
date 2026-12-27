@@ -187,3 +187,34 @@ public class FailedGapHandlingOfWideGap() : SubscriptionTestBase(Fixture) {
         options.GapAgeThresholdMs    = null; // the gap must not be released by age
     }
 }
+
+/// <summary>
+/// Filling a position in the middle of a gap doesn't change how long the rest of the gap has been missing.
+/// </summary>
+[NotInParallel]
+public class PartlyFailedGapHandlingOfWideGap() : SubscriptionTestBase(Fixture) {
+    static readonly TombstonesFixture Fixture = new(ConfigureOptions);
+
+    const int Positions = 20;
+
+    [Test]
+    public async Task ShouldSkipFailedPositionsAfterOneSkipTimeout(CancellationToken cancellationToken) {
+        await Fixture.ArrangePermanentGap(new("test-stream-partly-filled-gap"), Positions);
+
+        await Fixture.Execute(
+            $"alter table {Fixture.SchemaName}.messages add constraint reject_odd check (message_type <> '{PostgresSubscriptionConstants.TombstoneMessageType}' or global_position % 2 = 0)"
+        );
+        await Fixture.StartSubscription();
+
+        // Waiting for the skip timeout at each failed position would take twice as long
+        await Assert.That(await Fixture.WaitForHandled(5, TimeSpan.FromSeconds(10), cancellationToken)).IsEqualTo(5);
+        await Fixture.StopSubscription();
+        await Assert.That(await Fixture.CountTombstones()).IsEqualTo(Positions / 2);
+    }
+
+    static void ConfigureOptions(PostgresAllStreamSubscriptionOptions options) {
+        options.GapHandlingTimeoutMs = 200;
+        options.GapSkipTimeoutMs     = 2000;
+        options.GapAgeThresholdMs    = null; // the gap must not be released by age
+    }
+}

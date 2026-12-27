@@ -71,18 +71,22 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
 
     // ReSharper disable once CognitiveComplexity
 
-    /// <param name="Position">The missing position</param>
     /// <param name="NextVisible">Position of the event after the gap when it was found, so everything before it was missing</param>
-    /// <param name="FirstSeen">When the position was first found missing</param>
-    /// <param name="LastResult">Outcome of the latest attempt to handle the gap, if there was one</param>
-    private record DetectedGap(long Position, long NextVisible, DateTime FirstSeen, GapHandlingResult? LastResult = null);
+    /// <param name="FirstSeen">When the gap was found</param>
+    private record GapRange(long NextVisible, DateTime FirstSeen);
+
+    /// <param name="Position">The first missing position</param>
+    /// <param name="Range">The whole gap, which stays the same when the subscription moves to its next missing position</param>
+    /// <param name="LastResult">Outcome of the latest attempt to handle the position, if there was one</param>
+    private record DetectedGap(long Position, GapRange Range, GapHandlingResult? LastResult = null);
 
     /// <summary>
     /// The polling loop. Its only clean exit is a stop request; every other exit is a fault the pump in
     /// <see cref="Connect"/> reads as a drop.
     /// </summary>
     async Task Poll(SubscriptionRun run, long start, CancellationToken cancellationToken) {
-        DetectedGap? gap = null;
+        DetectedGap? gap      = null;
+        GapRange?    gapRange = null; // the latest one, kept when a position in it is resolved or skipped
 
         var retryCount   = 0;
         var currentDelay = Options.Polling.MinIntervalMs;
@@ -102,7 +106,7 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
 
                 // If a gap persists beyond timeout, attempt provider-specific remediation (e.g. tombstone insert).
                 if (Kind == SubscriptionKind.All && gap != null && Options.GapHandlingTimeoutMs != null) {
-                    var gapAge = DateTime.UtcNow - gap.FirstSeen;
+                    var gapAge = DateTime.UtcNow - gap.Range.FirstSeen;
 
                     if (gapAge.TotalMilliseconds >= Options.GapHandlingTimeoutMs.Value) {
                         var result = await HandleGapTimeout(gap.Position, start, cancellationToken).NoContext();
@@ -143,15 +147,17 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
                     if (gap != null && CanSkipFailedPosition(gap, persistedEvent)) {
                         // The attempt says nothing about the other missing positions, so they get their own ones
                         start = gap.Position;
-                        gap   = NextPosition(gap);
                         received++; // it's progress, so the next poll must not wait
                     }
 
-                    gap = DetectGap(start, persistedEvent, gap);
+                    gap = DetectGap(start, persistedEvent, gap, gapRange);
                     // ReSharper restore AccessToModifiedClosure
 
-                    if (gap != null)
+                    if (gap != null) {
+                        gapRange = gap.Range;
+
                         break;
+                    }
                 }
 
                 if (!ShouldSkipEvent(persistedEvent)) {
@@ -200,7 +206,7 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
     /// </summary>
     protected virtual long FirstGlobalPosition => 1;
 
-    DetectedGap? DetectGap(long start, PersistedEvent persistedEvent, DetectedGap? previousGap) {
+    DetectedGap? DetectGap(long start, PersistedEvent persistedEvent, DetectedGap? previousGap, GapRange? previousRange) {
         var expectedNext = start < 0 ? FirstGlobalPosition : start + 1;
 
         if (persistedEvent.GlobalPosition <= expectedNext) return null;
@@ -220,14 +226,19 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
         if (previousGap?.Position == expectedNext) {
             if (Options.GapSkipTimeoutMs == null) return previousGap;
 
-            if (DateTime.UtcNow - previousGap.FirstSeen < TimeSpan.FromMilliseconds(Options.GapSkipTimeoutMs.Value)) return previousGap;
+            if (DateTime.UtcNow - previousGap.Range.FirstSeen < TimeSpan.FromMilliseconds(Options.GapSkipTimeoutMs.Value)) return previousGap;
 
             // Remediation resolves the position safely, unlike skipping it, so it gets its chance first.
             // A position that it failed to resolve is skipped on its own, see CanSkipFailedPosition.
             return Options.GapHandlingTimeoutMs != null ? previousGap : null;
         }
 
-        return new DetectedGap(expectedNext, persistedEvent.GlobalPosition, DateTime.UtcNow);
+        // The next missing position of the same gap. It has been missing since the gap was found, so the timeouts don't
+        // start again, regardless of what happened to the positions before it.
+        return new DetectedGap(
+            expectedNext,
+            previousRange != null && expectedNext < previousRange.NextVisible ? previousRange : new(persistedEvent.GlobalPosition, DateTime.UtcNow)
+        );
     }
 
     /// <summary>
@@ -238,14 +249,7 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
         => gap.LastResult == GapHandlingResult.Failed
          && persistedEvent.GlobalPosition > gap.Position
          && Options.GapSkipTimeoutMs != null
-         && DateTime.UtcNow - gap.FirstSeen >= TimeSpan.FromMilliseconds(Options.GapSkipTimeoutMs.Value);
-
-    /// <summary>
-    /// Moves to the next position of the same gap. It has been missing for as long as the previous one, so the timeouts
-    /// don't start again. Returns null after the last position of the gap.
-    /// </summary>
-    static DetectedGap? NextPosition(DetectedGap gap)
-        => gap.Position + 1 < gap.NextVisible ? gap with { Position = gap.Position + 1, LastResult = null } : null;
+         && DateTime.UtcNow - gap.Range.FirstSeen >= TimeSpan.FromMilliseconds(Options.GapSkipTimeoutMs.Value);
 
     /// <summary>
     /// Starts the subscription
