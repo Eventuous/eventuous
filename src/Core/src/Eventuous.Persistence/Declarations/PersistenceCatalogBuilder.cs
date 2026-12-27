@@ -36,14 +36,22 @@ public sealed class PersistenceCatalogBuilder {
         return store;
     }
 
-    internal PersistenceCatalog Build(ITypeMapper typeMapper) {
+    /// <summary>
+    /// Creates a catalog, and freezes the declarations. It can be called again for other store keys.
+    /// </summary>
+    /// <param name="storeKeys">Keys of all the known stores. Those without declarations get empty entries, so using them for a declared state
+    /// fails with a clear reason.</param>
+    /// <param name="typeMapper">Type mapper used by the event serializer</param>
+    internal PersistenceCatalog Build(IEnumerable<string?> storeKeys, ITypeMapper typeMapper) {
         _frozen = true;
 
         // A state can handle events registered by the map of another store, so all the maps go first
         foreach (var store in _stores) store.RegisterTypes(typeMapper, true);
         foreach (var store in _stores) store.RegisterTypes(typeMapper, false);
 
-        return new([.. _stores.Select(x => x.Build(typeMapper))]);
+        var undeclared = storeKeys.Except(_stores.Select(x => x.Key)).Select(x => new StoreEntry(x, [], []));
+
+        return new([.. _stores.Select(x => x.Build(typeMapper)), .. undeclared]);
     }
 
     /// <summary>

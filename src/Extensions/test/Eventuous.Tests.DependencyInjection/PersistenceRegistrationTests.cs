@@ -1077,6 +1077,32 @@ public class PersistenceRegistrationTests {
     }
 
     [Test]
+    [MatrixDataSource]
+    public async Task StoreCanBeAddedAfterCreatingTheCatalog([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool declareDefault) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       services    = new ServiceCollection().AddEventStore<InMemoryEventStore>("retail");
+        if (declareDefault) Declare(services.AddEventStore<InMemoryEventStore>());
+        else Declare(services, "retail");
+
+        await using var first = Build(services);
+        first.GetRequiredService<PersistenceCatalog>();
+
+        if (declareDefault) services.AddEventStore<InMemoryEventStore>("audit");
+        else services.AddEventStore<InMemoryEventStore>();
+
+        await using var second   = Build(services);
+        var             declared = declareDefault ? second.GetRequiredService<IEventStore>() : second.GetRequiredKeyedService<IEventStore>("retail");
+        var             added    = declareDefault ? second.GetRequiredKeyedService<IEventStore>("audit") : second.GetRequiredService<IEventStore>();
+
+        await Append(declared, new DepositV2(3));
+        (await declared.LoadState<AccountState, AccountId>(Id)).State.Balance.ShouldBe(new(3));
+
+        // The state is only declared in the other store
+        var exception = await Should.ThrowAsync<PersistenceConfigurationException>(() => added.LoadState<AccountState, AccountId>(Id));
+        exception.Message.ShouldContain(declareDefault ? "store 'audit'" : "the default store");
+    }
+
+    [Test]
     [Arguments(true)]
     [Arguments(false)]
     public void DeclarationsInCopiedCollectionAreRejected(bool declareInCopy) {

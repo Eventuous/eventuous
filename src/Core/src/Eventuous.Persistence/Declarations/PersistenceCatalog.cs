@@ -40,7 +40,7 @@ public sealed class PersistenceCatalog {
         var builder = new PersistenceCatalogBuilder();
         configure(builder);
 
-        return builder.Build(typeMapper ?? TypeMap.Instance);
+        return builder.Build([], typeMapper ?? TypeMap.Instance);
     }
 
     /// <summary>

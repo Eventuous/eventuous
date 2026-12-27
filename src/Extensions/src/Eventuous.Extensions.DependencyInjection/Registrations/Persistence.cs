@@ -119,7 +119,6 @@ enum StoreRoles {
 sealed class PersistenceRegistrations {
     readonly List<Endpoint>   _endpoints    = [];
     readonly HashSet<string?> _declaredKeys = [];
-    readonly HashSet<string?> _catalogKeys  = [];
     readonly Lock             _lock         = new();
 
     // Stores created by functions that return a store interface, by the registration of that interface for the default store
@@ -399,21 +398,8 @@ sealed class PersistenceRegistrations {
         }
 
         PersistenceCatalog CreateCatalog() {
-            // One collection can have several providers, and each of them creates its own catalog
-            lock (_lock) {
-                var builder = _builder ??= new();
-
-                // An endpoint without declarations gets an empty entry, so using it for a declared state fails with a clear reason.
-                // The builder doesn't accept new entries after the first catalog, so it only gets each of them once.
-                foreach (var endpoint in _endpoints) {
-                    if (_catalogKeys.Contains(endpoint.Key)) continue;
-
-                    builder.Store(endpoint.Key);
-                    _catalogKeys.Add(endpoint.Key);
-                }
-
-                return builder.Build(typeMapper);
-            }
+            // One collection can have several providers, and each of them creates its own catalog for the stores that it has
+            lock (_lock) return _builder!.Build(endpoints.Select(x => x.Key), typeMapper);
         }
     }
 
