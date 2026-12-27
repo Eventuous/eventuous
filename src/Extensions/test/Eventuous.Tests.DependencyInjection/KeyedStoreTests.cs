@@ -311,20 +311,6 @@ public class KeyedStoreTests {
     }
 
     [Test]
-    [MatrixDataSource]
-    public async Task ExistingInterfacesArePreservedByInterfaceFactory([Matrix(true, false)] bool tracing, [Matrix] InterfaceFactory registration) {
-        using var diagnostics = new DiagnosticsSetting(tracing);
-        var       existing    = new InMemoryEventStore();
-        IServiceCollection services = new ServiceCollection();
-        foreach (var type in registration.GetInterfaces()) services.Add(new(type, Retail, existing));
-
-        services.AddInterfaceFactory(registration, Retail, _ => throw new InvalidOperationException());
-        await using var provider = Build(services);
-
-        foreach (var type in registration.GetInterfaces()) provider.GetRequiredKeyedService(type, Retail).ShouldBeSameAs(existing);
-    }
-
-    [Test]
     public void InterfaceFactoryRejectsNonSingletonInterface() {
         var services = new ServiceCollection().AddKeyedScoped<IEventStore, InMemoryEventStore>(Retail);
 
@@ -332,21 +318,6 @@ public class KeyedStoreTests {
 
         exception.Message.ShouldContain($"{typeof(IEventStore)} is already registered as scoped with key 'retail'");
         services.Count.ShouldBe(1);
-    }
-
-    [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task DuplicateRolesOfInterfaceFactoriesAreRejected(bool tracing) {
-        using var diagnostics    = new DiagnosticsSetting(tracing);
-        await using var provider = Build(
-            DeclareAccounts(new ServiceCollection(), Retail)
-                .AddEventReaderWriter<IEventStore>(Retail, _ => new InMemoryEventStore())
-                .AddEventWriter<IEventWriter>(Retail, _ => new InMemoryEventStore())
-        );
-
-        Should.Throw<PersistenceConfigurationException>(() => provider.GetRequiredService<PersistenceCatalog>())
-            .Message.ShouldContain("Event writer is registered more than once for store 'retail'");
     }
 
     // Rejected setup
@@ -367,46 +338,40 @@ public class KeyedStoreTests {
     [Test]
     [Arguments(true)]
     [Arguments(false)]
-    public async Task DuplicateRoleOfOneKeyIsRejected(bool tracing) {
-        using var diagnostics = new DiagnosticsSetting(tracing);
+    public void DuplicateRoleOfOneKeyIsRejected(bool byInterface) {
+        var services = DeclareAccounts(new ServiceCollection(), Retail);
+        if (byInterface) services.AddEventReaderWriter<IEventStore>(Retail, _ => new InMemoryEventStore());
+        else services.AddEventReaderWriter<InMemoryEventStore>(Retail);
 
-        using var host = CreateHost(services => DeclareAccounts(
-                services.AddEventReaderWriter<InMemoryEventStore>(Retail).AddEventWriter<DisposableStore>(Retail),
-                Retail
-            )
-        );
-
-        var exception = await Should.ThrowAsync<PersistenceConfigurationException>(() => host.StartAsync());
-
-        exception.Message.ShouldContain("Event writer is registered more than once for store 'retail'");
+        Should.Throw<InvalidOperationException>(() => services.AddEventWriter<DisposableStore>(Retail))
+            .Message.ShouldContain("already registered with key 'retail': IEventWriter");
+        Should.NotThrow(() => services.AddEventWriter<DisposableStore>(Business));
     }
 
     [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task SecondFactoryOfTheSameTypeAndKeyIsRejected(bool tracing) {
-        using var diagnostics = new DiagnosticsSetting(tracing);
+    public async Task SecondFactoryOfTheSameTypeAndKeyIsRejected() {
+        var services = new ServiceCollection().AddEventReader(Retail, Create);
 
-        using var host = CreateHost(services => DeclareAccounts(
-                services.AddEventReader(Retail, _ => new InMemoryEventStore()).AddEventWriter(Retail, _ => new InMemoryEventStore()),
-                Retail
-            )
-        );
+        Should.Throw<InvalidOperationException>(() => services.AddEventWriter(Retail, _ => new InMemoryEventStore()))
+            .Message.ShouldContain("already registered with key 'retail', so the factory for it would be ignored");
 
-        var exception = await Should.ThrowAsync<PersistenceConfigurationException>(() => host.StartAsync());
+        // The same function creates one store for both
+        services.AddEventWriter(Retail, Create);
+        await using var provider = Build(services);
+        await Append(provider.GetRequiredKeyedService<IEventWriter>(Retail), Stream, "shared");
+        (await ReadPayloads(provider.GetRequiredKeyedService<IEventReader>(Retail), Stream)).ShouldBe(["shared"]);
 
-        exception.Message.ShouldContain("creates the event writer of store 'retail' has no effect");
+        static InMemoryEventStore Create(IServiceProvider _) => new();
     }
 
     [Test]
     [MatrixDataSource]
-    public async Task DirectRegistrationOfDeclaredKeyIsRejected([Matrix(true, false)] bool tracing, [Matrix(true, false)] bool directFirst) {
+    public async Task DirectRegistrationOfDeclaredKeyIsRejected([Matrix(true, false)] bool tracing) {
         using var diagnostics = new DiagnosticsSetting(tracing);
 
         using var host = CreateHost(services => {
-                if (directFirst) services.AddKeyedSingleton<IEventStore, InMemoryEventStore>(Retail);
                 DeclareAccounts(services.AddEventStore<InMemoryEventStore>(Retail), Retail);
-                if (!directFirst) services.AddKeyedSingleton<IEventStore, InMemoryEventStore>(Retail);
+                services.AddKeyedSingleton<IEventStore, InMemoryEventStore>(Retail);
             }
         );
 
@@ -425,23 +390,6 @@ public class KeyedStoreTests {
             .AddEventStore<InMemoryEventStore>(Business)
             .AddKeyedSingleton<IEventStore, InMemoryEventStore>(Business)
             .AddSingleton<IEventStore, InMemoryEventStore>()
-        );
-
-        await host.StartAsync();
-        await host.StopAsync();
-    }
-
-    [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task DuplicateRolesAreAllowedInStoresWithoutDeclarations(bool tracing) {
-        using var diagnostics = new DiagnosticsSetting(tracing);
-
-        using var host = CreateHost(services => {
-                DeclareAccounts(services.AddEventStore<InMemoryEventStore>(Retail), Retail);
-                services.AddEventReaderWriter<InMemoryEventStore>(Business).AddEventWriter<DisposableStore>(Business);
-                services.AddEventReaderWriter<InMemoryEventStore>().AddEventWriter<DisposableStore>();
-            }
         );
 
         await host.StartAsync();
@@ -547,25 +495,17 @@ public class KeyedStoreTests {
 
     [Test]
     [MatrixDataSource]
-    public async Task KeyedStoreIsNotRegisteredWhenEveryInterfaceIsSupplied(
-            [Matrix(true, false)] bool tracing,
+    public void ExistingInterfaceOfTheSameKeyIsRejected(
             [Matrix(true, false)] bool factory,
-            [Matrix] Registration      registration
+            [Matrix(typeof(IEventStore), typeof(IEventReader), typeof(IEventWriter))] Type existing
         ) {
-        using var diagnostics = new DiagnosticsSetting(tracing);
-        var       existing    = new InMemoryEventStore();
+        IServiceCollection services = new ServiceCollection();
+        services.Add(new(existing, Retail, new InMemoryEventStore()));
 
-        var services = new ServiceCollection()
-            .AddKeyedSingleton<IEventReader>(Retail, existing)
-            .AddKeyedSingleton<IEventWriter>(Retail, existing)
-            .AddKeyedSingleton<IEventStore>(Retail, existing);
-        Register<UnconstructableStore>(services, Retail, registration, factory, _ => throw new InvalidOperationException());
-        await using var provider = Build(services);
-
-        services.ShouldNotContain(x => x.ServiceType == typeof(UnconstructableStore));
-        provider.GetRequiredKeyedService<IEventReader>(Retail).ShouldBeSameAs(existing);
-        provider.GetRequiredKeyedService<IEventWriter>(Retail).ShouldBeSameAs(existing);
-        provider.GetRequiredKeyedService<IEventStore>(Retail).ShouldBeSameAs(existing);
+        Should.Throw<InvalidOperationException>(() => Register<InMemoryEventStore>(services, Retail, Registration.Store, factory, _ => new()))
+            .Message.ShouldContain($"already registered with key 'retail': {existing.Name}");
+        Should.Throw<InvalidOperationException>(() => services.AddEventStore<InMemoryEventStore, DisposableStore>(Retail))
+            .Message.ShouldContain(existing.Name);
     }
 
     [Test]

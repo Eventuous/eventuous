@@ -7,6 +7,8 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Eventuous.Tests.DependencyInjection.Sut;
 
+public interface IMissingDependency;
+
 public record Deposit(string AccountId, decimal Amount);
 
 public abstract class AccountServiceBase : CommandService<AccountState> {
