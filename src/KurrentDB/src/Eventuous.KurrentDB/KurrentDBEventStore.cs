@@ -5,6 +5,7 @@
 
 using System.Runtime.CompilerServices;
 using System.Runtime.Serialization;
+using System.Text;
 using Eventuous.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
 using static Eventuous.DeserializationResult;
@@ -319,15 +320,73 @@ public partial class KurrentDBEventStore : IEventStore {
             ExpectedStreamVersion  expectedVersion,
             CancellationToken      cancellationToken
         ) {
-        var meta = new StreamMetadata(truncateBefore: truncatePosition.AsStreamPosition());
+        var truncateBefore = truncatePosition.AsStreamPosition();
 
         return TryExecute(
-            () => _client.SetStreamMetadataAsync(stream, ToStreamState(expectedVersion), meta, cancellationToken: cancellationToken),
+            async () => {
+                if (expectedVersion == ExpectedStreamVersion.Any) {
+                    await SetTruncateBefore().NoContext();
+                } else {
+                    await TruncateOnExpectedVersion().NoContext();
+                }
+
+                return true;
+            },
             stream,
             expectedVersion.ExistingStream,
             () => new("Unable to truncate stream {Stream} at {Position}", stream, truncatePosition),
             (s, ex) => new TruncateStreamException(s, ex)
         );
+
+        // SetStreamMetadataAsync compares the expected state with the metadata stream, which has its own revisions,
+        // so the expected version of the event stream can't be used there.
+        Task SetTruncateBefore() {
+            var meta = new StreamMetadata(truncateBefore: truncateBefore);
+
+            return _client.SetStreamMetadataAsync(stream, StreamState.Any, meta, cancellationToken: cancellationToken);
+        }
+
+        async Task TruncateOnExpectedVersion() {
+            var expectedState  = ToStreamState(expectedVersion);
+            var currentVersion = await GetStreamVersion(stream, cancellationToken).NoContext();
+
+            if (currentVersion == ExpectedStreamVersion.NoStream && expectedVersion.ExistingStream) throw new StreamNotFoundException(stream);
+
+            if (currentVersion != expectedVersion) throw new WrongExpectedVersionException(stream, expectedState, ToStreamState(currentVersion));
+
+            // Setting the metadata of a missing stream would hide events appended to it later
+            if (currentVersion == ExpectedStreamVersion.NoStream) return;
+
+            // The stream can change after the version is read, so the server checks the version again when it writes the metadata.
+            // That check alone isn't enough: it accepts the last version of a deleted stream, and the write then restores the stream.
+            // A stream deleted between the read and the write is still restored, but without its events.
+            var record = new AppendRecord(
+                SystemStreams.MetastreamOf(stream),
+                new(Uuid.NewUuid(), "$metadata", Encoding.UTF8.GetBytes($$"""{"$tb":{{truncateBefore.ToInt64()}}}"""))
+            );
+
+            try {
+                await _client.AppendRecordsAsync([record], [new ConsistencyCheck.StreamStateCheck(stream, expectedState)], cancellationToken).NoContext();
+            } catch (InvalidOperationException) {
+                // The client throws this before sending anything when the server doesn't support AppendRecords (before KurrentDB 26.1).
+                // The version check isn't atomic there: truncation can also hide events appended after the version is read.
+                await SetTruncateBefore().NoContext();
+            }
+        }
+    }
+
+    // The server reports the last position even if all the events are truncated and there's nothing to read
+    async Task<ExpectedStreamVersion> GetStreamVersion(string stream, CancellationToken cancellationToken) {
+        var read = _client.ReadStreamAsync(Direction.Backwards, stream, StreamPosition.End, 1, cancellationToken: cancellationToken);
+
+        await foreach (var message in read.Messages.NoContext(cancellationToken)) {
+            switch (message) {
+                case StreamMessage.NotFound: return ExpectedStreamVersion.NoStream;
+                case StreamMessage.LastStreamPosition(var position): return new(position.ToInt64());
+            }
+        }
+
+        throw new InvalidOperationException($"The server didn't report the last position of stream {stream}");
     }
 
     /// <inheritdoc/>
