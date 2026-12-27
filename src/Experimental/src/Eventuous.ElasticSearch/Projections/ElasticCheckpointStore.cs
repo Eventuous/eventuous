@@ -81,6 +81,8 @@ public class ElasticCheckpointStore : ICheckpointStore {
 }
 
 file record Checkpoint(string Id, ulong? Position) {
+    // Must be public, as the client doesn't serialize private properties.
+    // ReSharper disable once MemberCanBePrivate.Local
     public bool IsStartOfStream { get; init; }
 
     public static Checkpoint FromCheckpoint(EventuousCheckpoint checkpoint) =>

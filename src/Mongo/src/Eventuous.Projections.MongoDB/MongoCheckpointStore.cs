@@ -92,8 +92,9 @@ public class MongoCheckpointStore(IMongoDatabase database, MongoCheckpointStoreO
     }
 
     record Checkpoint(string Id, ulong? Position) {
+        // The attribute also makes the driver map this property, which it doesn't do for private members by default.
         [BsonIgnoreIfDefault]
-        public bool IsStartOfStream { get; init; }
+        bool IsStartOfStream { get; init; }
 
         public static Checkpoint FromCheckpoint(EventuousCheckpoint checkpoint)
             => new(checkpoint.Id, checkpoint.Position) { IsStartOfStream = checkpoint.IsStartOfStream };

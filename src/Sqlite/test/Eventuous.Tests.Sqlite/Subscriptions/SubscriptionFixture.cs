@@ -137,6 +137,13 @@ public partial class SubscriptionFixture<TSubscription, TSubscriptionOptions, TE
             /* best effort */
         }
 
+        try {
+            // The provider only owns the original subscription, not the one made by ReplaceSubscription.
+            if (Subscription is IAsyncDisposable subscription) await subscription.DisposeAsync();
+        } catch {
+            /* best effort */
+        }
+
         var inits = Provider.GetServices<IHostedService>();
 
         foreach (var hostedService in inits) {

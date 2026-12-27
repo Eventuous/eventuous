@@ -127,7 +127,14 @@ public abstract class SubscriptionFixtureBase<TContainer, TSubscription, TSubscr
         } catch (Exception) {
             // Must not cost us the container the base holds.
         } finally {
-            await base.DisposeAsync();
+            try {
+                // The provider only owns the original subscription, not the one made by ReplaceSubscription.
+                if (Subscription is IAsyncDisposable subscription) await subscription.DisposeAsync();
+            } catch (Exception) {
+                // Same as above.
+            } finally {
+                await base.DisposeAsync();
+            }
         }
     }
 }
