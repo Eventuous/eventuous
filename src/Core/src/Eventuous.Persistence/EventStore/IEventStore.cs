@@ -31,8 +31,8 @@ public interface IEventStore : IEventReader, IEventWriter {
     /// In relational stores, subscriptions to all streams can also pause at the removed positions.
     /// </para>
     /// <para>
-    /// Removed events can't be read from this store, but they aren't always erased: KurrentDB keeps them until a scavenge, and
-    /// a tiered store only truncates its hot store.
+    /// Truncation doesn't always erase events: KurrentDB keeps them until a scavenge. A tiered store only truncates its hot store,
+    /// so it still returns removed events that are in the archive.
     /// </para>
     /// </remarks>
     /// <param name="stream">Stream name</param>
