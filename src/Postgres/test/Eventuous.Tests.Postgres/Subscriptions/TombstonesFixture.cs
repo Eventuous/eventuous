@@ -31,13 +31,10 @@ public class TombstonesFixture(
         => EventStore.AppendEvents(stream, ExpectedStreamVersion.NoStream, [new(Guid.NewGuid(), TestEvent.Create(), new())], CancellationToken.None);
 
     /// <summary>
-    /// Appends one event to a new stream and returns the transaction, which is still open. The connection doesn't use the
-    /// settings of the fixture.
+    /// Appends one event to a new stream and returns the transaction, which is still open.
     /// </summary>
-    public async Task<NpgsqlTransaction> AppendWithoutCommit(StreamName stream, object evt, CancellationToken cancellationToken) {
-        var serialized = Serializer.SerializeEvent(evt);
-        var connection = new NpgsqlConnection(Container.GetConnectionString());
-        await connection.OpenAsync(cancellationToken);
+    public async Task<NpgsqlTransaction> AppendWithoutCommit(NpgsqlConnection connection, StreamName stream, object evt, CancellationToken cancellationToken) {
+        var serialized  = Serializer.SerializeEvent(evt);
         var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
         await using var command = new NpgsqlCommand(

@@ -3,6 +3,7 @@
 
 using Eventuous.Postgresql.Subscriptions;
 using Eventuous.Tests.Subscriptions.Base;
+using Npgsql;
 
 namespace Eventuous.Tests.Postgres.Subscriptions;
 
@@ -13,10 +14,12 @@ namespace Eventuous.Tests.Postgres.Subscriptions;
 public abstract class OpenAppendIsNotSkipped(TombstonesFixture fixture) : SubscriptionTestBase(fixture) {
     [Test]
     public async Task ShouldDeliverOpenAppendAfterBothTimeouts(CancellationToken cancellationToken) {
-        var slowEvent = TestEvent.Create();
+        // Without the timeouts that the fixture sets for the subscription
+        await using var connection = new NpgsqlConnection(fixture.Container.GetConnectionString());
+        await connection.OpenAsync(cancellationToken);
 
-        await using var transaction = await fixture.AppendWithoutCommit(new("slow-stream"), slowEvent, cancellationToken);
-        await using var connection  = transaction.Connection!;
+        var slowEvent = TestEvent.Create();
+        await using var transaction = await fixture.AppendWithoutCommit(connection, new("slow-stream"), slowEvent, cancellationToken);
         await fixture.AppendTestEvent(new("fast-stream"));
         await fixture.StartSubscription();
 
@@ -55,7 +58,7 @@ public class OpenAppendWithStatementTimeout() : OpenAppendIsNotSkipped(Fixture) 
 }
 
 /// <summary>
-/// Npgsql reports its own timeout with an exception that isn't a <see cref="Npgsql.PostgresException"/>.
+/// Npgsql reports its own timeout with an exception that isn't a <see cref="PostgresException"/>.
 /// </summary>
 [NotInParallel]
 [InheritsTests]

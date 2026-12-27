@@ -135,6 +135,7 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
                 // If we observe a gap in the global position sequence, we stop processing further events in this poll cycle
                 // and will retry on the next poll. This prevents advancing the checkpoint beyond an uncommitted (invisible) row.
                 if (Kind == SubscriptionKind.All) {
+                    // ReSharper disable once AccessToModifiedClosure
                     gap = DetectGap(start, persistedEvent, gap);
 
                     if (gap != null)
