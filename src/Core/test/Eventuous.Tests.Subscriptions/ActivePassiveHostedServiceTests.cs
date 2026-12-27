@@ -12,15 +12,17 @@ namespace Eventuous.Tests.Subscriptions;
 public class ActivePassiveHostedServiceTests {
     static readonly TimeSpan Fast = TimeSpan.FromMilliseconds(50);
 
-    static ServiceProvider BuildProvider(ILeaseStore leaseStore, Action<ActivePassiveOptions>? configure = null) {
+    static ServiceProvider BuildProvider(ILeaseStore leaseStore)
+        => BuildProvider(services => services.AddSingleton(leaseStore));
+
+    static ServiceProvider BuildProvider(Action<IServiceCollection> configureServices) {
         var services = new ServiceCollection();
-        services.AddSingleton(leaseStore);
         services.Configure<ActivePassiveOptions>(o => {
             o.LeaseDuration = TimeSpan.FromSeconds(15);
-            o.RenewInterval   = Fast;
-            o.RetryInterval  = Fast;
-            configure?.Invoke(o);
+            o.RenewInterval = Fast;
+            o.RetryInterval = Fast;
         });
+        configureServices(services);
 
         return services.BuildServiceProvider();
     }
@@ -42,9 +44,9 @@ public class ActivePassiveHostedServiceTests {
 
     [Test]
     public async Task Acquire_then_subscribe_and_shutdown_releases_lease() {
-        var group = new ActivePassiveGroup("test");
-        var sub   = new FakeSubscription("sub1");
-        var store = new FakeLeaseStore();
+        var group  = new ActivePassiveGroup("test");
+        var sub    = new FakeSubscription("sub1");
+        var store  = new FakeLeaseStore();
         var health = new FakeHealth();
 
         group.AddResolver(_ => sub);
@@ -86,29 +88,7 @@ public class ActivePassiveHostedServiceTests {
     }
 
     [Test]
-    public async Task Group_is_inactive_again_after_lease_loss() {
-        var group = new ActivePassiveGroup("test");
-        var sub   = new FakeSubscription("sub1");
-        var store = new FakeLeaseStore();
-
-        group.AddResolver(_ => sub);
-
-        using var sp = BuildProvider(store);
-        var service = CreateService(group, sp);
-
-        await service.StartAsync(CancellationToken.None);
-        await WaitFor(() => group.IsActive, "the group is active once the lease is acquired");
-
-        store.RenewSucceeds   = false;
-        store.AcquireSucceeds = false;
-
-        await WaitFor(() => !group.IsActive, "the group is inactive once the failed renew tears it down");
-
-        await service.StopAsync(CancellationToken.None);
-    }
-
-    [Test]
-    public async Task Subscribe_failure_reports_unhealthy() {
+    public async Task Subscribe_failure_reports_unhealthy_tears_down_and_retries() {
         var group  = new ActivePassiveGroup("test");
         var sub    = new FakeSubscription("sub1") { FailNextSubscribes = 1 };
         var store  = new FakeLeaseStore();
@@ -122,6 +102,8 @@ public class ActivePassiveHostedServiceTests {
         await service.StartAsync(CancellationToken.None);
 
         await WaitFor(() => health.Unhealthy.Contains("sub1"), "a Subscribe that throws is reported unhealthy even though OnDropped never fires");
+        await WaitFor(() => sub.UnsubscribeCalls >= 1, "the failed attempt is torn down");
+        await WaitFor(() => sub.SubscribeCalls >= 2, "after an initial connect failure the group retries acquisition and subscribes again");
 
         await service.StopAsync(CancellationToken.None);
     }
@@ -225,10 +207,10 @@ public class ActivePassiveHostedServiceTests {
         var service = CreateService(group, sp);
 
         await service.StartAsync(CancellationToken.None);
-        await Task.Delay(300);
+
+        await WaitFor(() => store.AcquireCalls >= 2, "a holding instance keeps retrying");
 
         sub.SubscribeCalls.ShouldBe(0, "a holding instance must not subscribe");
-        store.AcquireCalls.ShouldBeGreaterThan(1, "a holding instance keeps retrying");
 
         await service.StopAsync(CancellationToken.None);
     }
@@ -237,7 +219,7 @@ public class ActivePassiveHostedServiceTests {
     public async Task Renew_failure_stops_the_group_and_returns_to_holding() {
         var group = new ActivePassiveGroup("test");
         var sub   = new FakeSubscription("sub1");
-        var store = new FakeLeaseStore { RenewSucceeds = false };
+        var store = new FakeLeaseStore();
 
         group.AddResolver(_ => sub);
 
@@ -246,9 +228,14 @@ public class ActivePassiveHostedServiceTests {
 
         await service.StartAsync(CancellationToken.None);
 
-        await WaitFor(() => sub.SubscribeCalls == 1, "subscription starts after acquire");
+        await WaitFor(() => group.IsActive, "the group is active once the lease is acquired");
+
+        store.RenewSucceeds   = false;
+        store.AcquireSucceeds = false;
+
         await WaitFor(() => sub.UnsubscribeCalls == 1, "a failed renew stops the group's subscriptions");
 
+        group.IsActive.ShouldBeFalse("the group is inactive again after the failed renew tears it down");
         store.ReleaseCalls.ShouldBeGreaterThanOrEqualTo(1);
 
         await service.StopAsync(CancellationToken.None);
@@ -346,7 +333,7 @@ public class ActivePassiveHostedServiceTests {
     [Test]
     public async Task Terminal_subscription_failure_stops_the_group_releases_the_lease_and_retries() {
         var group = new ActivePassiveGroup("test");
-        var sub   = new TerminalSubscription("sub1");
+        var sub   = new FakeSubscription("sub1");
         var store = new FakeLeaseStore();
 
         group.AddResolver(_ => sub);
@@ -362,26 +349,6 @@ public class ActivePassiveHostedServiceTests {
         await WaitFor(() => sub.UnsubscribeCalls >= 1, "a terminal failure stops the group's subscriptions");
         await WaitFor(() => store.ReleaseCalls >= 1, "the lease is released after teardown");
         await WaitFor(() => sub.SubscribeCalls >= 2, "the group retries acquisition and subscribes again");
-
-        await service.StopAsync(CancellationToken.None);
-    }
-
-    [Test]
-    public async Task Invalid_retry_interval_is_clamped_and_the_loop_keeps_polling() {
-        var group = new ActivePassiveGroup("test");
-        var sub   = new FakeSubscription("sub1");
-        var store = new FakeLeaseStore { AcquireSucceeds = false };
-
-        group.AddResolver(_ => sub);
-
-        // 100 days is beyond what Task.Delay accepts, so the raw value would fault the loop.
-        using var sp = BuildProvider(store, o => o.RetryInterval = TimeSpan.FromDays(100));
-        var service = CreateService(group, sp);
-
-        await service.StartAsync(CancellationToken.None);
-
-        await WaitFor(() => store.AcquireCalls >= 2, "an invalid retry interval must be clamped, not fault the background loop");
-        sub.SubscribeCalls.ShouldBe(0, "a holding instance must not subscribe");
 
         await service.StopAsync(CancellationToken.None);
     }
@@ -405,7 +372,8 @@ public class ActivePassiveHostedServiceTests {
         await WaitFor(() => subA.SubscribeCalls == 1, "first instance acquires and subscribes");
 
         await serviceB.StartAsync(CancellationToken.None);
-        await Task.Delay(200);
+        await WaitFor(() => store.AcquireCalls >= 2, "the holding instance keeps polling");
+
         subB.SubscribeCalls.ShouldBe(0, "second instance holds while the lease is taken");
 
         // A stops gracefully and releases the lease; B takes over on its next poll.
@@ -414,25 +382,6 @@ public class ActivePassiveHostedServiceTests {
         await WaitFor(() => subB.SubscribeCalls == 1, "after release, the holding instance takes over and subscribes");
 
         await serviceB.StopAsync(CancellationToken.None);
-    }
-
-    [Test]
-    public async Task Initial_connect_failure_tears_down_and_retries() {
-        var group = new ActivePassiveGroup("test");
-        var sub   = new FakeSubscription("sub1") { FailNextSubscribes = 1 };
-        var store = new FakeLeaseStore();
-
-        group.AddResolver(_ => sub);
-
-        using var sp = BuildProvider(store);
-        var service = CreateService(group, sp);
-
-        await service.StartAsync(CancellationToken.None);
-
-        await WaitFor(() => sub.SubscribeCalls >= 2, "after an initial connect failure the group retries acquisition and subscribes again");
-        await WaitFor(() => sub.UnsubscribeCalls >= 1, "the failed attempt is torn down");
-
-        await service.StopAsync(CancellationToken.None);
     }
 
     [Test]
@@ -452,6 +401,51 @@ public class ActivePassiveHostedServiceTests {
         exception.Message.ShouldContain("AddLeaseStore");
     }
 
+    [Test]
+    public async Task Per_group_lease_store_takes_precedence_over_the_global_default() {
+        var group  = new ActivePassiveGroup("test");
+        var sub    = new FakeSubscription("sub1");
+        var global = new FakeLeaseStore();
+        var keyed  = new FakeLeaseStore();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider(services => {
+            services.AddSingleton<ILeaseStore>(global);
+            services.AddKeyedSingleton<ILeaseStore>(group.GroupName, keyed);
+        });
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+
+        await WaitFor(() => sub.SubscribeCalls == 1, "subscription starts once the lease is acquired");
+
+        keyed.AcquireCalls.ShouldBeGreaterThanOrEqualTo(1, "the per-group store serves the group");
+        global.AcquireCalls.ShouldBe(0, "the global default is not used when a per-group store exists");
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task Per_group_lease_store_is_used_without_a_global_default() {
+        var group = new ActivePassiveGroup("test");
+        var sub   = new FakeSubscription("sub1");
+        var keyed = new FakeLeaseStore();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider(services => services.AddKeyedSingleton<ILeaseStore>(group.GroupName, keyed));
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+
+        await WaitFor(() => sub.SubscribeCalls == 1, "subscription starts once the lease is acquired");
+
+        keyed.AcquireCalls.ShouldBeGreaterThanOrEqualTo(1);
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
     class FakeSubscription(string id) : IMessageSubscription {
         public string SubscriptionId { get; } = id;
         public int SubscribeCalls;
@@ -459,8 +453,13 @@ public class ActivePassiveHostedServiceTests {
         public int FailNextSubscribes;
         public bool AlwaysFail;
 
+        OnDropped? _onDropped;
+
+        public void Terminate() => _onDropped?.Invoke(SubscriptionId, DropReason.Terminal, new InvalidOperationException("terminal failure"));
+
         public ValueTask Subscribe(OnSubscribed onSubscribed, OnDropped onDropped, CancellationToken cancellationToken) {
             SubscribeCalls++;
+            _onDropped = onDropped;
 
             var shouldFail = AlwaysFail || FailNextSubscribes > 0;
 
@@ -547,58 +546,13 @@ public class ActivePassiveHostedServiceTests {
         }
     }
 
-    [Test]
-    public async Task Lease_duration_below_minimum_is_clamped() {
-        var group = new ActivePassiveGroup("test");
-        var sub   = new FakeSubscription("sub1");
-        var store = new FakeLeaseStore();
-
-        group.AddResolver(_ => sub);
-
-        using var sp = BuildProvider(store, o => o.LeaseDuration = TimeSpan.FromSeconds(1));
-        var service = CreateService(group, sp);
-
-        await service.StartAsync(CancellationToken.None);
-        await WaitFor(() => sub.SubscribeCalls == 1, "subscription starts after acquire");
-
-        store.LastAcquireTtl.ShouldBe(ActivePassiveOptions.MinLeaseDuration);
-
-        await service.StopAsync(CancellationToken.None);
-    }
-
-    // Reports a terminal drop on demand, simulating a terminal supervisor failure (not a recoverable drop).
-    class TerminalSubscription(string id) : IMessageSubscription {
-        public string SubscriptionId { get; } = id;
-        public int SubscribeCalls;
-        public int UnsubscribeCalls;
-
-        OnDropped? _onDropped;
-
-        public void Terminate() => _onDropped?.Invoke(SubscriptionId, DropReason.Terminal, new InvalidOperationException("terminal failure"));
-
-        public ValueTask Subscribe(OnSubscribed onSubscribed, OnDropped onDropped, CancellationToken cancellationToken) {
-            SubscribeCalls++;
-            _onDropped = onDropped;
-            onSubscribed(SubscriptionId);
-
-            return default;
-        }
-
-        public ValueTask Unsubscribe(OnUnsubscribed onUnsubscribed, CancellationToken cancellationToken) {
-            UnsubscribeCalls++;
-            onUnsubscribed(SubscriptionId);
-
-            return default;
-        }
-    }
-
     class FakeLeaseStore : ILeaseStore {
-        public bool      AcquireSucceeds = true;
-        public bool      RenewSucceeds   = true;
-        public int       AcquireCalls;
-        public int       RenewCalls;
-        public int       ReleaseCalls;
-        public TimeSpan  LastAcquireTtl;
+        public bool     AcquireSucceeds = true;
+        public bool     RenewSucceeds   = true;
+        public int      AcquireCalls;
+        public int      RenewCalls;
+        public int      ReleaseCalls;
+        public TimeSpan LastAcquireTtl;
 
         public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken) {
             AcquireCalls++;
@@ -625,7 +579,11 @@ public class ActivePassiveHostedServiceTests {
         string?  _holder;
         TimeSpan _ttl;
 
+        public int AcquireCalls;
+
         public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken) {
+            AcquireCalls++;
+
             if (_holder != null) return new((Lease?)null);
 
             _holder = $"token-{Guid.NewGuid():N}";

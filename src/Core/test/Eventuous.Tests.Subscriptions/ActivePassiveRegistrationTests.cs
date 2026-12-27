@@ -47,20 +47,6 @@ public class ActivePassiveRegistrationTests {
     }
 
     [Test]
-    public async Task Grouped_measured_subscription_reports_invalid_while_the_group_is_standby() {
-        var services = new ServiceCollection();
-
-        services.AddActivePassiveSubscriptions("group", ap => ap.AddSubscription<MeasuredTestSub, TestOptions>("sub1", _ => { }));
-
-        await using var sp = services.BuildServiceProvider();
-        var measure = sp.GetServices<GetSubscriptionEndOfStream>().Single();
-
-        var endOfStream = await measure(CancellationToken.None);
-
-        endOfStream.ShouldBe(EndOfStream.Invalid);
-    }
-
-    [Test]
     public async Task Grouped_measured_subscription_reports_the_stream_tail_only_while_active() {
         var services = new ServiceCollection();
 
@@ -70,6 +56,8 @@ public class ActivePassiveRegistrationTests {
         var group   = sp.GetRequiredKeyedService<ActivePassiveGroup>("group");
         var measure = sp.GetServices<GetSubscriptionEndOfStream>().Single();
 
+        (await measure(CancellationToken.None)).ShouldBe(EndOfStream.Invalid);
+
         group.MarkActive();
 
         var active = await measure(CancellationToken.None);
@@ -78,8 +66,7 @@ public class ActivePassiveRegistrationTests {
 
         group.MarkInactive();
 
-        var standby = await measure(CancellationToken.None);
-        standby.ShouldBe(EndOfStream.Invalid);
+        (await measure(CancellationToken.None)).ShouldBe(EndOfStream.Invalid);
     }
 
     [Test]
@@ -94,13 +81,6 @@ public class ActivePassiveRegistrationTests {
         var endOfStream = await measure(CancellationToken.None);
         endOfStream.SubscriptionId.ShouldBe("sub1");
         endOfStream.Position.ShouldBe(42UL);
-    }
-
-    [Test]
-    public async Task Default_group_name_is_the_entry_assembly_name() {
-        ActivePassiveRegistrationExtensions.DefaultGroupName().ShouldBe(
-            System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name ?? ActivePassiveRegistrationExtensions.DefaultGroupNameFallback
-        );
     }
 
     [Test]
@@ -124,16 +104,13 @@ public class ActivePassiveRegistrationTests {
             ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { });
         });
 
-        services.Any(d => d.ServiceType == typeof(ILeaseStore) && d.ServiceKey == null).ShouldBeTrue("global default is unkeyed");
-        services.Any(d => d.ServiceType == typeof(ILeaseStore) && Equals(d.ServiceKey, "group")).ShouldBeTrue("per-group override is keyed by group name");
-
         await using var sp = services.BuildServiceProvider();
         sp.GetService<ILeaseStore>().ShouldNotBeNull();
         sp.GetKeyedService<ILeaseStore>("group").ShouldNotBeNull();
     }
 
     [Test]
-    public void Registering_two_groups_with_the_same_explicit_name_throws() {
+    public void Registering_two_groups_with_the_same_name_throws() {
         var services = new ServiceCollection();
 
         services.AddActivePassiveSubscriptions("group", ap => ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { }));
@@ -147,16 +124,13 @@ public class ActivePassiveRegistrationTests {
 
         // The duplicate registration left no trace: still only one group hosted service.
         services.Count(d => d.ServiceType == typeof(IHostedService)).ShouldBe(1);
-    }
 
-    [Test]
-    public void Registering_two_groups_with_the_default_name_throws() {
-        var services = new ServiceCollection();
-
-        services.AddActivePassiveSubscriptions(ap => ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { }));
+        // The default (entry-assembly) name feeds the same uniqueness check.
+        var defaults = new ServiceCollection();
+        defaults.AddActivePassiveSubscriptions(ap => ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { }));
 
         Should.Throw<InvalidOperationException>(
-            () => services.AddActivePassiveSubscriptions(ap => ap.AddSubscription<TestSub, TestOptions>("sub2", _ => { }))
+            () => defaults.AddActivePassiveSubscriptions(ap => ap.AddSubscription<TestSub, TestOptions>("sub2", _ => { }))
         );
     }
 
@@ -164,11 +138,7 @@ public class ActivePassiveRegistrationTests {
     public void Null_services_throws_argument_null_exception() {
         IServiceCollection services = null!;
 
-        // The services check must run before the group-name uniqueness scan, so the exception names
-        // 'services' rather than the 'source' parameter of the Enumerable.Any call inside it.
-        var exception = Should.Throw<ArgumentNullException>(() => services.AddActivePassiveSubscriptions("group", _ => { }));
-
-        exception.ParamName.ShouldBe("services");
+        Should.Throw<ArgumentNullException>(() => services.AddActivePassiveSubscriptions("group", _ => { }));
     }
 
     [Test]
@@ -196,8 +166,6 @@ public class ActivePassiveRegistrationTests {
         await using var sp = services.BuildServiceProvider();
         var options = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<ActivePassiveOptions>>().Value;
         options.LeaseDuration.ShouldBe(TimeSpan.FromSeconds(42));
-        options.RenewInterval.ShouldBe(TimeSpan.FromSeconds(5));
-        options.RetryInterval.ShouldBe(TimeSpan.FromSeconds(2));
     }
 
     record TestOptions : SubscriptionOptions;

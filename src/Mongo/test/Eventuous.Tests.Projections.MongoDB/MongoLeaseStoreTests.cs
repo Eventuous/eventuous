@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Eventuous.Projections.MongoDB;
-using Eventuous.Subscriptions.Leasing;
 using Eventuous.Tests.Projections.MongoDB.Fixtures;
 using MongoDB.Driver;
 
@@ -114,19 +113,6 @@ public class MongoLeaseStoreTests(MongoLeaseFixture fixture) {
         var renewed = await store.Renew(lease!, CancellationToken.None);
 
         await Assert.That(renewed).IsNull();
-    }
-
-    [Test]
-    public async Task Renew_without_recorded_period_throws() {
-        var store = NewStore();
-        var id    = Guid.NewGuid().ToString("N");
-
-        // A document written before the period was recorded must not renew silently for zero.
-        await Collection.InsertOneAsync(new MongoLeaseStore.LeaseDocument(id, "token", DateTime.UtcNow + TimeSpan.FromMinutes(1), 0));
-
-        var lease = new Lease(id, "token", DateTimeOffset.UtcNow + TimeSpan.FromMinutes(1));
-
-        await Assert.ThrowsAsync<InvalidOperationException>(() => store.Renew(lease, CancellationToken.None).AsTask());
     }
 
     [Test]

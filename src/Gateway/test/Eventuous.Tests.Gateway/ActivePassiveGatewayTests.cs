@@ -39,7 +39,7 @@ public class ActivePassiveGatewayTests {
     }
 
     [Test]
-    public async Task Embedded_gateway_subscribes_only_when_group_lease_is_held() {
+    public async Task Embedded_gateway_subscribes_when_group_lease_is_held() {
         var services = new ServiceCollection();
         var health = new FakeHealth();
 
