@@ -15,3 +15,7 @@ public class Read(StoreFixture fixture) : StoreReadTests<StoreFixture>(fixture);
 [InheritsTests]
 [ClassDataSource<StoreFixture>]
 public class OtherMethods(StoreFixture fixture) : StoreOtherOpsTests<StoreFixture>(fixture);
+
+[InheritsTests]
+[ClassDataSource<StoreFixture>]
+public class Truncate(StoreFixture fixture) : StoreTruncateTests<StoreFixture>(fixture);

@@ -8,7 +8,7 @@ using Eventuous.Tests.Azure.Storage.Blobs.Fixtures;
 
 namespace Eventuous.Tests.Azure.Storage.Blobs;
 
-[ClassDataSource<IntegrationFixture>]
+[ClassDataSource<IntegrationFixture>(Shared = SharedType.PerClass)]
 public class BlobStorageProjectorTests(IntegrationFixture fixture) {
     const string DefaultStream = "stream";
 
@@ -16,10 +16,10 @@ public class BlobStorageProjectorTests(IntegrationFixture fixture) {
 
     /// <summary>
     /// Creates a test container for the given scenario, surfacing the handler type and test case.
-    /// Returns the container name for use with the new constructor.
+    /// Returns the container name for use with the new constructor. The name is unique, as all the tests share one Azurite instance.
     /// </summary>
     async Task<string> SetupContainer(string scenarioName) {
-        var containerName = $"test-{scenarioName}";
+        var containerName = $"test-{scenarioName}-{Guid.NewGuid().ToString("N")[..8]}";
         var client = fixture.BlobServiceClient.GetBlobContainerClient(containerName);
         await client.CreateAsync();
         return containerName;
