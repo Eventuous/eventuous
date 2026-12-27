@@ -1109,6 +1109,40 @@ public class PersistenceRegistrationTests {
         provider.GetServices<IHostedService>().ShouldBeEmpty();
     }
 
+    [Test]
+    [MatrixDataSource]
+    public async Task ManuallyBoundStoreKeepsItsBinding([Matrix(true, false)] bool tracing, [Matrix] ManualBinding binding) {
+        using var diagnostics = new DiagnosticsSetting(tracing);
+        var       raw         = new InMemoryEventStore();
+        var       services    = new ServiceCollection();
+
+        var catalog = PersistenceCatalog.Create(
+            persistence => persistence.Store().Stream<AccountId>("Account", AccountEventMap.Create(), stream => stream.For<AccountState>())
+        );
+        var bound = raw.WithPersistence(catalog);
+
+        switch (binding) {
+            case ManualBinding.Store:
+                services.AddEventStore<IEventStore>(_ => bound);
+                break;
+            case ManualBinding.ReaderWriter:
+                services.AddEventReader<IEventReader>(_ => bound).AddEventWriter<IEventWriter>(_ => bound);
+                break;
+            case ManualBinding.HotStore:
+                services.AddEventStore(_ => bound, _ => new InMemoryEventStore());
+                break;
+        }
+
+        services.AddCommandService<AccountService, AccountState>();
+        await using var provider = Build(services);
+
+        await DepositOk(provider.GetRequiredService<ICommandService<AccountState>>(), 10);
+
+        (await ReadPayloads(raw)).ShouldBe([new DepositV2(10)]);
+        var reader = provider.GetRequiredService<IEventReader>();
+        (await reader.LoadState<AccountState, AccountId>(Id)).State.Balance.ShouldBe(new(10));
+    }
+
     static IServiceCollection Declare(IServiceCollection services, string? key = null) {
         var persistence = key == null ? services.AddPersistence() : services.AddPersistence(key);
         persistence.Stream<AccountId>("Account", AccountEventMap.Create(), stream => stream.For<AccountState>().For<FraudDetectionState>());
@@ -1203,6 +1237,8 @@ public class PersistenceRegistrationTests {
     public enum Endpoints { ReaderWriter, TieredReader, StoreWithArchive }
 
     public enum InvalidSetup { NoEndpoints, LegacyMap }
+
+    public enum ManualBinding { Store, ReaderWriter, HotStore }
 
     class BankAccount : Aggregate<AccountState> {
         public void Deposit(decimal amount) => Apply(new Deposited(new(amount)));

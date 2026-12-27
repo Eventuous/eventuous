@@ -120,7 +120,7 @@ sealed class PersistenceRegistrations {
     readonly List<Endpoint>   _endpoints    = [];
     readonly HashSet<string?> _declaredKeys = [];
     readonly HashSet<string?> _catalogKeys  = [];
-    readonly object           _lock         = new();
+    readonly Lock             _lock         = new();
 
     // Stores created by functions that return a store interface, by the registration of that interface for the default store
     readonly Dictionary<ServiceDescriptor, HeldStore> _heldStores = [];
@@ -261,7 +261,7 @@ sealed class PersistenceRegistrations {
     /// <param name="plain">Registration without declarations</param>
     /// <param name="bound">Registration with declarations</param>
     /// <param name="addDependencies">Function to add other registrations that the bound one needs</param>
-    public void AddReplaceable(IServiceCollection services, ServiceDescriptor plain, ServiceDescriptor bound, Action<IServiceCollection>? addDependencies = null) {
+    void AddReplaceable(IServiceCollection services, ServiceDescriptor plain, ServiceDescriptor bound, Action<IServiceCollection>? addDependencies = null) {
         if (HasDeclarations) {
             services.Add(bound);
             addDependencies?.Invoke(services);
@@ -304,7 +304,7 @@ sealed class PersistenceRegistrations {
         _builder ??= new();
         _builder.EnsureNotFrozen();
         // Each provider gets the declarations that existed when it was built. The collection can be read-only, so it goes first.
-        services.AddSingleton(new Declaration(key));
+        services.AddSingleton(new Declaration());
         var store = _builder.Store(key);
         _declaredKeys.Add(key);
         _declarationCount++;
@@ -313,11 +313,19 @@ sealed class PersistenceRegistrations {
     }
 
     /// <summary>
-    /// Binds a store, reader or writer to the catalog, or returns it as is when there are no declarations.
+    /// Binds a store, reader or writer to the catalog. Without declarations, it only keeps the binding that the application made itself.
     /// It must get the outermost instance, and <typeparamref name="T"/> must be the interface it's registered as.
     /// </summary>
     T Bind<T>(IServiceProvider provider, string? key, T endpoint) where T : class {
-        if (GetCatalog(provider) is not { } catalog) return endpoint;
+        if (GetCatalog(provider) is not { } catalog) {
+            // Tracing or the archive can hide the binding of a store that they wrap, and typed operations only accept the outermost one.
+            // Different bindings are left as is, so the operations reject them.
+            var bindings = PersistenceBindingExtensions.FindBindings(endpoint).Select(x => (x.Catalog, x.Entry.Key)).Distinct().ToArray();
+
+            if (bindings.Length != 1) return endpoint;
+
+            (catalog, key) = bindings[0];
+        }
 
         if (typeof(T) == typeof(IEventStore)) return (T)((IEventStore)endpoint).WithPersistence(catalog, key);
         if (typeof(T) == typeof(IEventReader)) return (T)((IEventReader)endpoint).WithPersistence(catalog, key);
@@ -499,7 +507,7 @@ sealed class PersistenceRegistrations {
     sealed record Endpoint(string? Key, Dictionary<Type, ServiceDescriptor> Interfaces, HeldStore? Held);
 
     // Added by each call of AddPersistence
-    sealed record Declaration(string? Key);
+    sealed class Declaration;
 
     readonly record struct ReplaceableRegistration(ServiceDescriptor Plain, ServiceDescriptor Bound, Action<IServiceCollection>? AddDependencies);
 }
