@@ -101,7 +101,7 @@ static class StreamResolver {
         if (coversId) {
             if (map?.HasMapping<TId>() == true) throw PersistenceCatalog.LegacyMapConflict(idType);
 
-            return ResolveDeclared<TId>(entry, stateType, id);
+            return ResolveDeclared(entry, stateType, id);
         }
 
         var profile = GetProfile(entry, stateType);
