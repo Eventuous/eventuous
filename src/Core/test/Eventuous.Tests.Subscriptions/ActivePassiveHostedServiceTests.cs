@@ -331,6 +331,53 @@ public class ActivePassiveHostedServiceTests {
     }
 
     [Test]
+    public async Task Graceful_shutdown_renews_the_lease_while_the_drain_is_in_progress() {
+        var group = new ActivePassiveGroup("test");
+        var sub   = new SlowDrainSubscription("sub1", TimeSpan.FromMilliseconds(1500));
+        var store = new ShrinkingLeaseStore();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider(store);
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+        await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
+
+        var stoppedAt = DateTimeOffset.UtcNow;
+
+        await service.StopAsync(CancellationToken.None);
+
+        sub.Drained.ShouldBeTrue();
+        sub.SawCancellation.ShouldBeFalse("the lease is renewed throughout the drain, so the drain is never cut short");
+        store.TeardownRenews.ShouldBeGreaterThan(1, "the lease is renewed continually while stopping, not once");
+        store.RenewTimes.Any(t => t > sub.DrainStartedAt && t < sub.DrainCompletedAt).ShouldBeTrue("a renew lands inside the drain window");
+        store.ReleasedExpiresAt.ShouldBeGreaterThan(stoppedAt + TimeSpan.FromSeconds(10), "the released lease is the latest renewed one");
+        store.ReleaseCalls.ShouldBe(1);
+    }
+
+    [Test]
+    [Timeout(10_000)]
+    public async Task Lease_lost_mid_drain_cuts_the_wait_short() {
+        var group = new ActivePassiveGroup("test");
+        var sub   = new UnsubscribeProbeSubscription("sub1") { BlockOnUnsubscribe = true };
+        var store = new LosingLeaseStore();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider(store);
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+        await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
+
+        await service.StopAsync(CancellationToken.None);
+
+        sub.SawCancellation.ShouldBeTrue("a lease lost mid-drain cuts the wait short instead of hanging on the drain");
+        store.ReleaseCalls.ShouldBe(1);
+    }
+
+    [Test]
     public async Task Terminal_subscription_failure_stops_the_group_releases_the_lease_and_retries() {
         var group = new ActivePassiveGroup("test");
         var sub   = new FakeSubscription("sub1");
@@ -597,6 +644,87 @@ public class ActivePassiveHostedServiceTests {
 
         public ValueTask Release(Lease lease, CancellationToken cancellationToken) {
             if (_holder == lease.Token) _holder = null;
+
+            return default;
+        }
+    }
+
+    // Drains for a fixed time inside Unsubscribe, recording whether the teardown token cancelled it.
+    class SlowDrainSubscription(string id, TimeSpan drainTime) : IMessageSubscription {
+        public string SubscriptionId { get; } = id;
+        public int  SubscribeCalls;
+        public bool Drained;
+        public bool SawCancellation;
+        public DateTimeOffset DrainStartedAt;
+        public DateTimeOffset DrainCompletedAt;
+
+        public ValueTask Subscribe(OnSubscribed onSubscribed, OnDropped onDropped, CancellationToken cancellationToken) {
+            SubscribeCalls++;
+            onSubscribed(SubscriptionId);
+
+            return default;
+        }
+
+        public async ValueTask Unsubscribe(OnUnsubscribed onUnsubscribed, CancellationToken cancellationToken) {
+            DrainStartedAt = DateTimeOffset.UtcNow;
+
+            try {
+                await Task.Delay(drainTime, cancellationToken);
+                Drained = true;
+            } catch (OperationCanceledException) {
+                SawCancellation = true;
+                throw;
+            }
+
+            DrainCompletedAt = DateTimeOffset.UtcNow;
+            onUnsubscribed(SubscriptionId);
+        }
+    }
+
+    // Hold-phase renews arrive with a cancellable token and extend the lease by only 500ms; renews
+    // without a token — the teardown loop — extend by the full period.
+    class ShrinkingLeaseStore : ILeaseStore {
+        public int            TeardownRenews;
+        public int            ReleaseCalls;
+        public DateTimeOffset ReleasedExpiresAt;
+        public List<DateTimeOffset> RenewTimes { get; } = [];
+
+        public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken)
+            => new(new Lease(leaseId, "token", DateTimeOffset.UtcNow + TimeSpan.FromMilliseconds(500)));
+
+        public ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken) {
+            RenewTimes.Add(DateTimeOffset.UtcNow);
+
+            if (!cancellationToken.CanBeCanceled) {
+                TeardownRenews++;
+
+                return new(lease with { ExpiresAt = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(15) });
+            }
+
+            return new(lease with { ExpiresAt = DateTimeOffset.UtcNow + TimeSpan.FromMilliseconds(500) });
+        }
+
+        public ValueTask Release(Lease lease, CancellationToken cancellationToken) {
+            ReleaseCalls++;
+            ReleasedExpiresAt = lease.ExpiresAt;
+
+            return default;
+        }
+    }
+
+    // Hold-phase renews (cancellable token) succeed; renews without a token — the teardown loop —
+    // report the lease lost, exercising the mid-drain loss path.
+    class LosingLeaseStore : ILeaseStore {
+        public int ReleaseCalls;
+
+        public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken)
+            => new(new Lease(leaseId, "token", DateTimeOffset.UtcNow + ttl));
+
+        public ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken)
+            => new(cancellationToken.CanBeCanceled ? lease with { ExpiresAt = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(15) } : null);
+
+        public ValueTask Release(Lease lease, CancellationToken cancellationToken) {
+            ReleaseCalls++;
 
             return default;
         }
