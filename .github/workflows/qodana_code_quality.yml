@@ -22,6 +22,8 @@ jobs:
         uses: JetBrains/qodana-action@v2026.3
         with:
           pr-mode: false
+          args: --baseline qodana.sarif.json  # known problems; see .github/qodana/baseline.jq to refresh it
+          upload-result: true  # has the report that the baseline is updated from
         env:
           QODANA_TOKEN: ${{ secrets.QODANA_TOKEN_446335393 }}
           QODANA_ENDPOINT: 'https://qodana.cloud'
