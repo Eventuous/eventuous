@@ -25,10 +25,8 @@ public class OpenAppendIsNotSkipped() : SubscriptionTestBase(Fixture) {
         await Fixture.AppendTestEvent(new("fast-stream"));
         await Fixture.StartSubscription();
 
-        // Long enough for several attempts to fill the position, all of which must give up
-        await Task.Delay(4000, cancellationToken);
+        await Assert.That(await Fixture.WaitForTwoPendingAttempts(0, cancellationToken)).IsGreaterThanOrEqualTo(2);
         await Assert.That(Fixture.Handler.Handled.Count).IsEqualTo(0);
-        await Assert.That(Fixture.IsDropped).IsFalse();
 
         await transaction.CommitAsync(cancellationToken);
 
@@ -36,6 +34,7 @@ public class OpenAppendIsNotSkipped() : SubscriptionTestBase(Fixture) {
         await Assert.That(Fixture.Handler.Handled.Count(x => x.Equals(slowEvent))).IsEqualTo(1);
         await Fixture.StopSubscription();
         await Assert.That(await Fixture.CountTombstones()).IsEqualTo(0);
+        await Assert.That(Fixture.DropCount).IsEqualTo(0);
     }
 
     static void ConfigureOptions(SqlServerAllStreamSubscriptionOptions options) {

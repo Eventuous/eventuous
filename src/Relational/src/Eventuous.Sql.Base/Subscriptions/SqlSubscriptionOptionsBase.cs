@@ -43,9 +43,9 @@ public abstract record SqlSubscriptionOptionsBase : SubscriptionWithCheckpointOp
     /// duration, and the subscription advances past the missing position. The position is abandoned on elapsed
     /// time alone, so an append taking longer than this to commit will have its event skipped. Prefer
     /// <see cref="GapHandlingTimeoutMs"/>, which resolves a gap without that risk and takes precedence over this
-    /// timeout: when both are set, the gap is only skipped if the latest attempt to handle it failed, and not while the
-    /// append is known to be open. Set this only when advancing matters more than never missing an event.
-    /// Default is null (never abandon a position on time alone).
+    /// timeout: when both are set, a position is only skipped if the latest attempt to handle it failed, and not while
+    /// its append is known to be open. Each missing position gets its own attempt. Set this only when advancing matters
+    /// more than never missing an event. Default is null (never abandon a position on time alone).
     /// </summary>
     public int? GapSkipTimeoutMs { get; set; }
 

@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Eventuous.Postgresql.Subscriptions;
+using Eventuous.Sql.Base.Subscriptions;
 using Eventuous.Tests.Subscriptions.Base;
 using Npgsql;
 
@@ -23,12 +24,8 @@ public abstract class OpenAppendIsNotSkipped(TombstonesFixture fixture) : Subscr
         await fixture.AppendTestEvent(new("fast-stream"));
         await fixture.StartSubscription();
 
-        // Long enough for several attempts to fill the position, all of which must give up
-        for (var i = 0; i < 100; i++) {
-            await Task.Delay(50, cancellationToken);
-            await Assert.That(fixture.Handler.Handled.Count).IsEqualTo(0);
-            await Assert.That(fixture.IsDropped).IsFalse();
-        }
+        await Assert.That(await fixture.WaitForTwoPendingAttempts(1, cancellationToken)).IsGreaterThanOrEqualTo(2);
+        await Assert.That(fixture.Handler.Handled.Count).IsEqualTo(0);
 
         await transaction.CommitAsync(cancellationToken);
 
@@ -36,6 +33,7 @@ public abstract class OpenAppendIsNotSkipped(TombstonesFixture fixture) : Subscr
         await Assert.That(fixture.Handler.Handled.Count(x => x.Equals(slowEvent))).IsEqualTo(1);
         await fixture.StopSubscription();
         await Assert.That(await fixture.CountTombstones()).IsEqualTo(0);
+        await Assert.That(fixture.DropCount).IsEqualTo(0);
     }
 
     protected static void ConfigureOptions(PostgresAllStreamSubscriptionOptions options) {
@@ -117,6 +115,75 @@ public class FailedGapHandlingWithSkipTimeout() : SubscriptionTestBase(Fixture) 
     static void ConfigureOptions(PostgresAllStreamSubscriptionOptions options) {
         options.GapHandlingTimeoutMs = 200;
         options.GapSkipTimeoutMs     = SkipTimeoutMs;
+        options.GapAgeThresholdMs    = null; // the gap must not be released by age
+    }
+}
+
+/// <summary>
+/// A failed attempt says nothing about the other positions in the same gap, where an append might still be open.
+/// </summary>
+[NotInParallel]
+public class FailedGapHandlingBeforeOpenAppend() : SubscriptionTestBase(Fixture) {
+    static readonly TombstonesFixture Fixture = new(ConfigureOptions, "Options=-c lock_timeout=500");
+
+    [Test]
+    public async Task ShouldOnlySkipFailedPosition(CancellationToken cancellationToken) {
+        await Fixture.InsertGap(new("rolled-back-stream"), -1);
+        await Fixture.Execute($"alter table {Fixture.SchemaName}.messages add constraint reject_tombstone check (global_position <> 1)");
+
+        await using var connection = new NpgsqlConnection(Fixture.Container.GetConnectionString());
+        await connection.OpenAsync(cancellationToken);
+
+        var slowEvent = TestEvent.Create();
+        await using var transaction = await Fixture.AppendWithoutCommit(connection, new("slow-stream"), slowEvent, cancellationToken);
+        await Fixture.AppendTestEvent(new("fast-stream"));
+        await Fixture.StartSubscription();
+
+        await Assert.That(await Fixture.WaitForTwoPendingAttempts(2, cancellationToken)).IsGreaterThanOrEqualTo(2);
+        await Assert.That(Fixture.GapHandlingAttempts).Contains(new GapHandlingAttempt(1, GapHandlingResult.Failed));
+        await Assert.That(Fixture.Handler.Handled.Count).IsEqualTo(0);
+
+        await transaction.CommitAsync(cancellationToken);
+
+        await Assert.That(await Fixture.WaitForHandled(2, TimeSpan.FromSeconds(20), cancellationToken)).IsEqualTo(2);
+        await Assert.That(Fixture.Handler.Handled.Count(x => x.Equals(slowEvent))).IsEqualTo(1);
+        await Fixture.StopSubscription();
+        await Assert.That(Fixture.DropCount).IsEqualTo(0);
+    }
+
+    static void ConfigureOptions(PostgresAllStreamSubscriptionOptions options) {
+        options.GapHandlingTimeoutMs = 200;
+        options.GapSkipTimeoutMs     = 200;
+        options.GapAgeThresholdMs    = null; // the gap must not be released by age
+    }
+}
+
+/// <summary>
+/// Each position gets its own attempt, but all of them were missing since the gap was found, so the skip timeout doesn't
+/// start again for each one.
+/// </summary>
+[NotInParallel]
+public class FailedGapHandlingOfWideGap() : SubscriptionTestBase(Fixture) {
+    static readonly TombstonesFixture Fixture = new(ConfigureOptions);
+
+    const int Positions = 20;
+
+    [Test]
+    public async Task ShouldSkipAllPositionsAfterOneSkipTimeout(CancellationToken cancellationToken) {
+        await Fixture.ArrangePermanentGap(new("test-stream-wide-gap"), Positions);
+        await Fixture.Execute($"drop function {Fixture.SchemaName}.try_insert_tombstone");
+        await Fixture.StartSubscription();
+
+        await Assert.That(await Fixture.WaitForHandled(5, TimeSpan.FromSeconds(20), cancellationToken)).IsEqualTo(5);
+        await Fixture.StopSubscription();
+
+        var attempted = Fixture.GapHandlingAttempts.Select(x => x.Position).Distinct().ToArray();
+        await Assert.That(attempted).IsEquivalentTo(Enumerable.Range(3, Positions).Select(x => (long)x));
+    }
+
+    static void ConfigureOptions(PostgresAllStreamSubscriptionOptions options) {
+        options.GapHandlingTimeoutMs = 200;
+        options.GapSkipTimeoutMs     = 2000;
         options.GapAgeThresholdMs    = null; // the gap must not be released by age
     }
 }

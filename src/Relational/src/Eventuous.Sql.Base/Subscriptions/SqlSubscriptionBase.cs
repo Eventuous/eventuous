@@ -71,7 +71,11 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
 
     // ReSharper disable once CognitiveComplexity
 
-    private record DetectedGap(long Position, DateTime FirstSeen, GapHandlingResult? LastResult = null);
+    /// <param name="Position">The missing position</param>
+    /// <param name="NextVisible">Position of the event after the gap when it was found, so everything before it was missing</param>
+    /// <param name="FirstSeen">When the position was first found missing</param>
+    /// <param name="LastResult">Outcome of the latest attempt to handle the gap, if there was one</param>
+    private record DetectedGap(long Position, long NextVisible, DateTime FirstSeen, GapHandlingResult? LastResult = null);
 
     /// <summary>
     /// The polling loop. Its only clean exit is a stop request; every other exit is a fault the pump in
@@ -106,7 +110,7 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
                     }
                 }
 
-                return new(true, gap != null, received);
+                return new(true, gap != null && received == 0, received);
             } catch (Exception e) {
                 // IsStopping alone isn't enough: providers can report unrelated aborts (e.g. SQL Server's
                 // "Operation cancelled by user.") with the same shape, so only trust it once the token agrees.
@@ -135,8 +139,16 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
                 // If we observe a gap in the global position sequence, we stop processing further events in this poll cycle
                 // and will retry on the next poll. This prevents advancing the checkpoint beyond an uncommitted (invisible) row.
                 if (Kind == SubscriptionKind.All) {
-                    // ReSharper disable once AccessToModifiedClosure
+                    // ReSharper disable AccessToModifiedClosure
+                    if (gap != null && CanSkipFailedPosition(gap, persistedEvent)) {
+                        // The attempt says nothing about the other missing positions, so they get their own ones
+                        start = gap.Position;
+                        gap   = NextPosition(gap);
+                        received++; // it's progress, so the next poll must not wait
+                    }
+
                     gap = DetectGap(start, persistedEvent, gap);
+                    // ReSharper restore AccessToModifiedClosure
 
                     if (gap != null)
                         break;
@@ -210,13 +222,30 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
 
             if (DateTime.UtcNow - previousGap.FirstSeen < TimeSpan.FromMilliseconds(Options.GapSkipTimeoutMs.Value)) return previousGap;
 
-            // Remediation resolves the position safely, unlike skipping it, so it gets its chance first. When the latest
-            // attempt found that the append might still be open, skipping the position could lose its event.
-            return Options.GapHandlingTimeoutMs != null && previousGap.LastResult != GapHandlingResult.Failed ? previousGap : null;
+            // Remediation resolves the position safely, unlike skipping it, so it gets its chance first.
+            // A position that it failed to resolve is skipped on its own, see CanSkipFailedPosition.
+            return Options.GapHandlingTimeoutMs != null ? previousGap : null;
         }
 
-        return new DetectedGap(expectedNext, DateTime.UtcNow);
+        return new DetectedGap(expectedNext, persistedEvent.GlobalPosition, DateTime.UtcNow);
     }
+
+    /// <summary>
+    /// Only a failed attempt allows skipping the position. When the latest attempt found that the append might still be
+    /// open, skipping the position could lose its event.
+    /// </summary>
+    bool CanSkipFailedPosition(DetectedGap gap, PersistedEvent persistedEvent)
+        => gap.LastResult == GapHandlingResult.Failed
+         && persistedEvent.GlobalPosition > gap.Position
+         && Options.GapSkipTimeoutMs != null
+         && DateTime.UtcNow - gap.FirstSeen >= TimeSpan.FromMilliseconds(Options.GapSkipTimeoutMs.Value);
+
+    /// <summary>
+    /// Moves to the next position of the same gap. It has been missing for as long as the previous one, so the timeouts
+    /// don't start again. Returns null after the last position of the gap.
+    /// </summary>
+    static DetectedGap? NextPosition(DetectedGap gap)
+        => gap.Position + 1 < gap.NextVisible ? gap with { Position = gap.Position + 1, LastResult = null } : null;
 
     /// <summary>
     /// Starts the subscription
