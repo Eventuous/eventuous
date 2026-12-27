@@ -14,6 +14,28 @@ namespace Eventuous.Tests.Spyglass;
 public class SpyglassApiTests {
     static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
+    /// <summary>
+    /// Loads both sample apps, so their module initializers populate SpyglassRegistry.
+    /// The apps normally run in separate processes, and each has its own contract with the same event name.
+    /// One type map can't have both, so the first one is removed before loading the second app.
+    /// </summary>
+    [Before(Class)]
+    public static void LoadSampleApps() {
+        LoadPayments();
+        LoadBookings();
+    }
+
+    // The runtime can run a module initializer when it compiles a method that uses the module, so each app is loaded by its own method
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void LoadPayments() {
+        RuntimeHelpers.RunModuleConstructor(typeof(PaymentsApp::Bookings.Payments.Registrations).Module.ModuleHandle);
+        TypeMap.Instance.RemoveType<PaymentsApp::Bookings.Payments.Integration.IntegrationEvents.BookingPaymentRecorded>();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void LoadBookings()
+        => RuntimeHelpers.RunModuleConstructor(typeof(BookingsApp::Bookings.Registrations).Module.ModuleHandle);
+
     static async Task<(WebApplication App, HttpClient Client)> CreateTestApp() {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Services.AddSingleton<IEventStore>(new InMemoryEventStore());
@@ -45,9 +67,6 @@ public class SpyglassApiTests {
 
     [Test]
     public async Task Aggregates_contains_booking() {
-        // Force-load the Bookings assembly so its module initializer populates SpyglassRegistry
-        RuntimeHelpers.RunModuleConstructor(typeof(BookingsApp::Bookings.Registrations).Module.ModuleHandle);
-
         var (app, client) = await CreateTestApp();
 
         try {
@@ -75,11 +94,6 @@ public class SpyglassApiTests {
 
     [Test]
     public async Task Aggregates_contains_payment_state_as_standalone() {
-        // Force-load the Bookings.Payments assembly so its module initializer populates SpyglassRegistry
-        RuntimeHelpers.RunModuleConstructor(
-            typeof(PaymentsApp::Bookings.Payments.Registrations).Module.ModuleHandle
-        );
-
         var (app, client) = await CreateTestApp();
 
         try {
@@ -104,8 +118,6 @@ public class SpyglassApiTests {
 
     [Test]
     public async Task Load_returns_booking_state_and_events() {
-        RuntimeHelpers.RunModuleConstructor(typeof(BookingsApp::Bookings.Registrations).Module.ModuleHandle);
-
         var (app, client) = await CreateTestApp();
 
         try {
@@ -158,8 +170,6 @@ public class SpyglassApiTests {
 
     [Test]
     public async Task Load_returns_not_found_for_nonexistent_stream() {
-        RuntimeHelpers.RunModuleConstructor(typeof(BookingsApp::Bookings.Registrations).Module.ModuleHandle);
-
         var (app, client) = await CreateTestApp();
 
         try {

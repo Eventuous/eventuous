@@ -7,12 +7,14 @@ namespace Eventuous.Diagnostics.Tracing;
 
 using static Constants;
 
-public class TracedEventStore(IEventStore eventStore) : BaseTracer, IEventStore {
+public class TracedEventStore(IEventStore eventStore) : BaseTracer, IEventStore, IWrapEndpoints {
     public static IEventStore Trace(IEventStore eventStore) => new TracedEventStore(eventStore);
 
     readonly string _componentName = eventStore.GetType().Name;
 
     internal IEventStore Inner { get; } = eventStore;
+
+    IEnumerable<object> IWrapEndpoints.Inner => [Inner];
 
     TracedEventReader Reader { get; } = new(eventStore);
     TracedEventWriter Writer { get; } = new(eventStore);

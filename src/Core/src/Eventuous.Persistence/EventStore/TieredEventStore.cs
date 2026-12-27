@@ -11,8 +11,10 @@ namespace Eventuous;
 /// </summary>
 /// <param name="hotStore"></param>
 /// <param name="archiveReader"></param>
-public class TieredEventStore(IEventStore hotStore, IEventReader archiveReader) : IEventStore {
+public class TieredEventStore(IEventStore hotStore, IEventReader archiveReader) : IEventStore, IWrapEndpoints {
     readonly TieredEventReader _tieredReader = new(Ensure.NotNull(hotStore), Ensure.NotNull(archiveReader));
+
+    IEnumerable<object> IWrapEndpoints.Inner => [hotStore, archiveReader];
 
     public IAsyncEnumerable<StreamEvent> ReadEvents(StreamName stream, StreamReadPosition start, int count, CancellationToken cancellationToken)
         => _tieredReader.ReadEvents(stream, start, count, cancellationToken);

@@ -19,10 +19,11 @@ public interface IAggregateStore {
     /// <typeparam name="TId">Aggregate identity type</typeparam>
     /// <typeparam name="TState">Aggregate state type</typeparam>
     /// <returns>Result of the append operation</returns>
+    /// <exception cref="PersistenceConfigurationException">Thrown if the declarations of the underlying store cannot be applied</exception>
     [Obsolete("Use IEventWriter.StoreAggregate<TAggregate, TState> instead.")]
     public Task<AppendEventsResult> Store<TAggregate, TState, TId>(TAggregate aggregate, TId id, CancellationToken cancellationToken)
         where TAggregate : Aggregate<TState> where TId : Id where TState : State<TState>, new()
-        => Store<TAggregate, TState>(StreamNameFactory.For<TAggregate, TState, TId>(id), aggregate, cancellationToken);
+        => Store<TAggregate, TState>(this.GetStreamName<TAggregate, TState, TId>(id), aggregate, cancellationToken);
 
     /// <summary>
     /// Store the new or updated aggregate state
@@ -46,10 +47,11 @@ public interface IAggregateStore {
     /// <typeparam name="TState">Aggregate state type</typeparam>
     /// <typeparam name="TId">Aggregate identity type</typeparam>
     /// <returns>Aggregate instance</returns>
+    /// <exception cref="PersistenceConfigurationException">Thrown if the declarations of the underlying store cannot be applied</exception>
     [Obsolete("Use IEventReader.LoadAggregate<TAggregate, TState> instead.")]
     public Task<TAggregate> Load<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TAggregate, TState, TId>(TId id, CancellationToken cancellationToken)
         where TAggregate : Aggregate<TState> where TId : Id where TState : State<TState>, new()
-        => Load<TAggregate, TState>(StreamNameFactory.For<TAggregate, TState, TId>(id), cancellationToken);
+        => Load<TAggregate, TState>(this.GetStreamName<TAggregate, TState, TId>(id), cancellationToken);
 
     /// <summary>
     /// Load the aggregate from the store for a given id
@@ -73,10 +75,11 @@ public interface IAggregateStore {
     /// <typeparam name="TState">Aggregate state type</typeparam>
     /// <typeparam name="TId">Aggregate identity type</typeparam>
     /// <returns>Aggregate instance</returns>
+    /// <exception cref="PersistenceConfigurationException">Thrown if the declarations of the underlying store cannot be applied</exception>
     [Obsolete("Use IEventReader.LoadAggregate<TAggregate, TState> instead.")]
     public Task<TAggregate> LoadOrNew<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TAggregate, TState, TId>(TId id, CancellationToken cancellationToken)
         where TAggregate : Aggregate<TState> where TId : Id where TState : State<TState>, new()
-        => LoadOrNew<TAggregate, TState>(StreamNameFactory.For<TAggregate, TState, TId>(id), cancellationToken);
+        => LoadOrNew<TAggregate, TState>(this.GetStreamName<TAggregate, TState, TId>(id), cancellationToken);
 
     /// <summary>
     /// Attempts to load the aggregate from the store for a given id. If the aggregate is not found,

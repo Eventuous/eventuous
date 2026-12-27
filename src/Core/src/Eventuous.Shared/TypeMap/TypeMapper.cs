@@ -49,38 +49,53 @@ public class TypeMapper : ITypeMapperExt {
     public IEnumerable<(string TypeName, Type Type)> GetRegisteredTypes() => _reverseMap.Select(x => (x.Key, x.Value));
 
     /// <summary>
-    /// Adds a message type to the map.
+    /// Adds a message type to the map. A type has one name, and a name belongs to one type.
+    /// Repeating an existing registration has no effect.
     /// </summary>
+    /// <typeparam name="T">Message type</typeparam>
     /// <param name="name">Message type name. It can be omitted if the message is decorated with <see cref="EventTypeAttribute"/></param>
-    /// <exception cref="ArgumentException">Thrown if there's no name provided and there's no event type attribute</exception>
+    /// <exception cref="ArgumentException">Thrown if there's no name provided and there's no event type attribute, if the name is blank,
+    /// if the type is already registered with a different name, or if the name is already registered for another type</exception>
     public void AddType<T>(string? name = null) => AddType(typeof(T), name);
 
     /// <summary>
-    /// Adds a message type to the map.
+    /// Adds a message type to the map. A type has one name, and a name belongs to one type.
+    /// Repeating an existing registration has no effect.
     /// </summary>
     /// <param name="type">Message type</param>
     /// <param name="name">Message type name. It can be omitted if the message is decorated with <see cref="EventTypeAttribute"/></param>
-    /// <exception cref="ArgumentException">Thrown if there's no name provided and there's no event type attribute</exception>
+    /// <exception cref="ArgumentException">Thrown if there's no name provided and there's no event type attribute, if the name is blank,
+    /// if the type is already registered with a different name, or if the name is already registered for another type</exception>
     [PublicAPI]
     [MethodImpl(MethodImplOptions.Synchronized)]
     public void AddType(Type type, string? name = null) {
+        var eventTypeName = name ?? type.GetAttribute<EventTypeAttribute>()?.EventType;
+
         if (_map.TryGetValue(type, out var registeredName)) {
-            if (registeredName != name) {
+            // No resolved name means a nameless repeat of an explicitly named type without the attribute
+            if (eventTypeName != null && registeredName != eventTypeName) {
                 throw new ArgumentException($"Type {type.FullName} is already registered with a different name {registeredName}", nameof(name));
             }
 
-            Log.TypeAlreadyRegistered(type.Name, name);
+            Log.TypeAlreadyRegistered(type.Name, registeredName);
 
             return;
         }
 
-        var attr = type.GetAttribute<EventTypeAttribute>();
-
-        if (attr == null && name == null) {
+        if (eventTypeName == null) {
             throw new ArgumentException($"Type {type.FullName} is not decorated with {nameof(EventTypeAttribute)} and name is not provided", nameof(name));
         }
 
-        var eventTypeName = name ?? attr!.EventType;
+        if (string.IsNullOrWhiteSpace(eventTypeName)) {
+            throw new ArgumentException($"Type {type.FullName} cannot be registered with a blank name", nameof(name));
+        }
+
+        if (_reverseMap.TryGetValue(eventTypeName, out var owner)) {
+            throw new ArgumentException(
+                $"Type {type.FullName} cannot be registered as {eventTypeName} because this name is already registered for type {owner.FullName}",
+                nameof(name)
+            );
+        }
 
         _reverseMap[eventTypeName] = type;
         _map[type]                 = eventTypeName;
