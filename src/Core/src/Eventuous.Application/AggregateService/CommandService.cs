@@ -95,8 +95,8 @@ public abstract partial class CommandService<[DynamicallyAccessedMembers(Dynamic
 
         try {
             aggregate = registeredHandler.ExpectedState switch {
-                ExpectedState.Any      => await Load(resolvedReader, target, false).NoContext(),
-                ExpectedState.Existing => await Load(resolvedReader, target, true).NoContext(),
+                ExpectedState.Any      => await Load(false).NoContext(),
+                ExpectedState.Existing => await Load(true).NoContext(),
                 ExpectedState.New      => _factoryRegistry.CreateInstance<TAggregate, TState>(),
                 ExpectedState.Unknown  => null,
                 _                      => throw new ArgumentOutOfRangeException(null, "Unknown expected state")
@@ -150,8 +150,8 @@ public abstract partial class CommandService<[DynamicallyAccessedMembers(Dynamic
             return Result<TState>.FromError(e, $"Error handling command {typeof(TCommand).Name}");
         }
 
-        Task<TAggregate> Load(IEventReader eventReader, PersistenceTarget target, bool failIfNotFound)
-            => eventReader.Load<TAggregate, TState>(target, failIfNotFound, _factoryRegistry, cancellationToken);
+        Task<TAggregate> Load(bool failIfNotFound)
+            => resolvedReader.Load<TAggregate, TState>(target, failIfNotFound, _factoryRegistry, cancellationToken);
 
         NewStreamEvent ToStreamEvent(ProposedEvent proposedEvent) {
             var streamEvent = new NewStreamEvent(Guid.NewGuid(), proposedEvent.Data, proposedEvent.Metadata);
