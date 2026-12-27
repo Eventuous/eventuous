@@ -105,7 +105,7 @@ public class DeclaredPersistenceTests {
         // The first event is only in the archive
         await Seed(archive, Stream, cancellationToken, new DepositV1(1250));
         await Seed(hot, Stream, cancellationToken, new DepositV1(1250), new DepositV2(2));
-        await hot.TruncateStream(Stream, new(0), new(1), cancellationToken);
+        await hot.TruncateStream(Stream, new(1), new(1), cancellationToken);
 
         var service = CreateService(
             type,

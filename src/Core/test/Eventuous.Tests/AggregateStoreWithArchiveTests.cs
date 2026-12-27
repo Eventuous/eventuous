@@ -75,7 +75,7 @@ public class AggregateStoreWithArchiveTests {
 
         await _archive.AppendEvents(Stream, ExpectedStreamVersion.NoStream, events[..1], cancellationToken);
         await _hot.AppendEvents(Stream, ExpectedStreamVersion.NoStream, events, cancellationToken);
-        await _hot.TruncateStream(Stream, new(0), new(1), cancellationToken);
+        await _hot.TruncateStream(Stream, new(1), new(1), cancellationToken);
     }
 
     static PersistenceCatalog CreateCatalog()

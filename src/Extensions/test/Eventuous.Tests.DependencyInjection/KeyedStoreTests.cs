@@ -722,7 +722,7 @@ public class KeyedStoreTests {
         var archive = new InMemoryEventStore();
         await Append(hot, Stream, new DepositV1(1250));
         await Append(archive, Stream, new DepositV1(1250));
-        await hot.TruncateStream(Stream, new(0), new(0), default);
+        await hot.TruncateStream(Stream, new(1), new(0), default);
 
         return (hot, archive);
     }

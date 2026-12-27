@@ -65,7 +65,7 @@ public class PersistenceRegistrationTests {
             // The first event is only in the archive
             await Append(hot, new DepositV1(1250));
             await Append(archive, new DepositV1(1250));
-            await hot.TruncateStream(Stream, new(0), new(0), default);
+            await hot.TruncateStream(Stream, new(1), new(0), default);
         }
 
         IServiceCollection services = new ServiceCollection();
