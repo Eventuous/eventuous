@@ -66,6 +66,21 @@ public abstract class SqliteStartFromLatestBase<TSubscription, TSubscriptionOpti
         await fixture.StopSubscription();
     }
 
+    /// <summary>
+    /// A new subscription instance has only the checkpoint store to tell that the subscription started on an empty store.
+    /// </summary>
+    [Test]
+    public async Task Sqlite_ShouldHandleFirstEventAppendedBeforeRestart(CancellationToken cancellationToken) {
+        await fixture.StartSubscription();
+        await fixture.StopSubscription();
+        var evt = await Append(ExpectedStreamVersion.NoStream);
+
+        await fixture.ReplaceSubscription();
+        await fixture.StartSubscription();
+        await fixture.Handler.AssertCollection(TimeSpan.FromSeconds(2), [evt]).Validate(cancellationToken);
+        await fixture.StopSubscription();
+    }
+
     [Test]
     public async Task Sqlite_ShouldNotHandleSingleEventAppendedBeforeStart(CancellationToken cancellationToken) {
         await Append(ExpectedStreamVersion.NoStream);
