@@ -114,9 +114,11 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
 
                 var endOfStream = t.IsCompletedSuccessfully ? t.Result : t.NoContext().GetAwaiter().GetResult();
 
-                // Invalid carries no subscription identity, so don't let it create a bogus "error" entry
-                // in the time-lag series.
-                if (endOfStream != EndOfStream.Invalid) streams[endOfStream.SubscriptionId] = endOfStream;
+                // Invalid carries no subscription identity: skip it entirely rather than recording a
+                // bogus "error" entry or looking up a checkpoint position for it.
+                if (endOfStream == EndOfStream.Invalid) return (endOfStream, 0);
+
+                streams[endOfStream.SubscriptionId] = endOfStream;
 
                 var lastProcessed = _checkpointMetrics.GetLastCommitPosition(endOfStream.SubscriptionId);
 

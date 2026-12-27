@@ -129,7 +129,7 @@ public class ActivePassiveHostedServiceTests {
     [Test]
     public async Task Persistent_subscribe_failure_keeps_the_health_report_between_attempts() {
         var group  = new ActivePassiveGroup("test");
-        var sub    = new FakeSubscription("sub1") { FailNextSubscribes = int.MaxValue };
+        var sub    = new FakeSubscription("sub1") { AlwaysFail = true };
         var store  = new FakeLeaseStore();
         var health = new FakeHealth();
 
@@ -457,14 +457,16 @@ public class ActivePassiveHostedServiceTests {
         public int SubscribeCalls;
         public int UnsubscribeCalls;
         public int FailNextSubscribes;
+        public bool AlwaysFail;
 
         public ValueTask Subscribe(OnSubscribed onSubscribed, OnDropped onDropped, CancellationToken cancellationToken) {
             SubscribeCalls++;
 
-            if (FailNextSubscribes > 0) {
-                FailNextSubscribes--;
-                throw new InvalidOperationException("initial connect failed");
-            }
+            var shouldFail = AlwaysFail || FailNextSubscribes > 0;
+
+            if (FailNextSubscribes > 0) FailNextSubscribes--;
+
+            if (shouldFail) throw new InvalidOperationException("initial connect failed");
 
             onSubscribed(SubscriptionId);
 

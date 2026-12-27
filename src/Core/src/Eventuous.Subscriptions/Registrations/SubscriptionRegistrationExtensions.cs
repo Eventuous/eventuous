@@ -60,9 +60,10 @@ public static class SubscriptionRegistrationExtensions {
             var builder = AddSubscriptionCore<T, TOptions>(services, subscriptionId, configureSubscription);
             RegisterSubscriptionServices(services, builder);
 
-            // Top-level subscriptions always get their own hosted service. Active-passive gating applies only
-            // to subscriptions embedded in an AddActivePassiveSubscriptions group (see AddSubscriptionToGroup), so queue-based
-            // integration subscriptions can keep running as competing consumers on every instance.
+            // Top-level subscriptions always get their own hosted service. Active-passive gating
+            // applies only to subscriptions embedded in an AddActivePassiveSubscriptions group (see
+            // AddSubscriptionToGroup), so queue-based integration subscriptions keep running as
+            // competing consumers on every instance.
             services.AddSingleton<IHostedService, SubscriptionHostedService>(
                 sp => new(builder.ResolveSubscription(sp), sp.GetService<ISubscriptionHealth>(), sp.GetService<ILoggerFactory>())
             );
