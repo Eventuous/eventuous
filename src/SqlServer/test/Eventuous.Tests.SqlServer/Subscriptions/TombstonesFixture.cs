@@ -7,8 +7,14 @@ using Microsoft.Data.SqlClient;
 
 namespace Eventuous.Tests.SqlServer.Subscriptions;
 
-public class TombstonesFixture(Action<SqlServerAllStreamSubscriptionOptions> configureOptions, bool readCommittedSnapshot = false)
+public class TombstonesFixture(
+        Action<SqlServerAllStreamSubscriptionOptions> configureOptions,
+        string?                                       connectionSettings    = null,
+        bool                                          readCommittedSnapshot = false
+    )
     : SnapshotSubscriptionFixture(configureOptions, readCommittedSnapshot) {
+    protected override string GetConnectionString() => $"{base.GetConnectionString()};{connectionSettings}";
+
     protected override void GetDependencies(IServiceProvider provider) {
         base.GetDependencies(provider);
         TypeMapper.RegisterKnownEventTypes(typeof(TestEvent).Assembly);

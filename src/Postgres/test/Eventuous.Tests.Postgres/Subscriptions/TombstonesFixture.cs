@@ -7,16 +7,61 @@ using Eventuous.Postgresql.Subscriptions;
 using Eventuous.Sql.Base;
 using Eventuous.Tests.Persistence.Base.Fixtures;
 using Eventuous.Tests.Subscriptions.Base;
+using Npgsql;
 
 namespace Eventuous.Tests.Postgres.Subscriptions;
 
 public class TombstonesFixture(
-        Action<PostgresAllStreamSubscriptionOptions> configureOptions
+        Action<PostgresAllStreamSubscriptionOptions> configureOptions,
+        string?                                      connectionSettings = null
     )
     : SubscriptionFixture<PostgresStore, PostgresAllStreamSubscription, PostgresAllStreamSubscriptionOptions, TestEventHandler>(configureOptions, false) {
     protected internal new TestEventHandler Handler => base.Handler;
     protected internal new ValueTask StartSubscription() => base.StartSubscription();
     protected internal new ValueTask StopSubscription() => base.StopSubscription();
+
+    protected override string GetConnectionString() => $"{base.GetConnectionString()};{connectionSettings}";
+
+    protected override void GetDependencies(IServiceProvider provider) {
+        base.GetDependencies(provider);
+        TypeMapper.RegisterKnownEventTypes(typeof(TestEvent).Assembly);
+    }
+
+    public Task AppendTestEvent(StreamName stream)
+        => EventStore.AppendEvents(stream, ExpectedStreamVersion.NoStream, [new(Guid.NewGuid(), TestEvent.Create(), new())], CancellationToken.None);
+
+    /// <summary>
+    /// Appends one event to a new stream and returns the transaction, which is still open. The connection doesn't use the
+    /// settings of the fixture.
+    /// </summary>
+    public async Task<NpgsqlTransaction> AppendWithoutCommit(StreamName stream, object evt, CancellationToken cancellationToken) {
+        var serialized = Serializer.SerializeEvent(evt);
+        var connection = new NpgsqlConnection(Container.GetConnectionString());
+        await connection.OpenAsync(cancellationToken);
+        var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        await using var command = new NpgsqlCommand(
+            $"""
+             select * from {SchemaName}.append_events(
+                 @stream, -1, (now() at time zone 'utc'), array[row(@id, @type, @data::jsonb, '{"{}"}'::jsonb)::{SchemaName}.stream_message]
+             )
+             """,
+            connection,
+            transaction
+        );
+        command.Parameters.AddWithValue("stream", stream.ToString());
+        command.Parameters.AddWithValue("id", Guid.NewGuid());
+        command.Parameters.AddWithValue("type", serialized.EventType);
+        command.Parameters.AddWithValue("data", System.Text.Encoding.UTF8.GetString(serialized.Payload));
+        await command.ExecuteNonQueryAsync(cancellationToken);
+
+        return transaction;
+    }
+
+    public async Task Execute(string sql) {
+        await using var command = DataSource.CreateCommand(sql);
+        await command.ExecuteNonQueryAsync();
+    }
 
     /// <summary>
     /// Two events, then a global position burnt by a rolled back append, then three more events. The burnt

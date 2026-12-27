@@ -64,9 +64,9 @@ public abstract class SqlServerSubscriptionBase<T> : SqlSubscriptionBase<T, SqlC
     /// <inheritdoc />
     /// <remarks>
     /// Inserts a tombstone at the gap position, for which the login needs the ALTER permission on the Messages table.
-    /// The subscription keeps holding the gap and tries again when it fails.
+    /// When it fails, the subscription tries again until the gap is skipped or released by its age.
     /// </remarks>
-    protected override async ValueTask HandleGapTimeout(long gapPosition, long currentStart, CancellationToken cancellationToken) {
+    protected override async ValueTask<GapHandlingResult> HandleGapTimeout(long gapPosition, long currentStart, CancellationToken cancellationToken) {
         try {
             await using var connection = await OpenConnection(cancellationToken).NoContext();
 
@@ -75,12 +75,19 @@ public abstract class SqlServerSubscriptionBase<T> : SqlSubscriptionBase<T, SqlC
                 .Add("@stream_name", SqlDbType.NVarChar, SqlServerSubscriptionConstants.TombstoneStream)
                 .Add("@message_type", SqlDbType.NVarChar, SqlServerSubscriptionConstants.TombstoneMessageType)
                 .Add("@message_id", SqlDbType.UniqueIdentifier, Guid.NewGuid());
+            var result = cmd.Parameters.Add("@result", SqlDbType.Int);
+            result.Direction = ParameterDirection.ReturnValue;
             await cmd.ExecuteNonQueryAsync(cancellationToken).NoContext();
+
+            // Zero means that the position is filled or was already taken. Otherwise, an append might still be open.
+            return result.Value is 0 ? GapHandlingResult.Resolved : GapHandlingResult.Pending;
         } catch (Exception e) {
             // SqlClient reports cancellation in different ways, and the polling loop stops by itself when it's cancelled
             if (!cancellationToken.IsCancellationRequested) {
                 Log.WarnLog?.Log(e, "Failed to insert a tombstone at global position {Position}", gapPosition);
             }
+
+            return GapHandlingResult.Failed;
         }
     }
 

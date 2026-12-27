@@ -41,8 +41,8 @@ public class TombstonesCreationTests() : SubscriptionTestBase(Fixture) {
     }
 
     /// <summary>
-    /// The polling query is still open when the subscription fills the gap. With more data than the client buffers, the
-    /// server stops in the middle of the read, and the locks of that read must not block the tombstone.
+    /// With more data than the client buffers, the server stops in the middle of the read when the subscription finds the
+    /// gap, and the locks of that read must not block the tombstone.
     /// </summary>
     [Test]
     [Arguments(100)]
