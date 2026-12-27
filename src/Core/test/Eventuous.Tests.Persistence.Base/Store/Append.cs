@@ -109,12 +109,13 @@ public abstract class StoreAppendTests<T> where T : StoreFixtureBase {
     public async Task ShouldPropagateCancellationOnAppend() {
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
+        var cancelled = cts.Token;
 
         await Assert.That(() => _fixture.EventStore.AppendEvents(
                 Helpers.GetStreamName(),
                 ExpectedStreamVersion.NoStream,
                 [new(Guid.NewGuid(), Helpers.CreateEvent(), new())],
-                cts.Token
+                cancelled
             )!
         ).Throws<OperationCanceledException>();
     }

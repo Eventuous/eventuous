@@ -23,13 +23,14 @@ public class CancellationTests {
         await _fixture.AppendEvents(stream, [.. _fixture.CreateEvents(3)], ExpectedStreamVersion.NoStream);
 
         using var cts = new CancellationTokenSource();
+        var token = cts.Token;
 
         var store = new SqliteStore(
             new() { ConnectionString = _fixture.ConnectionString, Schema = _fixture.SchemaName },
             new CancellingSerializer(_fixture.Serializer, cts)
         );
 
-        await Assert.That(() => store.ReadStream(stream, StreamReadPosition.Start, cancellationToken: cts.Token)!).Throws<OperationCanceledException>();
+        await Assert.That(() => store.ReadStream(stream, StreamReadPosition.Start, cancellationToken: token)!).Throws<OperationCanceledException>();
     }
 
     sealed class CancellingSerializer(IEventSerializer inner, CancellationTokenSource cts) : IEventSerializer {

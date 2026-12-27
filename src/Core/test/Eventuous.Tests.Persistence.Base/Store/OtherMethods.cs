@@ -47,7 +47,8 @@ public abstract class StoreOtherOpsTests<T> where T : StoreFixtureBase {
 
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
+        var cancelled = cts.Token;
 
-        await Assert.That(() => _fixture.EventStore.ReadStream(streamName, StreamReadPosition.Start, cancellationToken: cts.Token)!).Throws<OperationCanceledException>();
+        await Assert.That(() => _fixture.EventStore.ReadStream(streamName, StreamReadPosition.Start, cancellationToken: cancelled)!).Throws<OperationCanceledException>();
     }
 }
