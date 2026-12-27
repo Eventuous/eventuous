@@ -17,7 +17,7 @@ public class TryInsertTombstoneTests(StoreFixture fixture) {
         for (var i = 0; i < gaps; i++) await Append(connection, $"burnt-{i}", commit: false);
         var last = await Append(connection, "stream", commit: true);
 
-        await Assert.That(last).IsEqualTo((long)gaps);
+        await Assert.That(last).IsEqualTo(gaps);
 
         // Two subscriptions for every gap. One can give up waiting for another, so repeat like the polling loop does.
         for (var round = 0; round < 20 && await Count() < gaps; round++) {
@@ -70,6 +70,7 @@ public class TryInsertTombstoneTests(StoreFixture fixture) {
         await using var connection = await Open(cancellationToken);
         var position = await Append(connection, "stream", commit: true);
 
+        // ReSharper disable once AccessToDisposedClosure
         var error = await Assert.That(async () => await TryInsertTombstone(connection, position + 1)).Throws<SqlException>();
         await Assert.That(error!.Message).Contains("not allocated");
         await Assert.That(await Append(connection, "next-stream", commit: true)).IsEqualTo(position + 1);
@@ -89,6 +90,7 @@ public class TryInsertTombstoneTests(StoreFixture fixture) {
         // Makes the next append get the position of the tombstone. The identity starts with the reseed value plus one.
         await Scalar<int>(connection, $"DBCC CHECKIDENT (N'{fixture.SchemaName}.Messages', RESEED, {gap - 1}) WITH NO_INFOMSGS; SELECT 1;");
 
+        // ReSharper disable once AccessToDisposedClosure
         var error = await Assert.That(async () => await Append(connection, "late", commit: true)).Throws<SqlException>();
         await Assert.That(error!.Message).Contains("PK_Events");
 

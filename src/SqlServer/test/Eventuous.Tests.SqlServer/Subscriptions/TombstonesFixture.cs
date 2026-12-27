@@ -31,11 +31,11 @@ public class TombstonesFixture(Action<SqlServerAllStreamSubscriptionOptions> con
         return;
 
         Task Append(ExpectedStreamVersion version)
-            => EventStore.AppendEvents(stream, version, [new(messageId, TestEvent.Create(), new())], default);
+            => EventStore.AppendEvents(stream, version, [new(messageId, TestEvent.Create(), new())], CancellationToken.None);
     }
 
     public Task AppendTestEvent(StreamName stream)
-        => EventStore.AppendEvents(stream, ExpectedStreamVersion.NoStream, [new(Guid.NewGuid(), TestEvent.Create(), new())], default);
+        => EventStore.AppendEvents(stream, ExpectedStreamVersion.NoStream, [new(Guid.NewGuid(), TestEvent.Create(), new())], CancellationToken.None);
 
     /// <summary>
     /// Polls the handled messages until <paramref name="count"/> arrive or the timeout expires, and returns
@@ -69,5 +69,6 @@ public class TombstonesFixture(Action<SqlServerAllStreamSubscriptionOptions> con
         return (T)(await command.ExecuteScalarAsync())!;
     }
 
+    // ReSharper disable once ClassNeverInstantiated.Local
     record Tombstone;
 }
