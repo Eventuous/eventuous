@@ -27,7 +27,9 @@ public abstract class EventSubscriptionWithCheckpoint<T>(
     )
     : EventSubscription<T>(Ensure.NotNull(options), ConfigurePipe(consumePipe, concurrencyLimit), loggerFactory, eventSerializer)
     where T : SubscriptionWithCheckpointOptions {
-    static bool PipelineIsAsync(ConsumePipe pipe) => pipe.RegisteredFilters.Any(x => x is AsyncHandlingFilter);
+    // Partitions handle and settle messages on their own. Another async filter before them would settle a message
+    // that a partition is still handling.
+    static bool PipelineIsAsync(ConsumePipe pipe) => pipe.RegisteredFilters.Any(x => x is AsyncHandlingFilter or PartitioningFilter);
 
     // It's not ideal, but for now if there's any filter added on top of the default one,
     // we won't add the concurrent filter, so it won't clash with any custom setup

@@ -40,6 +40,7 @@ public record RabbitMqSubscriptionOptions : SubscriptionOptions {
 
     /// <summary>
     /// Number of concurrent consumers, default is one.
+    /// With partitioning, the number of partitions is used instead, and this value only affects the default prefetch count.
     /// </summary>
     public uint ConcurrencyLimit { get; set; } = 1;
 
