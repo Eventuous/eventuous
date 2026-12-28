@@ -18,7 +18,7 @@ public abstract class WrappedConsumeContext(IMessageConsumeContext innerContext)
     public ulong           StreamPosition  => InnerContext.StreamPosition;
     public ulong           GlobalPosition  => InnerContext.GlobalPosition;
     public DateTime        Created         => InnerContext.Created;
-    public object?         Message         => InnerContext.Message;
+    public virtual object? Message         => InnerContext.Message;
     public Metadata?       Metadata        => InnerContext.Metadata;
     public ContextItems    Items           => InnerContext.Items;
     public HandlingResults HandlingResults => InnerContext.HandlingResults;
