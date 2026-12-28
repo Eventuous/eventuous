@@ -378,7 +378,7 @@ public class SingleActiveHostedServiceTests {
         await service.StopAsync(CancellationToken.None);
 
         sub.SawCancellation.ShouldBeTrue("a lease lost mid-drain cuts the wait short instead of hanging on the drain");
-        store.ReleaseCalls.ShouldBe(1);
+        store.ReleaseCalls.ShouldBe(0, "a lease lost mid-drain is left to lapse, not released into an incomplete drain");
     }
 
     [Test]

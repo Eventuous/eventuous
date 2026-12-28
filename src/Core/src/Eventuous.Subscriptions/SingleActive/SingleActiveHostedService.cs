@@ -185,12 +185,11 @@ public class SingleActiveHostedService : IHostedService {
             : GroupEnd.LeaseLost;
     }
 
-    // Tears the active phase down in a fixed order: cancel startup and let it finish (so StopSubscriptions
-    // doesn't race an in-flight Subscribe, whose Unsubscribe would no-op on an unpublished session),
-    // stop the subscriptions, then release the lease. A graceful stop still holds the lease, so it drains
-    // while renewing — the same way the hold renews through startup; a lost lease has no budget left, so
-    // it stops waiting immediately and the transport's own teardown budget carries the rest. A drain that
-    // outlasts the stop timeout leaves the lease to lapse instead of releasing it.
+    // Tears the active phase down: cancel startup and let it finish (so StopSubscriptions doesn't race an
+    // in-flight Subscribe), stop the subscriptions, then deal with the lease. The lease is released only
+    // when it was already confirmed lost or the drain completed cleanly — a drain cut short by timeout or
+    // lease loss leaves the lease to lapse, since releasing into a drain that may still be running would
+    // let another instance start the same subscriptions mid-drain.
     async Task Teardown(List<IMessageSubscription> subscriptions, Task startup, CancellationTokenSource activeCts, bool leaseLost, ILeaseProvider leaseProvider, SingleActiveIntervals intervals, bool removeHealthReports) {
         _terminalSignal = null;
 
@@ -202,7 +201,7 @@ public class SingleActiveHostedService : IHostedService {
             // Surfaced by HoldGroup; here it only orders teardown after startup.
         }
 
-        var letLapse = false;
+        var releaseLease = leaseLost;
 
         if (leaseLost) {
             await StopSubscriptions(subscriptions, new CancellationToken(true)).NoContext();
@@ -211,11 +210,10 @@ public class SingleActiveHostedService : IHostedService {
         } else {
             var end = await StopWhileRenewing(subscriptions, leaseProvider, intervals).NoContext();
 
+            releaseLease = end == DrainEnd.Drained;
+
             switch (end) {
                 case DrainEnd.TimedOut:
-                    // Releasing into a drain that may still be running would drop the fence early; letting
-                    // the lease lapse keeps it until the natural expiry.
-                    letLapse = true;
                     _log?.LogWarning("Stop timeout exceeded for group {Group}; leaving the lease to lapse", _group.GroupName);
                     break;
                 case DrainEnd.LeaseLost:
@@ -226,7 +224,7 @@ public class SingleActiveHostedService : IHostedService {
 
         if (removeHealthReports) RemoveHealthReports(subscriptions);
 
-        if (!letLapse) await ReleaseLease(leaseProvider).NoContext();
+        if (releaseLease) await ReleaseLease(leaseProvider).NoContext();
     }
 
     enum GroupEnd { LeaseLostDuringStartup, LeaseLost, Terminated }
@@ -273,7 +271,8 @@ public class SingleActiveHostedService : IHostedService {
         } catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested) {
             end = DrainEnd.TimedOut;
         } catch (Exception e) {
-            // Teardown must still release the lease, so a provider error here means the lease is treated as lost.
+            // A renewal error is not a confirmed loss — the lease may still be valid. The caller lets it
+            // lapse rather than releasing, since the drain is being cut short either way.
             _log?.LogWarning(e, "Failed to renew lease {Group} during teardown", _group.GroupName);
             end = DrainEnd.LeaseLost;
         }
