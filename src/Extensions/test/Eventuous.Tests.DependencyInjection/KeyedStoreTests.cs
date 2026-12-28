@@ -414,9 +414,9 @@ public class KeyedStoreTests {
         await host.StartAsync();
 
         var service = host.Services.GetRequiredService<ICommandService<AccountState>>();
-        var result  = await service.Handle(new RoutedDeposit(Business, Id, 20), default);
 
-        result.Exception.ShouldBeOfType<PersistenceConfigurationException>().Message.ShouldContain("has no stream declaration in store 'business'");
+        var exception = await Should.ThrowAsync<PersistenceConfigurationException>(() => service.Handle(new RoutedDeposit(Business, Id, 20), default));
+        exception.Message.ShouldContain("has no stream declaration in store 'business'");
         business.Calls.ShouldBeEmpty();
         (await service.Handle(new RoutedDeposit(Retail, Id, 10), default)).ThrowIfError();
         (await ReadPayloads(retail, Stream)).ShouldBe([new DepositV2(10)]);
@@ -441,10 +441,10 @@ public class KeyedStoreTests {
 
         provider.GetKeyedService<IEventWriter>(Retail).ShouldBeNull();
         provider.GetKeyedService<IEventStore>(Retail).ShouldBeNull();
-        var result = await provider.GetRequiredService<ICommandService<AccountState>>().Handle(new Deposit(Id, 10), default);
+        var service   = provider.GetRequiredService<ICommandService<AccountState>>();
+        var exception = await Should.ThrowAsync<PersistenceConfigurationException>(() => service.Handle(new Deposit(Id, 10), default));
 
-        result.Exception.ShouldBeOfType<PersistenceConfigurationException>()
-            .Message.ShouldContain("Event reader is bound to store 'retail' and event writer is bound to the default store");
+        exception.Message.ShouldContain("Event reader is bound to store 'retail' and event writer is bound to the default store");
         reader.Calls.ShouldBeEmpty();
         defaultStore.Calls.ShouldBeEmpty();
         other.Calls.ShouldBeEmpty();
