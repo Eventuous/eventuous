@@ -6,6 +6,10 @@ using Eventuous.TestHelpers.TUnit;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Driver;
 
+// The types are internal, as the generated context converters need access to them
+// ReSharper disable MemberCanBePrivate.Global
+// ReSharper disable ClassNeverInstantiated.Local
+
 namespace Eventuous.Tests.Projections.MongoDB;
 
 /// <summary>

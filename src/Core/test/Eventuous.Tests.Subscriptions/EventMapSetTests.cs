@@ -1,6 +1,8 @@
 using System.Diagnostics.CodeAnalysis;
 using Eventuous.Subscriptions;
 
+// ReSharper disable NotAccessedPositionalProperty.Local
+
 namespace Eventuous.Tests.Subscriptions;
 
 public class EventMapSetTests {

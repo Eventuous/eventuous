@@ -24,7 +24,7 @@ public abstract class SubscriptionBuilder(IServiceCollection services, string su
     readonly HashSet<Type>        _handlerTypes  = [];
     readonly List<object>         _ownedHandlers = [];
 
-    private protected EventMapSet? EventMaps { get; private set; }
+    protected private EventMapSet? EventMaps { get; private set; }
 
     protected ConsumePipe     Pipe            { get; }      = new();
     protected ResolveConsumer ResolveConsumer { get; set; } = null!;

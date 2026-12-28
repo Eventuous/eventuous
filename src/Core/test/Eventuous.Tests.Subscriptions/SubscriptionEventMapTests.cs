@@ -12,6 +12,11 @@ using Eventuous.Subscriptions.Registrations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
+// The types are internal, as the generated context converters need access to them
+// ReSharper disable MemberCanBePrivate.Global
+// ReSharper disable NotAccessedPositionalProperty.Global
+// ReSharper disable AccessToDisposedClosure
+
 namespace Eventuous.Tests.Subscriptions;
 
 public class SubscriptionEventMapTests {
@@ -215,8 +220,8 @@ public class SubscriptionEventMapTests {
     }
 
     /// <summary>
-    /// The filter before the partitions also acknowledges events, but only the ones that already have a result. A conversion
-    /// runs before the handlers, so until it fails there is none, and after that the result is the failure.
+    /// The filters before the partitions get the control back while the event is still being converted, or after it failed.
+    /// They must not acknowledge it in either case.
     /// </summary>
     [Test]
     [Arguments(false)]
@@ -225,7 +230,7 @@ public class SubscriptionEventMapTests {
         using var fail = new ManualResetEventSlim(returnAfterFailure);
 
         var converting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var returned   = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var returned   = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var dropped    = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var handler    = new Recorder();
         var store      = new NoOpCheckpointStore();
@@ -263,7 +268,7 @@ public class SubscriptionEventMapTests {
             fail.Set();
         }
 
-        await returned.Task.WaitAsync(Timeout, cancellationToken);
+        await Assert.That(await returned.Task.WaitAsync(Timeout * 2, cancellationToken)).IsTrue();
         var exception = await dropped.Task.WaitAsync(Timeout, cancellationToken);
         await subscription.Unsubscribe(_ => { }, cancellationToken);
 
@@ -276,9 +281,9 @@ public class SubscriptionEventMapTests {
         async Task ReturnFromPartition(IMessageConsumeContext context) {
             if (context.GlobalPosition != 0) return;
 
-            await converting.Task.WaitAsync(Timeout);
-            if (returnAfterFailure) await Wait.Until(context.HasFailed, Timeout);
-            returned.TrySetResult();
+            await converting.Task.WaitAsync(Timeout, cancellationToken);
+            // Checked by the test, as an exception here would only fail the subscription
+            returned.TrySetResult(!returnAfterFailure || await Wait.Until(context.HasFailed, Timeout));
         }
     }
 

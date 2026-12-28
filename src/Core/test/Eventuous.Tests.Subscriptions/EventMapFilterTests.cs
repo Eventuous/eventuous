@@ -3,6 +3,8 @@ using Eventuous.Subscriptions.Context;
 using Eventuous.Subscriptions.Filters;
 using Microsoft.Extensions.Logging.Abstractions;
 
+// ReSharper disable NotAccessedPositionalProperty.Local
+
 namespace Eventuous.Tests.Subscriptions;
 
 public class EventMapFilterTests {

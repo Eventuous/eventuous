@@ -5,6 +5,9 @@ using Eventuous.Subscriptions.Registrations;
 using Eventuous.TestHelpers.TUnit;
 using Microsoft.Extensions.DependencyInjection;
 
+// The types are internal, as the generated context converters need access to them
+// ReSharper disable MemberCanBePrivate.Global
+
 namespace Eventuous.Tests.Azure.Storage.Blobs;
 
 /// <summary>

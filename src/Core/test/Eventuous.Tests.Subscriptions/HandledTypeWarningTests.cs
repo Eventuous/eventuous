@@ -10,6 +10,10 @@ using Eventuous.TestHelpers.TUnit;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
+// ReSharper disable AccessToDisposedClosure
+// ReSharper disable ClassNeverInstantiated.Local
+// ReSharper disable NotAccessedPositionalProperty.Local
+
 namespace Eventuous.Tests.Subscriptions;
 
 /// <summary>

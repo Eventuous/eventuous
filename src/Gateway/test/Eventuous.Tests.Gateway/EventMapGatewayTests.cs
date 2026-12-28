@@ -9,6 +9,11 @@ using Eventuous.Subscriptions.Registrations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
+// The types are internal, as the generated context converters need access to them
+// ReSharper disable MemberCanBePrivate.Global
+// ReSharper disable NotAccessedPositionalProperty.Global
+// ReSharper disable ClassNeverInstantiated.Local
+
 namespace Eventuous.Tests.Gateway;
 
 /// <summary>
