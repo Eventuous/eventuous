@@ -7,7 +7,6 @@ using System.Text;
 namespace Eventuous.Subscriptions;
 
 using Context;
-using Diagnostics;
 using Logging;
 
 /// <summary>
@@ -32,9 +31,7 @@ public abstract class EventHandler(ITypeMapper? mapper = null) : BaseEventHandle
             throw new ArgumentException($"Type {typeof(T).Name} already has a handler");
         }
 
-        if (!_typeMapper.TryGetTypeName<T>(out _)) {
-            SubscriptionsEventSource.Log.MessageTypeNotRegistered<T>();
-        }
+        CheckHandledType<T>(_typeMapper);
 
         return;
 

@@ -8,8 +8,6 @@ using Eventuous.Subscriptions.Context;
 using Eventuous.Subscriptions.Logging;
 using System.Text.Json;
 
-using static Eventuous.Subscriptions.Diagnostics.SubscriptionsEventSource;
-
 namespace Eventuous.Azure.Storage.Blobs;
 
 /// <summary>
@@ -101,9 +99,7 @@ public class BlobStorageProjector<T> : BaseEventHandler where T : class, new() {
             throw new ArgumentException($"Type {typeof(TEvent).Name} already has a handler");
         }
 
-        if (!_map.TryGetTypeName<TEvent>(out _)) {
-            Log.MessageTypeNotRegistered<TEvent>();
-        }
+        CheckHandledType<TEvent>(_map);
     }
 
     /// <summary>Handles incoming event by dispatching to registered handler.</summary>
