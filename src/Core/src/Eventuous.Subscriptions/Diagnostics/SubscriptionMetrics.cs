@@ -127,8 +127,8 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
                 if (collection < publishedCollection) return;
 
                 // Subscriptions that could not be read this time keep their last known tail — unless their
-                // measure returned Invalid, the single-active gate's inactivity signal on demotion, which
-                // evicts the reading so a demoted instance stops emitting a frozen series.
+                // measure signalled group inactivity (null subscription ID from the single-active gate),
+                // which evicts the reading so a demoted instance stops emitting a frozen series.
                 foreach (var (id, entry) in streams) {
                     if (!invalidated.Contains(entry.Measure)) observed.TryAdd(id, entry);
                 }
@@ -172,12 +172,16 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
 
                 var endOfStream = t.IsCompletedSuccessfully ? t.Result : t.NoContext().GetAwaiter().GetResult();
 
-                // A measure's own Invalid is a deliberate inactivity signal, not a read failure: the
-                // reading is evicted rather than kept. Read errors land in the catch and keep last-known.
-                if (endOfStream == EndOfStream.Invalid) invalidated.Add(getEndOfStream);
+                // The single-active gate signals inactivity with a null subscription ID; that evicts
+                // the cached tail. Provider read failures return Invalid ("error") or throw; both
+                // preserve the last-known tail so a transient failure doesn't blank the series.
+                if (string.IsNullOrEmpty(endOfStream.SubscriptionId)) {
+                    invalidated.Add(getEndOfStream);
 
-                // Custom measures can return a default value, which has no subscription ID.
-                return string.IsNullOrEmpty(endOfStream.SubscriptionId) ? EndOfStream.Invalid : endOfStream;
+                    return EndOfStream.Invalid;
+                }
+
+                return endOfStream == EndOfStream.Invalid ? EndOfStream.Invalid : endOfStream;
             } catch (Exception e) {
                 Log.MetricCollectionFailed("Subscription Gap", e);
 

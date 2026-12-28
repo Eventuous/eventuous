@@ -56,7 +56,7 @@ public class SingleActiveRegistrationTests {
         var group   = sp.GetRequiredKeyedService<SingleActiveGroup>("group");
         var measure = sp.GetServices<GetSubscriptionEndOfStream>().Single();
 
-        (await measure(CancellationToken.None)).ShouldBe(EndOfStream.Invalid);
+        (await measure(CancellationToken.None)).ShouldBe(default(EndOfStream));
 
         group.MarkActive();
 
@@ -66,7 +66,7 @@ public class SingleActiveRegistrationTests {
 
         group.MarkInactive();
 
-        (await measure(CancellationToken.None)).ShouldBe(EndOfStream.Invalid);
+        (await measure(CancellationToken.None)).ShouldBe(default(EndOfStream));
     }
 
     [Test]

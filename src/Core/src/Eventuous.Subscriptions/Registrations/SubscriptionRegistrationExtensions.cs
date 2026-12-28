@@ -135,7 +135,10 @@ public static class SubscriptionRegistrationExtensions {
         static GetSubscriptionEndOfStream GateMeasureOnActiveGroup(IServiceProvider sp, GetSubscriptionEndOfStream measure, string groupName) {
             var group = sp.GetRequiredKeyedService<SingleActiveGroup>(groupName);
 
-            return ct => group.IsActive ? measure(ct) : ValueTask.FromResult(EndOfStream.Invalid);
+            // default(EndOfStream) has a null subscription ID, which SubscriptionMetrics.ReadEndOfStream
+            // recognises as the inactivity signal. EndOfStream.Invalid is reserved for provider read
+            // failures so those preserve the last-known tail instead of evicting it.
+            return ct => group.IsActive ? measure(ct) : ValueTask.FromResult(default(EndOfStream));
         }
     }
 
