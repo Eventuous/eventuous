@@ -131,7 +131,7 @@ The subscription doesn't start if its type mapper doesn't have the names of the 
 AccountEvents.Map.RegisterTypes(TypeMap.Instance);
 ```
 
-If the serializer of the subscription uses another type mapper, register the names there, also with `AddPersistence`. A custom serializer isn't checked.
+If the serializer of the subscription uses another type mapper, register the names there, also with `AddPersistence`. The check is skipped only for a custom serializer that doesn't implement `IUseTypeMapper`.
 
 ## Use several stores
 

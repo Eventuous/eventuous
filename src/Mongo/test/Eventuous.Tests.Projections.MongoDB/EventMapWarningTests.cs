@@ -25,10 +25,14 @@ public class EventMapWarningTests {
 
         await using var provider = new ServiceCollection().BuildServiceProvider();
 
+        // The client connects on first use
+        using var client   = new MongoClient("mongodb://localhost");
+        var       database = client.GetDatabase("none");
+
         var map = EventMap.Create(x => x.Read<StoredForWarning, DomainForWarning>("stored-for-warning", _ => new()));
 
         var mapped = new Builder("mapped");
-        mapped.UseEventMap(map).AddEventHandler(_ => new Projector<DomainForWarning>()).AddEventHandler(_ => new Projector<StoredForWarning>());
+        mapped.UseEventMap(map).AddEventHandler(_ => new Projector<DomainForWarning>(database)).AddEventHandler(_ => new Projector<StoredForWarning>(database));
         mapped.Resolve(provider);
 
         // The listener gets events of other tests too
@@ -37,7 +41,7 @@ public class EventMapWarningTests {
         warnings.Clear();
 
         var unmapped = new Builder("unmapped");
-        unmapped.AddEventHandler(_ => new Projector<DomainForWarning>());
+        unmapped.AddEventHandler(_ => new Projector<DomainForWarning>(database));
         unmapped.Resolve(provider);
 
         await Assert.That(warnings.Where(IsOurs)).IsEquivalentTo([(2, nameof(DomainForWarning))]);
@@ -54,8 +58,7 @@ public class EventMapWarningTests {
     record WarningDocument(string Id) : ProjectedDocument(Id);
 
     sealed class Projector<T> : MongoProjector<WarningDocument> where T : class {
-        // The client connects on first use
-        public Projector() : base(new MongoClient("mongodb://localhost").GetDatabase("none"), null, new TypeMapper())
+        public Projector(IMongoDatabase database) : base(database, null, new TypeMapper())
             => On<T>(_ => NoOp);
     }
 
