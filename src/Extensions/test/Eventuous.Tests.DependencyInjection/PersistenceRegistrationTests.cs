@@ -624,6 +624,7 @@ public class PersistenceRegistrationTests {
                 SynchronizationContext.SetSynchronizationContext(new BlockedContext());
 
                 try {
+                    // ReSharper disable once AccessToDisposedClosure
                     resolved.SetResult(provider.GetRequiredService<IEventStore>());
                 } catch (Exception e) {
                     resolved.SetException(e);
@@ -1270,11 +1271,13 @@ public class PersistenceRegistrationTests {
         public void Deposit(decimal amount) => Apply(new Deposited(new(amount)));
     }
 
+    // ReSharper disable once ClassNeverInstantiated.Local
     record OtherId(string Value) : Id(Value);
 
     class Tenant;
 
     class TenantSerializer(Tenant tenant) : AsyncDisposableSerializer {
+        // ReSharper disable once UnusedMember.Local
         public Tenant Tenant { get; } = tenant;
     }
 
@@ -1288,6 +1291,7 @@ public class PersistenceRegistrationTests {
     }
 
     class AsyncDisposableSerializer : IEventSerializer, IAsyncDisposable {
+        // ReSharper disable once UnusedMember.Local
         public string ContentType => "none";
 
         public DeserializationResult DeserializeEvent(ReadOnlySpan<byte> data, string eventType, string contentType) => throw new NotSupportedException();
@@ -1297,9 +1301,11 @@ public class PersistenceRegistrationTests {
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    record Credited(decimal Amount);
+    // ReSharper disable once ClassNeverInstantiated.Local
+    record Credited;
 
-    record Debited(decimal Amount);
+    // ReSharper disable once ClassNeverInstantiated.Local
+    record Debited;
 
     record LedgerState : State<LedgerState> {
         public LedgerState() {

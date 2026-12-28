@@ -179,8 +179,8 @@ static class StreamResolver {
          ?? writerEntry
          ?? throw new PersistenceConfigurationException($"No event reader or writer is supplied for {coveredType.FullName}, which has persistence declarations");
 
-        StoreEntry? GetBoundEntry(object? endpoint, string role) {
-            return endpoint switch {
+        StoreEntry? GetBoundEntry(object? endpoint, string role)
+            => endpoint switch {
                 null                    => null,
                 IPersistenceBound bound => bound.Entry,
                 _ => throw new PersistenceConfigurationException(
@@ -188,7 +188,6 @@ static class StreamResolver {
                   + $"Bind it using {nameof(PersistenceBindingExtensions.WithPersistence)}"
                 )
             };
-        }
     }
 
     static PersistenceCatalog? GetCatalog(PersistenceCatalog? current, IEventReader? reader, IEventWriter? writer, Type? stateType) {

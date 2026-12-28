@@ -23,6 +23,7 @@ public class RedisStore : IEventReader, IEventWriter {
     readonly IEventSerializer    _serializer;
     readonly IMetadataSerializer _metaSerializer;
 
+    // ReSharper disable once ConvertToPrimaryConstructor
     public RedisStore(
             GetRedisDatabase getDatabase,
             // ReSharper disable once UnusedParameter.Local

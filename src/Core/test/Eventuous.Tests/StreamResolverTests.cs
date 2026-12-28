@@ -567,6 +567,7 @@ public class StreamResolverTests {
 
     record OtherId(string Value) : Id(Value);
 
+    // ReSharper disable once ClassNeverInstantiated.Local
     record AccountLimitsState : State<AccountLimitsState>;
 
     class RecordingStore : IEventStore {

@@ -67,6 +67,7 @@ public class TypeRegistrationTests {
 
     record First;
 
+    // ReSharper disable once ClassNeverInstantiated.Local
     record Second;
 }
 

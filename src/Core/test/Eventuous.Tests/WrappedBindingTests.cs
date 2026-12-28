@@ -132,7 +132,8 @@ public class WrappedBindingTests {
             Wrapper.Tiered        => new TieredEventStore(_hot.WithPersistence(Catalog, key), _archive),
             Wrapper.TieredArchive => new TieredEventStore(_hot, _archive.WithPersistence(Catalog, key)),
             Wrapper.Traced        => new TracedEventStore(_hot.WithPersistence(Catalog, key)),
-            _                     => new TracedEventStore(new TieredEventStore(_hot.WithPersistence(Catalog, key), _archive)),
+            Wrapper.TracedTiered  => new TracedEventStore(new TieredEventStore(_hot.WithPersistence(Catalog, key), _archive)),
+            _                     => throw new ArgumentOutOfRangeException(nameof(wrapper), wrapper, null),
         };
 
     static async Task AssertRejected(Func<Task> action)

@@ -28,5 +28,6 @@ public class CollectionArgumentTests {
         await Assert.That(exception!.ParamName).IsEqualTo("ids");
     }
 
+    // ReSharper disable once ClassNeverInstantiated.Local
     record TestDocument(string Id) : Document(Id);
 }
