@@ -58,7 +58,7 @@ public class SingleActiveHostedServiceTests {
 
         await service.StartAsync(CancellationToken.None);
 
-        await WaitFor(() => sub.SubscribeCalls == 1, "subscription should be started once the lease is acquired");
+        await WaitFor(() => sub.Subscribed.Task.IsCompleted, "subscription should be started once the lease is acquired");
         health.Healthy.ShouldContain("sub1");
 
         await service.StopAsync(CancellationToken.None);
@@ -414,7 +414,7 @@ public class SingleActiveHostedServiceTests {
         var service = CreateService(group, sp);
 
         await service.StartAsync(CancellationToken.None);
-        await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
+        await WaitFor(() => sub.Subscribed.Task.IsCompleted, "subscription started");
 
         sub.Terminate();
 
@@ -440,7 +440,7 @@ public class SingleActiveHostedServiceTests {
 
         await service.StartAsync(CancellationToken.None);
 
-        await WaitFor(() => subA.SubscribeCalls == 1, "first subscription started");
+        await WaitFor(() => subA.Subscribed.Task.IsCompleted, "first subscription started");
         await WaitFor(() => subB.SubscribeCalls == 1, "second subscription is connecting");
 
         // subA drops terminally while subB is still inside its Subscribe call.
@@ -552,6 +552,10 @@ public class SingleActiveHostedServiceTests {
         public int FailNextSubscribes;
         public bool AlwaysFail;
 
+        // Completes after onSubscribed returns, so _onDropped is stored and the health report is in.
+        // SubscribeCalls alone is not a readiness signal — it increments before either happens.
+        public TaskCompletionSource Subscribed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         OnDropped? _onDropped;
 
         public void Terminate() => _onDropped?.Invoke(SubscriptionId, DropReason.Terminal, new InvalidOperationException("terminal failure"));
@@ -567,6 +571,7 @@ public class SingleActiveHostedServiceTests {
             if (shouldFail) throw new InvalidOperationException("initial connect failed");
 
             onSubscribed(SubscriptionId);
+            Subscribed.TrySetResult();
 
             return default;
         }
