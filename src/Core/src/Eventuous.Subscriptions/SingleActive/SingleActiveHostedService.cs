@@ -164,9 +164,14 @@ public class SingleActiveHostedService : IHostedService {
     // or a subscription terminates on its own. Tracks the latest lease in _currentLease so teardown
     // releases its current store token (e.g. a blob lease id), even when this exits by throwing.
     async Task<GroupEnd> HoldGroup(Task startup, Task terminal, ILeaseProvider leaseProvider, SingleActiveIntervals intervals, CancellationToken ct) {
-        // Renew while the group is still coming up.
-        if (!await RenewWhile(startup, leaseProvider, intervals.RenewInterval, ct).NoContext()) {
-            return GroupEnd.LeaseLostDuringStartup;
+        // Renew while the group is still coming up, watching for a terminal failure alongside startup:
+        // a subscription that drops terminally mid-startup must stop the rest from starting, so the
+        // in-flight Subscribe is cancelled via activeCts during teardown rather than left connecting.
+        while (!startup.IsCompleted) {
+            if (terminal.IsCompleted) return GroupEnd.Terminated;
+
+            if (!await RenewOnce(leaseProvider, intervals.RenewInterval, ct).NoContext())
+                return GroupEnd.LeaseLostDuringStartup;
         }
 
         // A startup that failed must surface here — holding the lease with nothing running would strand

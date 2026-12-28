@@ -426,6 +426,33 @@ public class SingleActiveHostedServiceTests {
     }
 
     [Test]
+    public async Task Terminal_failure_during_startup_cancels_the_in_flight_connect() {
+        var group = new SingleActiveGroup("test");
+        var subA  = new FakeSubscription("subA");
+        var subB  = new GatedSubscription("subB");
+        var store = new FakeLeaseProvider();
+
+        group.AddResolver(_ => subA);
+        group.AddResolver(_ => subB);
+
+        using var sp = BuildProvider(store);
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+
+        await WaitFor(() => subA.SubscribeCalls == 1, "first subscription started");
+        await WaitFor(() => subB.SubscribeCalls == 1, "second subscription is connecting");
+
+        // subA drops terminally while subB is still inside its Subscribe call.
+        subA.Terminate();
+
+        await WaitFor(() => subB.SawCancellation, "a terminal failure mid-startup cancels the in-progress connect");
+        subB.Completed.ShouldBeFalse("the gated subscription must not complete after a terminal failure");
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
     public async Task Released_lease_is_taken_over_by_another_instance() {
         var groupA = new SingleActiveGroup("test");
         var groupB = new SingleActiveGroup("test");
