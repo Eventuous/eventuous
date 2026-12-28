@@ -9,6 +9,7 @@
     <ItemGroup>
         <InternalsVisibleTo Include="Eventuous.Persistence"/>
         <InternalsVisibleTo Include="Eventuous.Serialization.Json.Dynamic"/>
+        <InternalsVisibleTo Include="Eventuous.Subscriptions"/>
         <InternalsVisibleTo Include="Eventuous.Extensions.DependencyInjection"/>
     </ItemGroup>
 </Project>

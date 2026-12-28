@@ -121,6 +121,11 @@ public sealed class EventMap {
     internal IEnumerable<Type> StoredTypes => _readers.Keys;
 
     /// <summary>
+    /// Rules to read stored contracts, by the stored type.
+    /// </summary>
+    internal IReadOnlyDictionary<Type, Reader> Readers => _readers;
+
+    /// <summary>
     /// Registers either the contracts that have a name in the map, or the ones that get it elsewhere. Another map can be the one
     /// that names them, so with several maps, the named contracts of all the maps go first.
     /// </summary>
@@ -137,11 +142,17 @@ public sealed class EventMap {
         }
     }
 
-    static void Verify(ITypeMapper typeMapper, Type storedType, string? name) {
-        if (typeMapper.TryGetTypeName(storedType, out var registeredName)
+    /// <summary>
+    /// Checks if the type mapper knows the stored contract in both directions, by the given name or by any name if it's null.
+    /// </summary>
+    internal static bool IsRegistered(ITypeMapper typeMapper, Type storedType, string? name)
+        => typeMapper.TryGetTypeName(storedType, out var registeredName)
          && (name == null || name == registeredName)
          && typeMapper.TryGetType(registeredName, out var registeredType)
-         && registeredType == storedType) return;
+         && registeredType == storedType;
+
+    static void Verify(ITypeMapper typeMapper, Type storedType, string? name) {
+        if (IsRegistered(typeMapper, storedType, name)) return;
 
         var expected = name == null ? "a name" : $"the name {name}";
 
