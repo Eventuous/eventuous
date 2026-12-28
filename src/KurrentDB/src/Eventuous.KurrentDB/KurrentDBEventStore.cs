@@ -475,7 +475,7 @@ public partial class KurrentDBEventStore : IEventStore {
             }
 
             throw new StreamNotFound(stream);
-        } catch (Exception ex) when (ex is not WrongExpectedVersionException && cancellationToken.IsCancellationRequested) {
+        } catch (Exception ex) when (!IsVersionConflict(ex) && cancellationToken.IsCancellationRequested) {
             // The client reports a cancelled call as RpcException or AggregateException, depending on the call type
             if (ex is OperationCanceledException) throw;
 
@@ -488,9 +488,12 @@ public partial class KurrentDBEventStore : IEventStore {
 #pragma warning restore CA2254
             var exception = getException(stream, ex);
 
-            throw ex is WrongExpectedVersionException ? new OptimisticConcurrencyException(new StreamName(stream), ex) : exception;
+            throw IsVersionConflict(ex) ? new OptimisticConcurrencyException(new StreamName(stream), ex) : exception;
         }
     }
+
+    // AppendRecords reports a failed version check with its own exception type
+    static bool IsVersionConflict(Exception exception) => exception is WrongExpectedVersionException or AppendConsistencyViolationException;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static StreamState ToStreamState(ExpectedStreamVersion version)

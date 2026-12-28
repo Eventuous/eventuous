@@ -83,8 +83,7 @@ public abstract class StoreTruncateTests<T> where T : StoreFixtureBase {
         await _fixture.EventStore.TruncateStream(stream, new(EventCount), ExpectedStreamVersion.Any, cancellationToken);
         await _fixture.EventStore.TruncateStream(stream, new(EventCount), new(EventCount - 1), cancellationToken);
 
-        // The exception type differs between stores
-        await Assert.That(() => _fixture.EventStore.TruncateStream(stream, new(EventCount), new(1), cancellationToken)).Throws<Exception>();
+        await Assert.That(() => _fixture.EventStore.TruncateStream(stream, new(EventCount), new(1), cancellationToken)).Throws<OptimisticConcurrencyException>();
     }
 
     const int EventCount = 5;
