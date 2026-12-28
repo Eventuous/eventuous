@@ -486,9 +486,10 @@ public partial class KurrentDBEventStore : IEventStore {
 #pragma warning disable CA2254
             _logger.LogWarning(ex, message, args);
 #pragma warning restore CA2254
-            var exception = getException(stream, ex);
+            // Checked first, as getException can log an error, and a conflict isn't one
+            if (IsVersionConflict(ex)) throw new OptimisticConcurrencyException(new StreamName(stream), ex);
 
-            throw IsVersionConflict(ex) ? new OptimisticConcurrencyException(new StreamName(stream), ex) : exception;
+            throw getException(stream, ex);
         }
     }
 
