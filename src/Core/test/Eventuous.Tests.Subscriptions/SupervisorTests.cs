@@ -483,7 +483,11 @@ public class SupervisorTests {
 
         drops.ShouldNotContain(DropReason.SubscriptionError, "Terminal replaces SubscriptionError for the terminal path only");
 
-        // The dead run is retired, so a retry can start a fresh one.
+        // Terminal is reported before RetireSession runs in the supervisor's finally — wait for the session
+        // to actually retire, or the retry hits "already running" against the dying session.
+        (await Wait.Until(() => !subscription.IsRunning, TimeSpan.FromSeconds(5)))
+            .ShouldBeTrue("the terminal failure retires the session");
+
         await subscription.Subscribe(_ => { }, (_, _, _) => { }, ct);
         subscription.IsRunning.ShouldBeTrue();
 
