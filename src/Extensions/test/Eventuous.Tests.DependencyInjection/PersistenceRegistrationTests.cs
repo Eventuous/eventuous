@@ -751,10 +751,10 @@ public class PersistenceRegistrationTests {
         ICommandService<AccountState> service = byInterface
             ? provider.GetRequiredService<ICommandService<AccountState>>()
             : provider.GetRequiredService<ResolverOnlyService>();
-        var result = await service.Handle(new Deposit(Id, 10), default);
+        var exception = await Should.ThrowAsync<PersistenceConfigurationException>(() => service.Handle(new Deposit(Id, 10), default));
 
         // Without the catalog, the service would report that there is none
-        result.Exception.ShouldBeOfType<PersistenceConfigurationException>().Message.ShouldContain("is not bound to the persistence catalog");
+        exception.Message.ShouldContain("is not bound to the persistence catalog");
         (await raw.StreamExists(Stream, default)).ShouldBeFalse();
     }
 
