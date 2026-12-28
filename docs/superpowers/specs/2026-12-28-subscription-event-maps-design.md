@@ -41,15 +41,18 @@ services.AddSubscription<AllStreamSubscription, AllStreamSubscriptionOptions>(
 
 ```csharp
 accountEvents.RegisterTypes(TypeMap.Instance);
+paymentEvents.RegisterTypes(TypeMap.Instance);
 ```
+
+A subscription whose serializer has its own type mapper needs the names in that mapper instead, also when
+`AddPersistence` is used.
 
 ## Approaches
 
 * **A. Convert right before the consumer (chosen).** One place for all providers and custom consumers, one
-  conversion per event, and failures follow the subscription's policy. Custom filters see stored contracts.
+  conversion per event, and a failure is recorded as a handling failure. Custom filters see stored contracts.
 * **B. Convert during deserialization.** Filters would see domain events. But without `ThrowOnError`, errors there
-  turn into an empty message, which is recorded as ignored. With A, the event is also skipped in that mode, but it
-  is recorded as a handling failure, in logs, traces and for transports with their own failure handler.
+  turn into an empty message, which is recorded as ignored, so the failure isn't visible as one.
 * **C. Convert around each handler.** Allows mapped and unmapped handlers together, but repeats conversions and
   makes it hard to tell what a handler gets.
 
@@ -67,9 +70,10 @@ contract. In a gateway with a map, `OriginalMessage` is the domain event and `Or
 name.
 
 **Failures.** The filter catches `EventMappingException` from the conversion, records it once with `Nack` on the
-original context and returns without calling the consumer. It doesn't settle the message with the transport. The rest
-is what happens to a failed handler today. For subscriptions with a checkpoint, `ThrowOnError` stops the run without
-moving the checkpoint past the event, and otherwise the event is skipped.
+original context and returns without calling the consumer. It doesn't settle the message with the transport. From there
+each provider does what it does for a failed handler today, which differs between providers. For subscriptions with a
+checkpoint, `ThrowOnError` stops the run without moving the checkpoint past the event, and otherwise the event is
+skipped.
 
 **Several maps.** The maps act as one lookup by stored type, and the result is never converted again. `UseEventMap`
 throws if another map already reads the same stored type, unless neither rule has a converter. `Read<T, T>` with a
@@ -77,22 +81,29 @@ converter counts as a conversion. Adding the same map instance again has no effe
 
 **Names.** `UseEventMap` registers nothing. The default type mapper is shared by the whole process, so registering a
 name there could make another subscription start receiving events that it ignores today. A missing name would silently
-skip events, so there is a check: when a subscription with maps starts, before it connects, all stored contracts of
-its maps must be known to the type mapper of the serializer it uses. Otherwise starting fails with a message that
-names the type and suggests `RegisterTypes`. The check uses the serializer instance the subscription holds. It runs
+skip events, so there is a check when a subscription with maps starts, before it connects. For each stored contract,
+the type mapper of the serializer must give the name declared in the map, or any name if the map declares none, and
+that name must lead back to the same type. `EventMap` already checks read-only mappers this way. The check never
+changes the mapper. If it fails, starting fails with a message that names the type and suggests `RegisterTypes`. The
+subscription isn't left running, and can be started again after the names are registered.
+
+The check uses the serializer instance the subscription holds. It runs
 after `AddPersistence` has registered its names, as that happens in an earlier phase of host startup. A custom
 serializer that doesn't expose its mapper is not checked, and this is documented on `UseEventMap`.
 
 **Warnings from `On<T>`.** `EventHandler`, `MongoProjector` and `BlobStorageProjector` warn in `On<T>` when `T` has no
 registered name. While the builder creates the handlers of a subscription with maps, it makes these maps visible to
-`On<T>` on the same thread, and restores the previous value afterwards. With maps visible, `On<T>`:
+`On<T>` on the same thread, and restores the previous value afterwards, also after an exception. A subscription without
+maps hides the ones of an outer subscription in the same way, as creating a handler can create another subscription.
+With maps visible, `On<T>`:
 
 * doesn't warn about an unregistered name if a map produces `T`;
 * warns if a map converts `T` to another type and no map produces `T`, as the handler can never be called.
 
-This covers wrapped and composed handlers. A handler instance created before the subscription is built, or shared
-with another subscription, may still give the old warning, which is harmless. Without maps nothing changes, including
-when the warning is given.
+This covers wrapped and composed handlers. A handler instance gives its warnings once, for the subscription that
+created it. So an instance created earlier may still warn about a mapped type, and one shared by a mapped and an
+unmapped subscription may miss a warning for the other one. Only the log is affected. Otherwise nothing changes
+without maps, including when the warning is given.
 
 **Analyzer.** `EVTC001` accepts `On<Deposited>` in an event handler when the same project has a map that produces
 `Deposited` and calls `UseEventMap`. This is an approximation, as it doesn't check that this subscription uses this
@@ -104,7 +115,8 @@ in its `.editorconfig`.
 
 * The same stream in a mapped and an unmapped subscription: domain events in one, stored contracts in the other,
   also when `AddPersistence` declares the map.
-* An unmapped subscription still ignores an event with an unknown name after `UseEventMap` is added to another one.
+* An unmapped subscription still ignores an event with an unknown name when another subscription maps it, using a
+  serializer with its own type mapper.
 * Old and current versions reach the same handler; events without a rule pass through.
 * A custom consumer and a typed handler get the same converted instance; an earlier filter and the partition key
   function get the stored contract. The message type, ID, metadata and positions are kept.
@@ -112,11 +124,14 @@ in its `.editorconfig`.
   context, no handler called, and the checkpoint stays or advances as described.
 * Several maps, the same map twice, conflicting maps, shared rules without a converter, and `V1 -> V2` with `V2 -> D`.
 * Startup without the names, with names from `AddPersistence` in both registration orders, with `RegisterTypes`, and
-  with a serializer that has its own mapper.
+  with a serializer that has its own mapper. A mapper with another name for the type, and one that knows it in one
+  direction only. After a failed start the subscription isn't running, didn't connect, and starts once the names are
+  registered.
 * A gateway that doesn't await the producer: no early acknowledgement, and both producer callbacks settle the original
   context.
 * Partition tags in traces, compared with the same subscription without a map.
-* Warnings for the three handler types, with composition and with tracing on and off, and for a nested resolution.
+* Warnings for the three handler types, with composition and with tracing on and off, and for nested mapped and
+  unmapped subscriptions, including a handler factory that throws.
 * The analyzer with a map and `UseEventMap`, with a map only, and with handlers in a separate project.
 
 ## Left to the implementer
