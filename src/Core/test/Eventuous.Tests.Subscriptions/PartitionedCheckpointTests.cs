@@ -122,6 +122,31 @@ public class PartitionedCheckpointTests {
     }
 
     /// <summary>
+    /// The filter only stops when it's cancelled, so the failure must be reported without waiting for it.
+    /// </summary>
+    [Test]
+    public async Task HandlerFailureInPartitionStopsFilter(CancellationToken ct) {
+        var filter  = new WaitForCancellationFilter();
+        var handler = new FailFirstEventOnceHandler();
+        handler.FailFirst.SetResult();
+
+        var pipe = new ConsumePipe()
+            .AddDefaultConsumer(handler)
+            .AddFilterFirst(new PartitioningFilter(2, ctx => ctx.GlobalPosition.ToString(), uint.Parse))
+            .AddFilterFirst(filter);
+
+        var subscription = new TwoEventsSubscription(new NoOpCheckpointStore(), pipe);
+        await subscription.Subscribe(_ => { }, (_, _, _) => { }, ct);
+
+        var cancelled = await Wait.Until(() => filter.Cancelled, TimeSpan.FromSeconds(5));
+        filter.Release.SetResult();
+        await subscription.Unsubscribe(_ => { }, ct);
+        await subscription.DisposeAsync();
+
+        await Assert.That(cancelled).IsTrue();
+    }
+
+    /// <summary>
     /// The first event never gets to a partition, but the checkpoint must not wait for it.
     /// </summary>
     [Test]
@@ -197,6 +222,21 @@ public class PartitionedCheckpointTests {
             await Wait.Until(() => handler.FirstStarted, Timeout);
 
             throw new InvalidOperationException("Simulated failure of the filter");
+        }
+    }
+
+    sealed class WaitForCancellationFilter : ConsumeFilter<AsyncConsumeContext> {
+        public bool Cancelled { get; private set; }
+
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async ValueTask Send(AsyncConsumeContext context, LinkedListNode<IConsumeFilter>? next) {
+            await next!.Value.Send(context, next.Next);
+
+            if (context.GlobalPosition != 0 || Cancelled) return;
+
+            var cancelled = Task.Delay(System.Threading.Timeout.Infinite, context.CancellationToken);
+            Cancelled = await Task.WhenAny(cancelled, Release.Task) == cancelled;
         }
     }
 

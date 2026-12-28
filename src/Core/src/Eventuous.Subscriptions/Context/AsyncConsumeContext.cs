@@ -49,15 +49,26 @@ public class AsyncConsumeContext : WrappedConsumeContext {
     public ValueTask Fail(Exception exception) => _fail(this, exception);
 
     // Several async filters can queue the same message, such as the default one and a partition, and their workers finish in
-    // any order. The message is settled once: by a worker that couldn't get it through the pipe, or by the last one.
+    // any order. The message is settled once: by the first worker that knows about a failure, or by the last one.
     int           _workers;
+    int           _lastTicket;
     int           _settled;
     LinkedSource? _linkedSources;
 
     /// <returns>True for the first caller only, which decides what happens to the message.</returns>
     internal bool TrySettle() => Interlocked.Exchange(ref _settled, 1) == 0;
 
-    internal void AddWorker() => Interlocked.Increment(ref _workers);
+    /// <returns>Ticket of the worker</returns>
+    internal int AddWorker() {
+        Interlocked.Increment(ref _workers);
+
+        return Interlocked.Increment(ref _lastTicket);
+    }
+
+    /// <summary>
+    /// The message wasn't queued again after this worker got it, so no other worker is changing the handling results.
+    /// </summary>
+    internal bool IsLastQueued(int ticket) => Volatile.Read(ref _lastTicket) == ticket;
 
     /// <returns>True if no other worker has the message, so its handling results are final.</returns>
     internal bool RemoveWorker() => Interlocked.Decrement(ref _workers) == 0;

@@ -49,8 +49,11 @@ public sealed class AsyncHandlingFilter : ConsumeFilter<AsyncConsumeContext>, IA
             else activity?.SetActivityStatus(ActivityStatus.Error(e));
         }
 
-        // Another async filter, such as a partition, can have queued the message again. Its handling results are only final
-        // when all the workers are done.
+        // A failure is final, so it doesn't wait for the other workers either
+        if (ctx.IsLastQueued(workerTask.Ticket) && ctx.HasFailed() && ctx.TrySettle()) await Settle(ctx, activity).NoContext();
+
+        // Another async filter, such as a partition, can have queued the message again. It's only handled successfully when
+        // all the workers are done.
         if (!ctx.RemoveWorker()) return;
 
         try {
@@ -106,11 +109,11 @@ public sealed class AsyncHandlingFilter : ConsumeFilter<AsyncConsumeContext>, IA
         if (next == null) throw new InvalidOperationException("Concurrent context must have a next filer");
 
         // Before queueing, as the worker can be done with the message before the write returns
-        context.AddWorker();
+        var ticket = context.AddWorker();
         var queued = false;
 
         try {
-            queued = await _worker.Write(new(context, next), context.CancellationToken).NoContext();
+            queued = await _worker.Write(new(context, next, ticket), context.CancellationToken).NoContext();
 
             // Refused means the worker is stopping — logged so a message vanishing between the pipe and a
             // handler isn't silent.
@@ -121,7 +124,7 @@ public sealed class AsyncHandlingFilter : ConsumeFilter<AsyncConsumeContext>, IA
         }
     }
 
-    readonly record struct WorkerTask(AsyncConsumeContext Context, LinkedListNode<IConsumeFilter> Filter);
+    readonly record struct WorkerTask(AsyncConsumeContext Context, LinkedListNode<IConsumeFilter> Filter, int Ticket);
 
     public ValueTask DisposeAsync() {
         // Logger.Configure(_subscriptionId, _loggerFactory);
