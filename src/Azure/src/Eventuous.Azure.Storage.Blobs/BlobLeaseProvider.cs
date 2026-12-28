@@ -5,34 +5,34 @@ using System.Globalization;
 using Azure;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
-using Eventuous.Subscriptions.Leasing;
+using Eventuous.Subscriptions.SingleActive;
 
 namespace Eventuous.Azure.Storage.Blobs;
 
 /// <summary>
-/// An <see cref="ILeaseStore"/> over Azure Blob Storage's native blob leases: one blob per lease,
+/// An <see cref="ILeaseProvider"/> over Azure Blob Storage's native blob leases: one blob per lease,
 /// the native lease id as the holder token. The server owns mutual exclusion and the expiry, so
 /// client clock skew cannot cause an early takeover; deadlines come from the response's server
 /// time (<c>Date</c> header) plus the acquisition period, which is recorded in the blob content at
 /// acquire and read back at renew. Native fixed leases only exist in the 15–60 s range, so the ttl
 /// is clamped into it. The container must exist.
 /// </summary>
-public class BlobLeaseStore : ILeaseStore {
+public class BlobLeaseProvider : ILeaseProvider {
     const int MinLeaseSeconds = 15;
     const int MaxLeaseSeconds = 60;
 
     readonly BlobContainerClient _container;
     readonly string              _blobPrefix;
 
-    public BlobLeaseStore(BlobContainerClient container, string blobPrefix = "") {
+    public BlobLeaseProvider(BlobContainerClient container, string blobPrefix = "") {
         _container  = container;
         _blobPrefix = blobPrefix;
     }
 
-    public BlobLeaseStore(BlobServiceClient serviceClient, string containerName, string blobPrefix = "")
+    public BlobLeaseProvider(BlobServiceClient serviceClient, string containerName, string blobPrefix = "")
         : this(serviceClient.GetBlobContainerClient(containerName), blobPrefix) { }
 
-    public BlobLeaseStore(BlobServiceClient serviceClient, BlobLeaseStoreOptions options)
+    public BlobLeaseProvider(BlobServiceClient serviceClient, BlobLeaseProviderOptions options)
         : this(serviceClient, options.ContainerName, options.BlobPrefix) { }
 
     public async ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken) {

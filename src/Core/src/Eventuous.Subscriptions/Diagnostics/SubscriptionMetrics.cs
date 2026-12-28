@@ -127,7 +127,7 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
                 if (collection < publishedCollection) return;
 
                 // Subscriptions that could not be read this time keep their last known tail — unless their
-                // measure returned Invalid, the active-passive gate's inactivity signal on demotion, which
+                // measure returned Invalid, the single-active gate's inactivity signal on demotion, which
                 // evicts the reading so a demoted instance stops emitting a frozen series.
                 foreach (var (id, entry) in streams) {
                     if (!invalidated.Contains(entry.Measure)) observed.TryAdd(id, entry);

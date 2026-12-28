@@ -30,7 +30,7 @@ public class BlobStorageProjector<T> : BaseEventHandler where T : class, new() {
     /// <summary>Azure Blob Storage container client.</summary>
     protected readonly BlobContainerClient ContainerClient;
 
-    /// <summary>Conditional-write primitives over <see cref="ContainerClient"/>, shared with the lease store.</summary>
+    /// <summary>Conditional-write primitives over <see cref="ContainerClient"/>, shared with the lease provider.</summary>
     internal BlobStore Store { get; }
 
     readonly JsonSerializerOptions                                                          _jsonOptions;

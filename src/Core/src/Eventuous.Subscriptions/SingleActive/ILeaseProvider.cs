@@ -1,22 +1,22 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
-namespace Eventuous.Subscriptions.Leasing;
+namespace Eventuous.Subscriptions.SingleActive;
 
 /// <summary>
 /// A held lease. <see cref="Token"/> identifies the holder and must be presented on renew and release;
-/// <see cref="ExpiresAt"/> is the deadline reported by the store.
+/// <see cref="ExpiresAt"/> is the deadline reported by the provider.
 /// </summary>
 [PublicAPI]
 public record Lease(string Id, string Token, DateTimeOffset ExpiresAt);
 
 /// <summary>
-/// A store for group leases used by active-passive subscriptions. Implementations must make
+/// A store for group leases used by single-active subscriptions. Implementations must make
 /// <see cref="TryAcquire"/> atomic: exactly one caller wins a given lease id at a time. Each store
 /// records the acquisition period in its own storage; <see cref="Renew"/> extends by that period.
 /// </summary>
 [PublicAPI]
-public interface ILeaseStore {
+public interface ILeaseProvider {
     /// <summary>
     /// Tries to acquire the lease for <paramref name="leaseId"/> with the given time-to-live.
     /// Returns the lease when acquired, or null when the lease is currently held by someone else.

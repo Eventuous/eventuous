@@ -9,13 +9,13 @@ using Eventuous.Tests.Azure.Storage.Blobs.Fixtures;
 namespace Eventuous.Tests.Azure.Storage.Blobs;
 
 [ClassDataSource<IntegrationFixture>]
-public class BlobLeaseStoreTests(IntegrationFixture fixture) {
-    async Task<(BlobLeaseStore Store, string Container)> Setup(string scenario) {
+public class BlobLeaseProviderTests(IntegrationFixture fixture) {
+    async Task<(BlobLeaseProvider Store, string Container)> Setup(string scenario) {
         var containerName = $"leases-{scenario}";
         var container = fixture.BlobServiceClient.GetBlobContainerClient(containerName);
         await container.CreateAsync();
 
-        return (new BlobLeaseStore(container), containerName);
+        return (new BlobLeaseProvider(container), containerName);
     }
 
     [Test]
@@ -91,7 +91,7 @@ public class BlobLeaseStoreTests(IntegrationFixture fixture) {
     [Test]
     public async Task Concurrent_acquire_has_exactly_one_winner() {
         var (store1, container) = await Setup("race");
-        var store2 = new BlobLeaseStore(fixture.BlobServiceClient.GetBlobContainerClient(container));
+        var store2 = new BlobLeaseProvider(fixture.BlobServiceClient.GetBlobContainerClient(container));
 
         var results = await Task.WhenAll(
             store1.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None).AsTask(),
@@ -132,7 +132,7 @@ public class BlobLeaseStoreTests(IntegrationFixture fixture) {
     [Test]
     public async Task Renew_after_takeover_returns_null() {
         var (store1, container) = await Setup("renew-after-takeover");
-        var store2 = new BlobLeaseStore(fixture.BlobServiceClient.GetBlobContainerClient(container));
+        var store2 = new BlobLeaseProvider(fixture.BlobServiceClient.GetBlobContainerClient(container));
 
         var lease1 = await store1.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None);
         await Assert.That(lease1).IsNotNull();

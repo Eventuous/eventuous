@@ -3,7 +3,7 @@
 
 using System.Reflection;
 using Eventuous.Subscriptions.Diagnostics;
-using Eventuous.Subscriptions.Leasing;
+using Eventuous.Subscriptions.SingleActive;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -11,7 +11,7 @@ using Microsoft.Extensions.Logging;
 namespace Microsoft.Extensions.DependencyInjection;
 
 [PublicAPI]
-public static class ActivePassiveRegistrationExtensions {
+public static class SingleActiveRegistrationExtensions {
     /// <summary>
     /// Fallback group name when the entry assembly is null (for example in test hosts).
     /// </summary>
@@ -19,22 +19,22 @@ public static class ActivePassiveRegistrationExtensions {
 
     extension(IServiceCollection services) {
         /// <summary>
-        /// Registers one active-passive group under the default group name (the entry assembly name).
+        /// Registers one single-active group under the default group name (the entry assembly name).
         /// Subscriptions embedded via <c>ap.AddSubscription</c> are started only by the instance holding
         /// the group lease; top-level <c>AddSubscription</c> calls are never gated.
         /// </summary>
-        public IServiceCollection AddActivePassiveSubscriptions(Action<ActivePassiveBuilder> configure)
-            => services.AddActivePassiveSubscriptions(DefaultGroupName(), configure);
+        public IServiceCollection AddSingleActiveSubscriptions(Action<SingleActiveBuilder> configure)
+            => services.AddSingleActiveSubscriptions(DefaultGroupName(), configure);
 
         /// <summary>
-        /// Registers one active-passive group under an explicit name. Use a name when registering
+        /// Registers one single-active group under an explicit name. Use a name when registering
         /// multiple groups, or to control the lease id explicitly.
         /// </summary>
-        public IServiceCollection AddActivePassiveSubscriptions(string groupName, Action<ActivePassiveBuilder> configure) {
+        public IServiceCollection AddSingleActiveSubscriptions(string groupName, Action<SingleActiveBuilder> configure) {
             Ensure.NotNull(configure);
             Ensure.NotNull(services);
             EnsureUniqueGroupName(services, groupName);
-            var builder = new ActivePassiveBuilder(services, groupName);
+            var builder = new SingleActiveBuilder(services, groupName);
 
             configure(builder);
             RegisterGroup(services, builder);
@@ -43,44 +43,44 @@ public static class ActivePassiveRegistrationExtensions {
         }
 
         /// <summary>
-        /// Registers the process-wide default lease store, with the same semantics as
+        /// Registers the process-wide default lease provider, with the same semantics as
         /// <c>AddCheckpointStore</c>: a global default that a group can override via
-        /// <c>ap.UseLeaseStore(...)</c>. Starting a group with no lease store configured fails loudly.
+        /// <c>ap.UseLeaseProvider(...)</c>. Starting a group with no lease provider configured fails loudly.
         /// </summary>
-        public IServiceCollection AddLeaseStore<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>()
-            where T : class, ILeaseStore {
+        public IServiceCollection AddLeaseProvider<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>()
+            where T : class, ILeaseProvider {
             services.AddSingleton<T>();
 
-            return services.AddSingleton<ILeaseStore>(sp => sp.GetRequiredService<T>());
+            return services.AddSingleton<ILeaseProvider>(sp => sp.GetRequiredService<T>());
         }
 
-        /// <summary>Registers the process-wide default lease store with a factory, mirroring <c>AddCheckpointStore</c>.</summary>
-        public IServiceCollection AddLeaseStore<T>(Func<IServiceProvider, T> getStore) where T : class, ILeaseStore {
-            services.AddSingleton(getStore);
+        /// <summary>Registers the process-wide default lease provider with a factory, mirroring <c>AddCheckpointStore</c>.</summary>
+        public IServiceCollection AddLeaseProvider<T>(Func<IServiceProvider, T> getProvider) where T : class, ILeaseProvider {
+            services.AddSingleton(getProvider);
 
-            return services.AddSingleton<ILeaseStore>(sp => sp.GetRequiredService<T>());
+            return services.AddSingleton<ILeaseProvider>(sp => sp.GetRequiredService<T>());
         }
     }
 
     static void EnsureUniqueGroupName(IServiceCollection services, string groupName) {
         Ensure.NotEmptyString(groupName);
 
-        if (services.Any(d => d.ServiceType == typeof(ActivePassiveGroup) && Equals(d.ServiceKey, groupName))) {
+        if (services.Any(d => d.ServiceType == typeof(SingleActiveGroup) && Equals(d.ServiceKey, groupName))) {
             throw new InvalidOperationException(
-                $"An active-passive group named '{groupName}' is already registered. " +
+                $"An single-active group named '{groupName}' is already registered. " +
                 "Group names must be unique within a process because each group drives one lease. " +
-                "Use the AddActivePassiveSubscriptions(groupName, configure) overload with an explicit, unique group name."
+                "Use the AddSingleActiveSubscriptions(groupName, configure) overload with an explicit, unique group name."
             );
         }
     }
 
-    static void RegisterGroup(IServiceCollection services, ActivePassiveBuilder builder) {
+    static void RegisterGroup(IServiceCollection services, SingleActiveBuilder builder) {
         SubscriptionRegistrationExtensions.TryAddSubscriptionHealthCheck(services);
 
         services.AddKeyedSingleton(builder.GroupName, builder.Group);
 
         services.AddSingleton<IHostedService>(
-            sp => new ActivePassiveHostedService(
+            sp => new SingleActiveHostedService(
                 builder.Group,
                 sp,
                 sp.GetService<ISubscriptionHealth>(),

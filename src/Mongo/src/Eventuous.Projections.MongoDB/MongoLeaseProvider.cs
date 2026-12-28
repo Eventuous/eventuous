@@ -1,24 +1,24 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
-using Eventuous.Subscriptions.Leasing;
+using Eventuous.Subscriptions.SingleActive;
 using Microsoft.Extensions.Options;
 using MongoDB.Bson.Serialization.Attributes;
 
 namespace Eventuous.Projections.MongoDB;
 
 /// <summary>
-/// An <see cref="ILeaseStore"/> over MongoDB: one document per lease id holding the token, expiry,
+/// An <see cref="ILeaseProvider"/> over MongoDB: one document per lease id holding the token, expiry,
 /// and the acquisition period that renew extends by. A missing document is inserted (the unique id
 /// is atomic against concurrent creators); an expired one is taken over by a conditional update
 /// whose filter is the compare-and-swap. Renew and release are conditional on the holder token.
 /// </summary>
-public class MongoLeaseStore(IMongoDatabase database, MongoLeaseStoreOptions options) : ILeaseStore {
+public class MongoLeaseProvider(IMongoDatabase database, MongoLeaseProviderOptions options) : ILeaseProvider {
     [PublicAPI]
-    public MongoLeaseStore(IMongoDatabase database) : this(database, new MongoLeaseStoreOptions()) { }
+    public MongoLeaseProvider(IMongoDatabase database) : this(database, new MongoLeaseProviderOptions()) { }
 
     [PublicAPI]
-    public MongoLeaseStore(IMongoDatabase database, IOptions<MongoLeaseStoreOptions> options) : this(database, options.Value) { }
+    public MongoLeaseProvider(IMongoDatabase database, IOptions<MongoLeaseProviderOptions> options) : this(database, options.Value) { }
 
     IMongoCollection<LeaseDocument> Leases { get; } = Ensure.NotNull(database).GetCollection<LeaseDocument>(options.CollectionName);
 
@@ -95,10 +95,10 @@ public class MongoLeaseStore(IMongoDatabase database, MongoLeaseStoreOptions opt
 }
 
 /// <summary>
-/// MongoDB lease store options.
+/// MongoDB lease provider options.
 /// </summary>
 [PublicAPI]
-public record MongoLeaseStoreOptions {
+public record MongoLeaseProviderOptions {
     /// <summary>
     /// Collection for lease documents (one per lease id). Default is "lease".
     /// </summary>

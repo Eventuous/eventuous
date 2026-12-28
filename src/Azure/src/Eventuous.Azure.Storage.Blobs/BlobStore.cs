@@ -26,7 +26,7 @@ internal sealed record BlobWriteResult(bool Success, ETag ETag) {
 /// ETag-based conditional blob operations over one container, used by <see cref="BlobStorageProjector{T}"/>.
 /// Create-if-absent uses <c>IfNoneMatch = ETag.All</c>, updates use <c>IfMatch</c>; 409/412 responses
 /// mean the conditional write lost the race. The static error-classification and server-time helpers
-/// are shared with <see cref="BlobLeaseStore"/>.
+/// are shared with <see cref="BlobLeaseProvider"/>.
 /// </summary>
 internal sealed class BlobStore(BlobContainerClient container) {
     public BlobContainerClient Container { get; } = container;

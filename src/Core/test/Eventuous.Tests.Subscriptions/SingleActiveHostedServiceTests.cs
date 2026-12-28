@@ -3,21 +3,21 @@
 
 using Eventuous.Subscriptions;
 using Eventuous.Subscriptions.Diagnostics;
-using Eventuous.Subscriptions.Leasing;
+using Eventuous.Subscriptions.SingleActive;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 
 namespace Eventuous.Tests.Subscriptions;
 
-public class ActivePassiveHostedServiceTests {
+public class SingleActiveHostedServiceTests {
     static readonly TimeSpan Fast = TimeSpan.FromMilliseconds(50);
 
-    static ServiceProvider BuildProvider(ILeaseStore leaseStore)
-        => BuildProvider(services => services.AddSingleton(leaseStore));
+    static ServiceProvider BuildProvider(ILeaseProvider leaseProvider)
+        => BuildProvider(services => services.AddSingleton(leaseProvider));
 
     static ServiceProvider BuildProvider(Action<IServiceCollection> configureServices, TimeSpan? stopTimeout = null) {
         var services = new ServiceCollection();
-        services.Configure<ActivePassiveOptions>(o => {
+        services.Configure<SingleActiveOptions>(o => {
             o.LeaseDuration = TimeSpan.FromSeconds(15);
             o.RenewInterval = Fast;
             o.RetryInterval = Fast;
@@ -29,7 +29,7 @@ public class ActivePassiveHostedServiceTests {
         return services.BuildServiceProvider();
     }
 
-    static ActivePassiveHostedService CreateService(ActivePassiveGroup group, IServiceProvider sp, FakeHealth? health = null)
+    static SingleActiveHostedService CreateService(SingleActiveGroup group, IServiceProvider sp, FakeHealth? health = null)
         => new(group, sp, health, null);
 
     static async Task WaitFor(Func<bool> condition, string because, int timeoutMs = 5000) {
@@ -46,9 +46,9 @@ public class ActivePassiveHostedServiceTests {
 
     [Test]
     public async Task Acquire_then_subscribe_and_shutdown_releases_lease() {
-        var group  = new ActivePassiveGroup("test");
+        var group  = new SingleActiveGroup("test");
         var sub    = new FakeSubscription("sub1");
-        var store  = new FakeLeaseStore();
+        var store  = new FakeLeaseProvider();
         var health = new FakeHealth();
 
         group.AddResolver(_ => sub);
@@ -69,9 +69,9 @@ public class ActivePassiveHostedServiceTests {
 
     [Test]
     public async Task Group_is_active_while_subscriptions_run_and_inactive_after_shutdown() {
-        var group = new ActivePassiveGroup("test");
+        var group = new SingleActiveGroup("test");
         var sub   = new FakeSubscription("sub1");
-        var store = new FakeLeaseStore();
+        var store = new FakeLeaseProvider();
 
         group.AddResolver(_ => sub);
         group.IsActive.ShouldBeFalse();
@@ -91,9 +91,9 @@ public class ActivePassiveHostedServiceTests {
 
     [Test]
     public async Task Subscribe_failure_reports_unhealthy_tears_down_and_retries() {
-        var group  = new ActivePassiveGroup("test");
+        var group  = new SingleActiveGroup("test");
         var sub    = new FakeSubscription("sub1") { FailNextSubscribes = 1 };
-        var store  = new FakeLeaseStore();
+        var store  = new FakeLeaseProvider();
         var health = new FakeHealth();
 
         group.AddResolver(_ => sub);
@@ -112,9 +112,9 @@ public class ActivePassiveHostedServiceTests {
 
     [Test]
     public async Task Persistent_subscribe_failure_keeps_the_health_report_between_attempts() {
-        var group  = new ActivePassiveGroup("test");
+        var group  = new SingleActiveGroup("test");
         var sub    = new FakeSubscription("sub1") { AlwaysFail = true };
-        var store  = new FakeLeaseStore();
+        var store  = new FakeLeaseProvider();
         var health = new FakeHealth();
 
         group.AddResolver(_ => sub);
@@ -135,9 +135,9 @@ public class ActivePassiveHostedServiceTests {
 
     [Test]
     public async Task Recovery_after_failure_overwrites_the_kept_health_report() {
-        var group  = new ActivePassiveGroup("test");
+        var group  = new SingleActiveGroup("test");
         var sub    = new FakeSubscription("sub1") { FailNextSubscribes = 2 };
-        var store  = new FakeLeaseStore();
+        var store  = new FakeLeaseProvider();
         var health = new FakeHealth();
 
         group.AddResolver(_ => sub);
@@ -156,9 +156,9 @@ public class ActivePassiveHostedServiceTests {
 
     [Test]
     public async Task Shutdown_removes_health_reports() {
-        var group  = new ActivePassiveGroup("test");
+        var group  = new SingleActiveGroup("test");
         var sub    = new FakeSubscription("sub1");
-        var store  = new FakeLeaseStore();
+        var store  = new FakeLeaseProvider();
         var health = new FakeHealth();
 
         group.AddResolver(_ => sub);
@@ -176,9 +176,9 @@ public class ActivePassiveHostedServiceTests {
 
     [Test]
     public async Task Lease_loss_removes_health_reports_so_a_demoted_instance_does_not_stay_red() {
-        var group  = new ActivePassiveGroup("test");
+        var group  = new SingleActiveGroup("test");
         var sub    = new FakeSubscription("sub1");
-        var store  = new FakeLeaseStore();
+        var store  = new FakeLeaseProvider();
         var health = new FakeHealth();
 
         group.AddResolver(_ => sub);
@@ -199,9 +199,9 @@ public class ActivePassiveHostedServiceTests {
 
     [Test]
     public async Task Hold_without_connecting_until_lease_is_free() {
-        var group = new ActivePassiveGroup("test");
+        var group = new SingleActiveGroup("test");
         var sub   = new FakeSubscription("sub1");
-        var store = new FakeLeaseStore { AcquireSucceeds = false };
+        var store = new FakeLeaseProvider { AcquireSucceeds = false };
 
         group.AddResolver(_ => sub);
 
@@ -219,9 +219,9 @@ public class ActivePassiveHostedServiceTests {
 
     [Test]
     public async Task Renew_failure_stops_the_group_and_returns_to_holding() {
-        var group = new ActivePassiveGroup("test");
+        var group = new SingleActiveGroup("test");
         var sub   = new FakeSubscription("sub1");
-        var store = new FakeLeaseStore();
+        var store = new FakeLeaseProvider();
 
         group.AddResolver(_ => sub);
 
@@ -245,9 +245,9 @@ public class ActivePassiveHostedServiceTests {
 
     [Test]
     public async Task Lease_is_renewed_while_a_subscription_is_still_connecting() {
-        var group = new ActivePassiveGroup("test");
+        var group = new SingleActiveGroup("test");
         var sub   = new GatedSubscription("sub1");
-        var store = new FakeLeaseStore();
+        var store = new FakeLeaseProvider();
 
         group.AddResolver(_ => sub);
 
@@ -272,9 +272,9 @@ public class ActivePassiveHostedServiceTests {
 
     [Test]
     public async Task Lease_lost_while_a_subscription_is_still_connecting_cancels_the_connect_and_tears_down() {
-        var group = new ActivePassiveGroup("test");
+        var group = new SingleActiveGroup("test");
         var sub   = new GatedSubscription("sub1");
-        var store = new FakeLeaseStore { RenewSucceeds = false };
+        var store = new FakeLeaseProvider { RenewSucceeds = false };
 
         group.AddResolver(_ => sub);
 
@@ -294,9 +294,9 @@ public class ActivePassiveHostedServiceTests {
     [Test]
     [Timeout(10_000)]
     public async Task Lease_loss_bounds_unsubscribe_by_the_lease_deadline() {
-        var group = new ActivePassiveGroup("test");
+        var group = new SingleActiveGroup("test");
         var sub   = new UnsubscribeProbeSubscription("sub1") { BlockOnUnsubscribe = true };
-        var store = new FakeLeaseStore { RenewSucceeds = false };
+        var store = new FakeLeaseProvider { RenewSucceeds = false };
 
         group.AddResolver(_ => sub);
 
@@ -313,9 +313,9 @@ public class ActivePassiveHostedServiceTests {
 
     [Test]
     public async Task Shutdown_passes_a_bounded_token_to_unsubscribe() {
-        var group = new ActivePassiveGroup("test");
+        var group = new SingleActiveGroup("test");
         var sub   = new UnsubscribeProbeSubscription("sub1");
-        var store = new FakeLeaseStore();
+        var store = new FakeLeaseProvider();
 
         group.AddResolver(_ => sub);
 
@@ -334,9 +334,9 @@ public class ActivePassiveHostedServiceTests {
 
     [Test]
     public async Task Graceful_shutdown_renews_the_lease_while_the_drain_is_in_progress() {
-        var group = new ActivePassiveGroup("test");
+        var group = new SingleActiveGroup("test");
         var sub   = new SlowDrainSubscription("sub1", TimeSpan.FromMilliseconds(1500));
-        var store = new RecordingLeaseStore();
+        var store = new RecordingLeaseProvider();
 
         group.AddResolver(_ => sub);
 
@@ -358,8 +358,8 @@ public class ActivePassiveHostedServiceTests {
     [Test]
     [Timeout(10_000)]
     public async Task Lease_lost_mid_drain_cuts_the_wait_short() {
-        var group = new ActivePassiveGroup("test");
-        var store = new LosingLeaseStore();
+        var group = new SingleActiveGroup("test");
+        var store = new LosingLeaseProvider();
         var sub   = new UnsubscribeProbeSubscription("sub1") {
             BlockOnUnsubscribe = true,
             // Flipped from inside Unsubscribe, which starts only after the hold loop has exited, so no
@@ -384,13 +384,13 @@ public class ActivePassiveHostedServiceTests {
     [Test]
     [Timeout(10_000)]
     public async Task Stop_timeout_cuts_the_wait_and_leaves_the_lease_to_lapse() {
-        var group = new ActivePassiveGroup("test");
+        var group = new SingleActiveGroup("test");
         var sub   = new UnsubscribeProbeSubscription("sub1") { BlockOnUnsubscribe = true };
-        var store = new RecordingLeaseStore();
+        var store = new RecordingLeaseProvider();
 
         group.AddResolver(_ => sub);
 
-        using var sp = BuildProvider(services => services.AddSingleton<ILeaseStore>(store), TimeSpan.FromMilliseconds(200));
+        using var sp = BuildProvider(services => services.AddSingleton<ILeaseProvider>(store), TimeSpan.FromMilliseconds(200));
         var service = CreateService(group, sp);
 
         await service.StartAsync(CancellationToken.None);
@@ -404,9 +404,9 @@ public class ActivePassiveHostedServiceTests {
 
     [Test]
     public async Task Terminal_subscription_failure_stops_the_group_releases_the_lease_and_retries() {
-        var group = new ActivePassiveGroup("test");
+        var group = new SingleActiveGroup("test");
         var sub   = new FakeSubscription("sub1");
-        var store = new FakeLeaseStore();
+        var store = new FakeLeaseProvider();
 
         group.AddResolver(_ => sub);
 
@@ -427,11 +427,11 @@ public class ActivePassiveHostedServiceTests {
 
     [Test]
     public async Task Released_lease_is_taken_over_by_another_instance() {
-        var groupA = new ActivePassiveGroup("test");
-        var groupB = new ActivePassiveGroup("test");
+        var groupA = new SingleActiveGroup("test");
+        var groupB = new SingleActiveGroup("test");
         var subA   = new FakeSubscription("subA");
         var subB   = new FakeSubscription("subB");
-        var store  = new SharedFakeLeaseStore();
+        var store  = new SharedFakeLeaseProvider();
 
         groupA.AddResolver(_ => subA);
         groupB.AddResolver(_ => subB);
@@ -458,33 +458,33 @@ public class ActivePassiveHostedServiceTests {
 
     [Test]
     public async Task Start_without_lease_store_fails_loudly() {
-        var group = new ActivePassiveGroup("test");
+        var group = new SingleActiveGroup("test");
         group.AddResolver(_ => new FakeSubscription("sub1"));
 
-        // No ILeaseStore registered anywhere — not global, not keyed.
+        // No ILeaseProvider registered anywhere — not global, not keyed.
         var services = new ServiceCollection();
-        services.Configure<ActivePassiveOptions>(o => { o.RenewInterval = Fast; o.RetryInterval = Fast; });
+        services.Configure<SingleActiveOptions>(o => { o.RenewInterval = Fast; o.RetryInterval = Fast; });
         await using var sp = services.BuildServiceProvider();
 
         var service = CreateService(group, sp);
 
         var exception = await Should.ThrowAsync<InvalidOperationException>(() => service.StartAsync(CancellationToken.None));
-        exception.Message.ShouldContain("no lease store configured");
-        exception.Message.ShouldContain("AddLeaseStore");
+        exception.Message.ShouldContain("no lease provider configured");
+        exception.Message.ShouldContain("AddLeaseProvider");
     }
 
     [Test]
     public async Task Per_group_lease_store_takes_precedence_over_the_global_default() {
-        var group  = new ActivePassiveGroup("test");
+        var group  = new SingleActiveGroup("test");
         var sub    = new FakeSubscription("sub1");
-        var global = new FakeLeaseStore();
-        var keyed  = new FakeLeaseStore();
+        var global = new FakeLeaseProvider();
+        var keyed  = new FakeLeaseProvider();
 
         group.AddResolver(_ => sub);
 
         using var sp = BuildProvider(services => {
-            services.AddSingleton<ILeaseStore>(global);
-            services.AddKeyedSingleton<ILeaseStore>(group.GroupName, keyed);
+            services.AddSingleton<ILeaseProvider>(global);
+            services.AddKeyedSingleton<ILeaseProvider>(group.GroupName, keyed);
         });
         var service = CreateService(group, sp);
 
@@ -500,13 +500,13 @@ public class ActivePassiveHostedServiceTests {
 
     [Test]
     public async Task Per_group_lease_store_is_used_without_a_global_default() {
-        var group = new ActivePassiveGroup("test");
+        var group = new SingleActiveGroup("test");
         var sub   = new FakeSubscription("sub1");
-        var keyed = new FakeLeaseStore();
+        var keyed = new FakeLeaseProvider();
 
         group.AddResolver(_ => sub);
 
-        using var sp = BuildProvider(services => services.AddKeyedSingleton<ILeaseStore>(group.GroupName, keyed));
+        using var sp = BuildProvider(services => services.AddKeyedSingleton<ILeaseProvider>(group.GroupName, keyed));
         var service = CreateService(group, sp);
 
         await service.StartAsync(CancellationToken.None);
@@ -620,7 +620,7 @@ public class ActivePassiveHostedServiceTests {
         }
     }
 
-    class FakeLeaseStore : ILeaseStore {
+    class FakeLeaseProvider : ILeaseProvider {
         public bool     AcquireSucceeds = true;
         public bool     RenewSucceeds   = true;
         public int      AcquireCalls;
@@ -649,7 +649,7 @@ public class ActivePassiveHostedServiceTests {
     }
 
     // Hands the lease to exactly one holder at a time; release frees it.
-    class SharedFakeLeaseStore : ILeaseStore {
+    class SharedFakeLeaseProvider : ILeaseProvider {
         string?  _holder;
         TimeSpan _ttl;
 
@@ -709,7 +709,7 @@ public class ActivePassiveHostedServiceTests {
     }
 
     // Records every renew and release; renews extend the lease by a fixed period.
-    class RecordingLeaseStore : ILeaseStore {
+    class RecordingLeaseProvider : ILeaseProvider {
         public int ReleaseCalls;
         public List<DateTimeOffset> RenewTimes { get; } = [];
 
@@ -730,7 +730,7 @@ public class ActivePassiveHostedServiceTests {
     }
 
     // Renews succeed until the test flips LoseOnRenew, exercising the mid-drain loss path.
-    class LosingLeaseStore : ILeaseStore {
+    class LosingLeaseProvider : ILeaseProvider {
         public bool LoseOnRenew;
         public int ReleaseCalls;
 

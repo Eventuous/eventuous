@@ -3,7 +3,7 @@
 
 using Eventuous.Subscriptions;
 using Eventuous.Subscriptions.Diagnostics;
-using Eventuous.Subscriptions.Leasing;
+using Eventuous.Subscriptions.SingleActive;
 using Eventuous.Subscriptions.Filters;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -12,12 +12,12 @@ using Shouldly;
 
 namespace Eventuous.Tests.Subscriptions;
 
-public class ActivePassiveRegistrationTests {
+public class SingleActiveRegistrationTests {
     [Test]
     public async Task Embedded_subscription_gets_no_own_hosted_service_and_group_gets_one() {
         var services = new ServiceCollection();
 
-        services.AddActivePassiveSubscriptions("group", ap => ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { }));
+        services.AddSingleActiveSubscriptions("group", ap => ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { }));
 
         var hostedServices = services.Where(d => d.ServiceType == typeof(IHostedService)).ToArray();
         hostedServices.Length.ShouldBe(1);
@@ -25,21 +25,21 @@ public class ActivePassiveRegistrationTests {
         await using var sp = services.BuildServiceProvider();
         var hosted = sp.GetServices<IHostedService>().ToArray();
         hosted.Length.ShouldBe(1);
-        hosted[0].ShouldBeOfType<ActivePassiveHostedService>().GroupName.ShouldBe("group");
+        hosted[0].ShouldBeOfType<SingleActiveHostedService>().GroupName.ShouldBe("group");
     }
 
     [Test]
     public async Task Top_level_subscription_keeps_its_own_hosted_service_alongside_a_group() {
         var services = new ServiceCollection();
 
-        services.AddActivePassiveSubscriptions("group", ap => ap.AddSubscription<TestSub, TestOptions>("gated", _ => { }));
+        services.AddSingleActiveSubscriptions("group", ap => ap.AddSubscription<TestSub, TestOptions>("gated", _ => { }));
         services.AddSubscription<TestSub, TestOptions>("always-on", _ => { });
 
         await using var sp = services.BuildServiceProvider();
         var hosted = sp.GetServices<IHostedService>().ToArray();
 
         hosted.Length.ShouldBe(2);
-        hosted.Count(h => h is ActivePassiveHostedService).ShouldBe(1);
+        hosted.Count(h => h is SingleActiveHostedService).ShouldBe(1);
         hosted.Count(h => h is SubscriptionHostedService).ShouldBe(1);
 
         // Both subscriptions are still resolvable as concrete singletons.
@@ -50,10 +50,10 @@ public class ActivePassiveRegistrationTests {
     public async Task Grouped_measured_subscription_reports_the_stream_tail_only_while_active() {
         var services = new ServiceCollection();
 
-        services.AddActivePassiveSubscriptions("group", ap => ap.AddSubscription<MeasuredTestSub, TestOptions>("sub1", _ => { }));
+        services.AddSingleActiveSubscriptions("group", ap => ap.AddSubscription<MeasuredTestSub, TestOptions>("sub1", _ => { }));
 
         await using var sp = services.BuildServiceProvider();
-        var group   = sp.GetRequiredKeyedService<ActivePassiveGroup>("group");
+        var group   = sp.GetRequiredKeyedService<SingleActiveGroup>("group");
         var measure = sp.GetServices<GetSubscriptionEndOfStream>().Single();
 
         (await measure(CancellationToken.None)).ShouldBe(EndOfStream.Invalid);
@@ -87,50 +87,50 @@ public class ActivePassiveRegistrationTests {
     public async Task Lambda_form_uses_default_group_name() {
         var services = new ServiceCollection();
 
-        services.AddActivePassiveSubscriptions(ap => ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { }));
+        services.AddSingleActiveSubscriptions(ap => ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { }));
 
         await using var sp = services.BuildServiceProvider();
-        sp.GetServices<IHostedService>().Single().ShouldBeOfType<ActivePassiveHostedService>()
-            .GroupName.ShouldBe(ActivePassiveRegistrationExtensions.DefaultGroupName());
+        sp.GetServices<IHostedService>().Single().ShouldBeOfType<SingleActiveHostedService>()
+            .GroupName.ShouldBe(SingleActiveRegistrationExtensions.DefaultGroupName());
     }
 
     [Test]
-    public async Task AddLeaseStore_registers_global_default_and_UseLeaseStore_registers_keyed_override() {
+    public async Task AddLeaseProvider_registers_global_default_and_UseLeaseProvider_registers_keyed_override() {
         var services = new ServiceCollection();
 
-        services.AddLeaseStore(_ => new NoOpLeaseStore());
-        services.AddActivePassiveSubscriptions("group", ap => {
-            ap.UseLeaseStore(_ => new NoOpLeaseStore());
+        services.AddLeaseProvider(_ => new NoOpLeaseProvider());
+        services.AddSingleActiveSubscriptions("group", ap => {
+            ap.UseLeaseProvider(_ => new NoOpLeaseProvider());
             ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { });
         });
 
         await using var sp = services.BuildServiceProvider();
-        sp.GetService<ILeaseStore>().ShouldNotBeNull();
-        sp.GetKeyedService<ILeaseStore>("group").ShouldNotBeNull();
+        sp.GetService<ILeaseProvider>().ShouldNotBeNull();
+        sp.GetKeyedService<ILeaseProvider>("group").ShouldNotBeNull();
     }
 
     [Test]
     public void Registering_two_groups_with_the_same_name_throws() {
         var services = new ServiceCollection();
 
-        services.AddActivePassiveSubscriptions("group", ap => ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { }));
+        services.AddSingleActiveSubscriptions("group", ap => ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { }));
 
         var ex = Should.Throw<InvalidOperationException>(
-            () => services.AddActivePassiveSubscriptions("group", ap => ap.AddSubscription<TestSub, TestOptions>("sub2", _ => { }))
+            () => services.AddSingleActiveSubscriptions("group", ap => ap.AddSubscription<TestSub, TestOptions>("sub2", _ => { }))
         );
 
         ex.Message.ShouldContain("'group'");
-        ex.Message.ShouldContain("AddActivePassiveSubscriptions(groupName, configure)");
+        ex.Message.ShouldContain("AddSingleActiveSubscriptions(groupName, configure)");
 
         // The duplicate registration left no trace: still only one group hosted service.
         services.Count(d => d.ServiceType == typeof(IHostedService)).ShouldBe(1);
 
         // The default (entry-assembly) name feeds the same uniqueness check.
         var defaults = new ServiceCollection();
-        defaults.AddActivePassiveSubscriptions(ap => ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { }));
+        defaults.AddSingleActiveSubscriptions(ap => ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { }));
 
         Should.Throw<InvalidOperationException>(
-            () => defaults.AddActivePassiveSubscriptions(ap => ap.AddSubscription<TestSub, TestOptions>("sub2", _ => { }))
+            () => defaults.AddSingleActiveSubscriptions(ap => ap.AddSubscription<TestSub, TestOptions>("sub2", _ => { }))
         );
     }
 
@@ -138,18 +138,18 @@ public class ActivePassiveRegistrationTests {
     public void Null_services_throws_argument_null_exception() {
         IServiceCollection services = null!;
 
-        Should.Throw<ArgumentNullException>(() => services.AddActivePassiveSubscriptions("group", _ => { }));
+        Should.Throw<ArgumentNullException>(() => services.AddSingleActiveSubscriptions("group", _ => { }));
     }
 
     [Test]
     public async Task Registering_groups_with_different_names_is_allowed() {
         var services = new ServiceCollection();
 
-        services.AddActivePassiveSubscriptions("one", ap => ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { }));
-        services.AddActivePassiveSubscriptions("two", ap => ap.AddSubscription<TestSub, TestOptions>("sub2", _ => { }));
+        services.AddSingleActiveSubscriptions("one", ap => ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { }));
+        services.AddSingleActiveSubscriptions("two", ap => ap.AddSubscription<TestSub, TestOptions>("sub2", _ => { }));
 
         await using var sp = services.BuildServiceProvider();
-        var groups = sp.GetServices<IHostedService>().OfType<ActivePassiveHostedService>().Select(h => h.GroupName).ToArray();
+        var groups = sp.GetServices<IHostedService>().OfType<SingleActiveHostedService>().Select(h => h.GroupName).ToArray();
 
         groups.ShouldBe(["one", "two"], ignoreOrder: true);
     }
@@ -158,13 +158,13 @@ public class ActivePassiveRegistrationTests {
     public async Task Options_are_shared_process_wide() {
         var services = new ServiceCollection();
 
-        services.Configure<ActivePassiveOptions>(o => o.LeaseDuration = TimeSpan.FromSeconds(42));
-        services.AddActivePassiveSubscriptions("group", ap => {
+        services.Configure<SingleActiveOptions>(o => o.LeaseDuration = TimeSpan.FromSeconds(42));
+        services.AddSingleActiveSubscriptions("group", ap => {
             ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { });
         });
 
         await using var sp = services.BuildServiceProvider();
-        var options = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<ActivePassiveOptions>>().Value;
+        var options = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<SingleActiveOptions>>().Value;
         options.LeaseDuration.ShouldBe(TimeSpan.FromSeconds(42));
     }
 

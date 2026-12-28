@@ -8,10 +8,10 @@ using MongoDB.Driver;
 namespace Eventuous.Tests.Projections.MongoDB;
 
 [ClassDataSource<MongoLeaseFixture>]
-public class MongoLeaseStoreTests(MongoLeaseFixture fixture) {
-    MongoLeaseStore NewStore() => new(fixture.Mongo);
+public class MongoLeaseProviderTests(MongoLeaseFixture fixture) {
+    MongoLeaseProvider NewStore() => new(fixture.Mongo);
 
-    IMongoCollection<MongoLeaseStore.LeaseDocument> Collection => fixture.Mongo.GetCollection<MongoLeaseStore.LeaseDocument>("lease");
+    IMongoCollection<MongoLeaseProvider.LeaseDocument> Collection => fixture.Mongo.GetCollection<MongoLeaseProvider.LeaseDocument>("lease");
 
     [Test]
     public async Task Acquire_on_empty_collection_creates_lease_document() {
@@ -46,7 +46,7 @@ public class MongoLeaseStoreTests(MongoLeaseFixture fixture) {
         var store = NewStore();
         var id    = Guid.NewGuid().ToString("N");
 
-        await Collection.InsertOneAsync(new MongoLeaseStore.LeaseDocument(id, "old-token", DateTime.UtcNow - TimeSpan.FromHours(1), TimeSpan.FromSeconds(15).Ticks));
+        await Collection.InsertOneAsync(new MongoLeaseProvider.LeaseDocument(id, "old-token", DateTime.UtcNow - TimeSpan.FromHours(1), TimeSpan.FromSeconds(15).Ticks));
 
         var lease = await store.TryAcquire(id, TimeSpan.FromSeconds(15), CancellationToken.None);
 
@@ -60,7 +60,7 @@ public class MongoLeaseStoreTests(MongoLeaseFixture fixture) {
         var store2 = NewStore();
         var id     = Guid.NewGuid().ToString("N");
 
-        await Collection.InsertOneAsync(new MongoLeaseStore.LeaseDocument(id, "old-token", DateTime.UtcNow - TimeSpan.FromHours(1), TimeSpan.FromSeconds(15).Ticks));
+        await Collection.InsertOneAsync(new MongoLeaseProvider.LeaseDocument(id, "old-token", DateTime.UtcNow - TimeSpan.FromHours(1), TimeSpan.FromSeconds(15).Ticks));
 
         var results = await Task.WhenAll(
             store1.TryAcquire(id, TimeSpan.FromSeconds(15), CancellationToken.None).AsTask(),

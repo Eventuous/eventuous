@@ -199,7 +199,7 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
 
             // Only chance to report: health is wired to these two callbacks, so dying silently here would
             // leave health green. Terminal (not SubscriptionError) since the loop is gone and won't retry —
-            // a holder such as an active-passive group lease reacts to it by stopping, not by waiting.
+            // a holder such as a single-active group lease reacts to it by stopping, not by waiting.
             if (!lifetime.IsCancellationRequested) ReportConnectionDropped(session, new(DropReason.Terminal, e));
         } finally {
             RetireSession(session);

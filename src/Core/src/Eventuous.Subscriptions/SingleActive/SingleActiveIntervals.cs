@@ -3,17 +3,17 @@
 
 using Microsoft.Extensions.Logging;
 
-using static Eventuous.Subscriptions.Leasing.ActivePassiveOptions;
+using static Eventuous.Subscriptions.SingleActive.SingleActiveOptions;
 
-namespace Eventuous.Subscriptions.Leasing;
+namespace Eventuous.Subscriptions.SingleActive;
 
-// The validated intervals one active-passive run uses: clamped once in From, then reused for every
+// The validated intervals one single-active run uses: clamped once in From, then reused for every
 // acquire, renew, and retry delay.
-internal readonly record struct ActivePassiveIntervals(TimeSpan LeaseDuration, TimeSpan RenewInterval, TimeSpan RetryInterval, TimeSpan StopTimeout) {
+internal readonly record struct SingleActiveIntervals(TimeSpan LeaseDuration, TimeSpan RenewInterval, TimeSpan RetryInterval, TimeSpan StopTimeout) {
     // Clamps the lease duration into the supported range, the renew interval to a third of it (and
     // positive), and the retry interval to a positive, supported delay, warning on each clamp.
     // Validated once per run; internal for direct unit testing of the clamping.
-    internal static ActivePassiveIntervals From(ActivePassiveOptions options, ILogger? log, string groupName) {
+    internal static SingleActiveIntervals From(SingleActiveOptions options, ILogger? log, string groupName) {
         var leaseDuration = options.LeaseDuration;
 
         if (leaseDuration < MinLeaseDuration || leaseDuration > MaxLeaseDuration) {

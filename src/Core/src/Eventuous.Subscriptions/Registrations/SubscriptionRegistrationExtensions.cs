@@ -5,7 +5,7 @@ using Eventuous.Diagnostics;
 using Eventuous.Subscriptions;
 using Eventuous.Subscriptions.Checkpoints;
 using Eventuous.Subscriptions.Diagnostics;
-using Eventuous.Subscriptions.Leasing;
+using Eventuous.Subscriptions.SingleActive;
 using Eventuous.Subscriptions.Registrations;
 using Microsoft.Extensions.Hosting;
 
@@ -60,8 +60,8 @@ public static class SubscriptionRegistrationExtensions {
             var builder = AddSubscriptionCore<T, TOptions>(services, subscriptionId, configureSubscription);
             RegisterSubscriptionServices(services, builder);
 
-            // Top-level subscriptions always get their own hosted service. Active-passive gating
-            // applies only to subscriptions embedded in an AddActivePassiveSubscriptions group (see
+            // Top-level subscriptions always get their own hosted service. Single-active gating
+            // applies only to subscriptions embedded in an AddSingleActiveSubscriptions group (see
             // AddSubscriptionToGroup), so queue-based integration subscriptions keep running as
             // competing consumers on every instance.
             services.AddSingleton<IHostedService, SubscriptionHostedService>(
@@ -73,13 +73,13 @@ public static class SubscriptionRegistrationExtensions {
     }
 
     /// <summary>
-    /// Registers a subscription into a specific active-passive group. The subscription gets no hosted
+    /// Registers a subscription into a specific single-active group. The subscription gets no hosted
     /// service of its own — it is started and stopped by the group hosted service, only while the
     /// group lease is held.
     /// </summary>
     internal static IServiceCollection AddSubscriptionToGroup<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TOptions>(
             IServiceCollection                     services,
-            ActivePassiveGroup                     group,
+            SingleActiveGroup                     group,
             string                                 subscriptionId,
             Action<SubscriptionBuilder<T, TOptions>> configureSubscription
         ) where T : EventSubscription<TOptions> where TOptions : SubscriptionOptions {
@@ -133,7 +133,7 @@ public static class SubscriptionRegistrationExtensions {
         }
 
         static GetSubscriptionEndOfStream GateMeasureOnActiveGroup(IServiceProvider sp, GetSubscriptionEndOfStream measure, string groupName) {
-            var group = sp.GetRequiredKeyedService<ActivePassiveGroup>(groupName);
+            var group = sp.GetRequiredKeyedService<SingleActiveGroup>(groupName);
 
             return ct => group.IsActive ? measure(ct) : ValueTask.FromResult(EndOfStream.Invalid);
         }

@@ -29,9 +29,9 @@ public static class Registrations {
 
             // With multiple replicas (see AppHost), only the instance holding the lease runs the gateway;
             // otherwise every replica would produce duplicate integration events.
-            services.AddLeaseStore<MongoLeaseStore>();
+            services.AddLeaseProvider<MongoLeaseProvider>();
 
-            services.AddActivePassiveSubscriptions(ap =>
+            services.AddSingleActiveSubscriptions(ap =>
                 ap.AddGateway<AllStreamSubscription, AllStreamSubscriptionOptions, KurrentDBProducer, KurrentDBProduceOptions>(
                     "IntegrationSubscription",
                     PaymentsGateway.Transform

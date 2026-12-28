@@ -1,18 +1,18 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
-namespace Eventuous.Subscriptions.Leasing;
+namespace Eventuous.Subscriptions.SingleActive;
 
 /// <summary>
-/// Options for active-passive groups, shared by all groups in the process. Configure globally via
-/// <c>services.Configure&lt;ActivePassiveOptions&gt;(...)</c>, like other Eventuous options.
+/// Options for single-active groups, shared by all groups in the process. Configure globally via
+/// <c>services.Configure&lt;SingleActiveOptions&gt;(...)</c>, like other Eventuous options.
 /// </summary>
 [PublicAPI]
-public class ActivePassiveOptions {
+public class SingleActiveOptions {
     /// <summary>
     /// The minimum accepted <see cref="LeaseDuration"/>; shorter values are clamped with a warning.
     /// Matches the shortest fixed-duration native lease Azure Blob Storage supports; keeping every
-    /// backend in the same range keeps failover latency comparable across lease stores.
+    /// backend in the same range keeps failover latency comparable across lease providers.
     /// </summary>
     public static readonly TimeSpan MinLeaseDuration = TimeSpan.FromSeconds(15);
 

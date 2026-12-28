@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Eventuous.Gateway;
-using Eventuous.Subscriptions.Leasing;
+using Eventuous.Subscriptions.SingleActive;
 using Eventuous.Subscriptions.Registrations;
 
 // ReSharper disable CheckNamespace
@@ -12,17 +12,17 @@ using Eventuous.Producers;
 using Extensions;
 
 /// <summary>
-/// Active-passive variants of the gateway registrations: the gateway's subscription is embedded in an
-/// <see cref="ActivePassiveBuilder"/> group, so it runs only on the lease holder. The producer is
+/// Single-active variants of the gateway registrations: the gateway's subscription is embedded in an
+/// <see cref="SingleActiveBuilder"/> group, so it runs only on the lease holder. The producer is
 /// registered ungated — it only produces when the gateway handler runs, which only happens there.
 /// </summary>
 [PublicAPI]
-public static class ActivePassiveGatewayRegistrations {
-    extension(ActivePassiveBuilder builder) {
+public static class SingleActiveGatewayRegistrations {
+    extension(SingleActiveBuilder builder) {
         /// <summary>
-        /// Registers a gateway inside an active-passive group, with a producer that has options.
+        /// Registers a gateway inside a single-active group, with a producer that has options.
         /// </summary>
-        public ActivePassiveBuilder AddGateway<TSubscription, TSubscriptionOptions, TProducer, TProduceOptions>(
+        public SingleActiveBuilder AddGateway<TSubscription, TSubscriptionOptions, TProducer, TProduceOptions>(
                 string                                                            subscriptionId,
                 RouteAndTransform<TProduceOptions>                                routeAndTransform,
                 Action<TSubscriptionOptions>?                                     configureSubscription = null,
@@ -55,10 +55,10 @@ public static class ActivePassiveGatewayRegistrations {
         }
 
         /// <summary>
-        /// Registers a gateway inside an active-passive group, expecting the routing and transformation
+        /// Registers a gateway inside a single-active group, expecting the routing and transformation
         /// function to be registered in the service collection as <see cref="RouteAndTransform{TProduceOptions}"/>.
         /// </summary>
-        public ActivePassiveBuilder AddGateway<TSubscription, TSubscriptionOptions, TProducer, TProduceOptions>(
+        public SingleActiveBuilder AddGateway<TSubscription, TSubscriptionOptions, TProducer, TProduceOptions>(
                 string                                                            subscriptionId,
                 Action<TSubscriptionOptions>?                                     configureSubscription = null,
                 Action<SubscriptionBuilder<TSubscription, TSubscriptionOptions>>? configureBuilder      = null,
@@ -91,10 +91,10 @@ public static class ActivePassiveGatewayRegistrations {
         }
 
         /// <summary>
-        /// Registers a gateway inside an active-passive group, expecting the router and transformer to be
+        /// Registers a gateway inside a single-active group, expecting the router and transformer to be
         /// registered in the service collection as <see cref="IGatewayTransform{TProduceOptions}"/>.
         /// </summary>
-        public ActivePassiveBuilder AddGateway<TSubscription, TSubscriptionOptions, TProducer, TProduceOptions, TTransform>(
+        public SingleActiveBuilder AddGateway<TSubscription, TSubscriptionOptions, TProducer, TProduceOptions, TTransform>(
                 string                                                            subscriptionId,
                 Action<TSubscriptionOptions>?                                     configureSubscription = null,
                 Action<SubscriptionBuilder<TSubscription, TSubscriptionOptions>>? configureBuilder      = null,

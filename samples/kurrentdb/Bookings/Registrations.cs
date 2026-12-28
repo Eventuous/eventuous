@@ -48,9 +48,9 @@ public static class Registrations {
 
             // With multiple replicas (see AppHost), only the instance holding the lease runs these
             // subscriptions; the others hold. Failover resumes from the Mongo checkpoints.
-            services.AddLeaseStore<MongoLeaseStore>();
+            services.AddLeaseProvider<MongoLeaseProvider>();
 
-            services.AddActivePassiveSubscriptions(ap => {
+            services.AddSingleActiveSubscriptions(ap => {
                 ap.AddSubscription<AllStreamSubscription, AllStreamSubscriptionOptions>(
                     "BookingsProjections",
                     builder => builder
