@@ -213,6 +213,115 @@ public class SubscriptionEventMapTests {
         }
     }
 
+    [Test]
+    public async Task StartFailsWithoutNames(CancellationToken cancellationToken) {
+        await using var provider     = WithMapper(new());
+        var             subscription = provider.GetRequiredService<DirectSub>();
+
+        var exception = await Assert.That(async () => await Start(subscription, cancellationToken)).Throws<InvalidOperationException>();
+
+        await Assert.That(exception!.Message).Contains(typeof(V1).FullName!);
+        await Assert.That(subscription.Connects).IsEqualTo(0);
+        await Assert.That(subscription.IsRunning).IsFalse();
+    }
+
+    [Test]
+    public async Task StartsAfterNamesAreRegistered(CancellationToken cancellationToken) {
+        var mapper = new TypeMapper();
+
+        await using var provider     = WithMapper(mapper);
+        var             subscription = provider.GetRequiredService<DirectSub>();
+
+        await Assert.That(async () => await Start(subscription, cancellationToken)).Throws<InvalidOperationException>();
+
+        Map.RegisterTypes(mapper);
+        await Start(subscription, cancellationToken);
+
+        await Assert.That(subscription.Connects).IsEqualTo(1);
+        await Assert.That(subscription.IsRunning).IsTrue();
+    }
+
+    [Test]
+    public async Task UsesMapperOfTheSerializer(CancellationToken cancellationToken) {
+        // Types of this test only, as the default type mapper is shared
+        var map = EventMap.Create(x => x.Read<SharedV1, D>("shared-v1", e => new(e.A)));
+        map.RegisterTypes(TypeMap.Instance);
+
+        await using var unregistered = WithMapper(new(), map);
+        await Assert.That(async () => await Start(unregistered.GetRequiredService<DirectSub>(), cancellationToken)).Throws<InvalidOperationException>();
+
+        var mapper = new TypeMapper();
+        Map.RegisterTypes(mapper);
+
+        await using var registered   = WithMapper(mapper);
+        var             subscription = registered.GetRequiredService<DirectSub>();
+        await Start(subscription, cancellationToken);
+
+        await Assert.That(subscription.Connects).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task OpaqueSerializerIsNotChecked(CancellationToken cancellationToken) {
+        await using var provider = Direct(builder => builder
+            .UseSerializer(_ => new OpaqueSerializer())
+            .UseEventMap(Map)
+            .AddEventHandler(new Recorder())
+        );
+        var subscription = provider.GetRequiredService<DirectSub>();
+
+        await Start(subscription, cancellationToken);
+
+        await Assert.That(subscription.Connects).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task UnmappedSubscriptionIsNotChecked(CancellationToken cancellationToken) {
+        await using var provider = Direct(builder => builder
+            .UseSerializer(_ => new DefaultEventSerializer(new(), new TypeMapper()))
+            .AddEventHandler(new Recorder())
+        );
+        var subscription = provider.GetRequiredService<DirectSub>();
+
+        await Start(subscription, cancellationToken);
+
+        await Assert.That(subscription.Connects).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task UnknownNameStaysIgnoredInUnmappedSubscription(CancellationToken cancellationToken) {
+        var mapper = new TypeMapper();
+        Map.RegisterTypes(mapper);
+        var mappedHandler = new Recorder();
+        var rawHandler    = new Recorder();
+
+        await using var mapped = WithMapper(mapper, handler: mappedHandler);
+        await using var raw    = Direct(builder => builder.UseSerializer(_ => new DefaultEventSerializer(new(), new TypeMapper())).AddEventHandler(rawHandler));
+
+        var mappedSubscription = mapped.GetRequiredService<DirectSub>();
+        var rawSubscription    = raw.GetRequiredService<DirectSub>();
+        await Start(mappedSubscription, cancellationToken);
+        await Start(rawSubscription, cancellationToken);
+
+        var data = """{"A":1}"""u8.ToArray();
+        await mappedSubscription.Handle(Context(mappedSubscription.Deserialize("v1", data), 0, SubscriptionId, cancellationToken));
+        var context = Context(rawSubscription.Deserialize("v1", data), 0, SubscriptionId, cancellationToken);
+        await rawSubscription.Handle(context);
+
+        await Assert.That(mappedHandler.Handled.Single()).IsEqualTo(new D(1));
+        await Assert.That(rawHandler.Handled).IsEmpty();
+        await Assert.That(context.WasIgnored()).IsTrue();
+    }
+
+    static ValueTask Start(DirectSub subscription, CancellationToken cancellationToken)
+        => subscription.Subscribe(_ => { }, (_, _, _) => { }, cancellationToken);
+
+    static ServiceProvider WithMapper(TypeMapper mapper, EventMap? map = null, IEventHandler? handler = null)
+        => Direct(builder => builder
+            .UseSerializer(_ => new DefaultEventSerializer(new(), mapper))
+            .UseEventMap(map ?? Map)
+            .AddEventHandler(handler ?? new Recorder())
+        );
+
     static ServiceProvider Direct(Action<SubscriptionBuilder<DirectSub, DirectOptions>> configure)
         => new ServiceCollection().AddSubscription(SubscriptionId, configure).BuildServiceProvider();
 
@@ -295,6 +404,14 @@ public class SubscriptionEventMapTests {
 
     internal record Other(int A);
 
+    internal record SharedV1(int A);
+
+    sealed class OpaqueSerializer : IEventSerializer {
+        public DeserializationResult DeserializeEvent(ReadOnlySpan<byte> data, string eventType, string contentType) => throw new NotSupportedException();
+
+        public SerializationResult SerializeEvent(object evt) => throw new NotSupportedException();
+    }
+
     sealed class Recorder : Eventuous.Subscriptions.EventHandler {
         public ConcurrentQueue<object> Handled   { get; } = new();
         public object?                 Partition { get; private set; }
@@ -350,7 +467,15 @@ public class SubscriptionEventMapTests {
         : EventSubscription<DirectOptions>(options, consumePipe, NullLoggerFactory.Instance, eventSerializer) {
         public ValueTask Handle(IMessageConsumeContext context) => Handler(context);
 
-        protected override ValueTask Connect(SubscriptionRun run) => default;
+        public int Connects { get; private set; }
+
+        public object? Deserialize(string eventType, byte[] data) => DeserializeData("application/json", eventType, data, "test-stream");
+
+        protected override ValueTask Connect(SubscriptionRun run) {
+            Connects++;
+
+            return default;
+        }
     }
 
     record PollingOptions : SubscriptionWithCheckpointOptions;

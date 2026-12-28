@@ -79,11 +79,12 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
             throw new ObjectDisposedException(GetType().FullName);
         }
 
-        // Guarded because CreateRun can throw: a session published with no supervisor to clear it is an
+        // Guarded because the name check and CreateRun can throw: a session published with no supervisor to clear it is an
         // unstoppable subscription whose DisposeAsync never returns.
         SubscriptionRun? run = null;
 
         try {
+            VerifyEventMapNames();
             run = CreateRun(lifetime.Token);
             await Connect(run).NoContext();
         } catch {
@@ -102,6 +103,19 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
         ReportConnected(session);
 
         _ = Task.Run(() => RunSubscriptionLoop(session, run), CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Fails if the serializer doesn't know the stored contracts of the event maps, as their events would be ignored.
+    /// Done here and not when the subscription is created, because names can be registered at any time before it starts.
+    /// </summary>
+    void VerifyEventMapNames() {
+        // Other serializers don't expose the mapper, if they have one
+        if (EventSerializer is not IUseTypeMapper serializer) return;
+
+        foreach (var filter in Pipe.RegisteredFilters.OfType<EventMapFilter>()) {
+            filter.Maps.VerifyNames(serializer.TypeMapper, SubscriptionId);
+        }
     }
 
     public async ValueTask Unsubscribe(OnUnsubscribed onUnsubscribed, CancellationToken cancellationToken) {
