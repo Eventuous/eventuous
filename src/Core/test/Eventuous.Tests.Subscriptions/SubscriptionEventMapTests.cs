@@ -214,6 +214,74 @@ public class SubscriptionEventMapTests {
         await Assert.That(handler.Handled.ToArray()).IsEquivalentTo(new object[] { new D(0), new D(2) });
     }
 
+    /// <summary>
+    /// The filter before the partitions also acknowledges events, but only the ones that already have a result. A conversion
+    /// runs before the handlers, so until it fails there is none, and after that the result is the failure.
+    /// </summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CheckpointStaysBeforeFailedEventInPartition(bool returnAfterFailure, CancellationToken cancellationToken) {
+        using var fail = new ManualResetEventSlim(returnAfterFailure);
+
+        var converting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var returned   = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dropped    = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler    = new Recorder();
+        var store      = new NoOpCheckpointStore();
+
+        var map = EventMap.Create(x => x.Read<V1, D>("v1", e => {
+                    if (e.A >= 0) return new(e.A);
+
+                    converting.TrySetResult();
+                    fail.Wait(Timeout);
+
+                    throw new InvalidOperationException("negative");
+                }
+            )
+        );
+
+        await using var provider = Checkpointed(
+            true,
+            store,
+            handler,
+            map,
+            builder => builder
+                .AddEventHandler(new SecondHandler())
+                .AddConsumeFilterFirst(new PartitioningFilter(2, ctx => ctx.GlobalPosition.ToString(), uint.Parse))
+                .AddConsumeFilterFirst(new ReturnControl(ReturnFromPartition)),
+            new V1(-1),
+            new V1(1)
+        );
+        var subscription = provider.GetRequiredService<PollingSub>();
+
+        await subscription.Subscribe(_ => { }, (_, _, e) => dropped.TrySetResult(e), cancellationToken);
+
+        if (!returnAfterFailure) {
+            // The second event only gets here when the filters before the partitions are done with the first one
+            await Assert.That(await Wait.Until(() => handler.Handled.Contains(new D(1)), Timeout)).IsTrue();
+            fail.Set();
+        }
+
+        await returned.Task.WaitAsync(Timeout, cancellationToken);
+        var exception = await dropped.Task.WaitAsync(Timeout, cancellationToken);
+        await subscription.Unsubscribe(_ => { }, cancellationToken);
+
+        await Assert.That(exception).IsTypeOf<EventMappingException>();
+        var checkpoint = await store.GetLastCheckpoint(SubscriptionId, cancellationToken);
+        await Assert.That(checkpoint.Position).IsNull();
+
+        return;
+
+        async Task ReturnFromPartition(IMessageConsumeContext context) {
+            if (context.GlobalPosition != 0) return;
+
+            await converting.Task.WaitAsync(Timeout);
+            if (returnAfterFailure) await Wait.Until(context.HasFailed, Timeout);
+            returned.TrySetResult();
+        }
+    }
+
     [Test]
     [NotInParallel]
     public async Task PartitionTagIsKept() {
@@ -358,15 +426,25 @@ public class SubscriptionEventMapTests {
     static ServiceProvider Direct(Action<SubscriptionBuilder<DirectSub, DirectOptions>> configure)
         => new ServiceCollection().AddSubscription(SubscriptionId, configure).BuildServiceProvider();
 
-    static ServiceProvider Checkpointed(bool throwOnError, ICheckpointStore store, IEventHandler handler, params object[] messages) {
+    static ServiceProvider Checkpointed(bool throwOnError, ICheckpointStore store, IEventHandler handler, params object[] messages)
+        => Checkpointed(throwOnError, store, handler, Map, _ => { }, messages);
+
+    static ServiceProvider Checkpointed(
+            bool                        throwOnError,
+            ICheckpointStore            store,
+            IEventHandler               handler,
+            EventMap                    map,
+            Action<SubscriptionBuilder> configure,
+            params object[]             messages
+        ) {
         var mapper = new TypeMapper();
-        Map.RegisterTypes(mapper);
+        map.RegisterTypes(mapper);
 
         return new ServiceCollection()
             .AddSingleton(messages)
             .AddSubscription<PollingSub, PollingOptions>(
                 SubscriptionId,
-                builder => builder
+                builder => configure(builder
                     .Configure(x => {
                             x.ThrowOnError              = throwOnError;
                             x.CheckpointCommitBatchSize = 1;
@@ -375,8 +453,9 @@ public class SubscriptionEventMapTests {
                     )
                     .UseSerializer(_ => new DefaultEventSerializer(new(), mapper))
                     .UseCheckpointStore(_ => store)
-                    .UseEventMap(Map)
+                    .UseEventMap(map)
                     .AddEventHandler(handler)
+                )
             )
             .BuildServiceProvider();
     }
@@ -470,6 +549,20 @@ public class SubscriptionEventMapTests {
             }
 
             return null;
+        }
+    }
+
+    sealed class SecondHandler : BaseEventHandler {
+        public override ValueTask<EventHandlingStatus> HandleEvent(IMessageConsumeContext context) => new(EventHandlingStatus.Success);
+    }
+
+    /// <summary>
+    /// Controls when the filters before the partitions get the control back.
+    /// </summary>
+    sealed class ReturnControl(Func<IMessageConsumeContext, Task> until) : ConsumeFilter<AsyncConsumeContext> {
+        protected override async ValueTask Send(AsyncConsumeContext context, LinkedListNode<IConsumeFilter>? next) {
+            await next!.Value.Send(context, next.Next);
+            await until(context);
         }
     }
 
