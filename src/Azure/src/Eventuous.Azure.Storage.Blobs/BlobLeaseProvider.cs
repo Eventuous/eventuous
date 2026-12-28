@@ -77,15 +77,18 @@ public class BlobLeaseProvider : ILeaseProvider {
         }
     }
 
-    // If-None-Match makes concurrent creates race losslessly; a conflict just means someone else
-    // created the blob first.
+    // A conflict means someone else won the create race. LeaseIdMissing covers the case where
+    // the winner already holds a native lease — newer Azurite checks the lease before If-None-Match.
     async Task CreateBlob(BlobClient blob, CancellationToken cancellationToken) {
         try {
             await blob.UploadAsync(Stream.Null, new BlobUploadOptions {
                 Conditions = new BlobRequestConditions { IfNoneMatch = ETag.All }
             }, cancellationToken).NoContext();
-        } catch (RequestFailedException ex) when (BlobStore.IsConcurrencyConflict(ex)) { }
+        } catch (RequestFailedException ex) when (BlobStore.IsConcurrencyConflict(ex) || IsLeaseIdMissing(ex)) { }
     }
+
+    static bool IsLeaseIdMissing(RequestFailedException ex)
+        => ex.Status == 412 && ex.ErrorCode == BlobErrorCode.LeaseIdMissing.ToString();
 
     static async Task<Lease> Acquire(BlobClient blob, string leaseId, string token, TimeSpan duration, CancellationToken cancellationToken) {
         var response = await blob.GetBlobLeaseClient(token).AcquireAsync(duration, cancellationToken: cancellationToken).NoContext();
