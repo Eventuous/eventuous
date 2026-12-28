@@ -11,20 +11,19 @@ BEGIN
         @current_version INT,
         @stream_id INT;
 
+    -- The caller doesn't start a transaction. XACT_ABORT rolls this one back when an error is thrown.
+    BEGIN TRANSACTION;
+
+    -- UPDLOCK makes concurrent appends wait, so events added after the version check are not deleted.
     SELECT
         @current_version = [Version],
         @stream_id = StreamId
-    FROM __schema__.Streams
+    FROM __schema__.Streams WITH (UPDLOCK)
     WHERE StreamName = @stream_name;
 
     IF @stream_id IS NULL
     BEGIN
         ;THROW 50001, 'StreamNotFound', 1;
-    END;
-
-    IF @current_version < @position
-    BEGIN
-        RETURN;
     END;
 
     IF @expected_version != -2 AND @expected_version != @current_version
@@ -38,4 +37,6 @@ BEGIN
     FROM __schema__.Messages m
     WHERE m.StreamId = @stream_id
     AND m.StreamPosition < @position;
+
+    COMMIT TRANSACTION;
 END;

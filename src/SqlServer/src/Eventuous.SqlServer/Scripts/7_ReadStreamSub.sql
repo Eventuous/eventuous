@@ -20,5 +20,5 @@ BEGIN
     FROM __schema__.Messages
     WHERE StreamId = @stream_id
     AND StreamPosition >= @from_position
-    ORDER BY GlobalPosition;
+    ORDER BY StreamPosition;
 END;

@@ -16,6 +16,9 @@ public record SqliteStoreOptions {
 }
 
 public class SqliteStore : SqlEventStoreBase<SqliteConnection, SqliteTransaction> {
+    // SQLITE_CONSTRAINT_UNIQUE
+    const int UniqueConstraintFailed = 2067;
+
     readonly GetSqliteConnection _getConnection;
 
     public Schema Schema { get; }
@@ -82,8 +85,6 @@ public class SqliteStore : SqlEventStoreBase<SqliteConnection, SqliteTransaction
         ) {
         var persistedEvents = events.Where(x => x.Payload != null).Select(Convert).ToArray();
 
-        if (persistedEvents.Length == 0) return AppendEventsResult.NoOp;
-
         await using var connection  = await OpenConnection(cancellationToken).NoContext();
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).NoContext();
 
@@ -118,9 +119,7 @@ public class SqliteStore : SqlEventStoreBase<SqliteConnection, SqliteTransaction
             foreach (var append in appends) {
                 var persistedEvents = append.Events.Where(x => x.Payload != null).Select(Convert).ToArray();
 
-                results[i++] = persistedEvents.Length == 0
-                    ? AppendEventsResult.NoOp
-                    : await AppendToStream(connection, transaction, append.StreamName, append.ExpectedVersion, persistedEvents, cancellationToken);
+                results[i++] = await AppendToStream(connection, transaction, append.StreamName, append.ExpectedVersion, persistedEvents, cancellationToken);
             }
 
             await transaction.CommitAsync(cancellationToken).NoContext();
@@ -147,6 +146,8 @@ public class SqliteStore : SqlEventStoreBase<SqliteConnection, SqliteTransaction
             NewPersistedEvent[]   persistedEvents,
             CancellationToken     cancellationToken
         ) {
+        if (persistedEvents.Length == 0) return await CheckStream(connection, transaction, stream, expectedVersion, cancellationToken).NoContext();
+
         // Ensure stream exists (idempotent insert)
         await using (var insertStreamCmd = connection.GetTextCommand(
                          $"INSERT OR IGNORE INTO {Schema.StreamsTable} (stream_name, version) VALUES (@name, -1)",
@@ -171,15 +172,7 @@ public class SqliteStore : SqlEventStoreBase<SqliteConnection, SqliteTransaction
             currentVersion = reader.GetInt32(1);
         }
 
-        // Validate expected version
-        if (expectedVersion != ExpectedStreamVersion.Any && currentVersion != expectedVersion.Value) {
-            throw new AppendToStreamException(
-                stream,
-                new InvalidOperationException(
-                    $"WrongExpectedVersion {expectedVersion.Value}, current version {currentVersion}"
-                )
-            );
-        }
+        if (IsWrongVersion(expectedVersion, currentVersion)) throw new AppendToStreamException(stream, WrongVersion(expectedVersion, currentVersion));
 
         // Insert events
         var  now                = DateTime.UtcNow.ToString("o");
@@ -226,6 +219,43 @@ public class SqliteStore : SqlEventStoreBase<SqliteConnection, SqliteTransaction
         return new((ulong)lastGlobalPosition, newVersion);
     }
 
+    /// <summary>
+    /// Checks the expected version when there's nothing to append, without creating a stream that doesn't exist
+    /// </summary>
+    async Task<AppendEventsResult> CheckStream(
+            SqliteConnection      connection,
+            SqliteTransaction     transaction,
+            StreamName            stream,
+            ExpectedStreamVersion expectedVersion,
+            CancellationToken     cancellationToken
+        ) {
+        await using var cmd = connection.GetTextCommand(
+                $"""
+                 SELECT s.version, (SELECT MAX(m.global_position) FROM {Schema.MessagesTable} m WHERE m.stream_id = s.stream_id)
+                 FROM {Schema.StreamsTable} s
+                 WHERE s.stream_name = @name
+                 """,
+                transaction
+            )
+            .Add("@name", stream.ToString());
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).NoContext();
+
+        var result = await reader.ReadAsync(cancellationToken).NoContext()
+            ? new(reader.IsDBNull(1) ? 0 : (ulong)reader.GetInt64(1), reader.GetInt64(0))
+            : AppendEventsResult.NoOp;
+
+        return IsWrongVersion(expectedVersion, result.NextExpectedVersion)
+            ? throw new AppendToStreamException(stream, WrongVersion(expectedVersion, result.NextExpectedVersion))
+            : result;
+    }
+
+    static bool IsWrongVersion(ExpectedStreamVersion expectedVersion, long currentVersion)
+        => expectedVersion != ExpectedStreamVersion.Any && expectedVersion.Value != currentVersion;
+
+    static InvalidOperationException WrongVersion(ExpectedStreamVersion expectedVersion, long currentVersion)
+        => new($"WrongExpectedVersion {expectedVersion.Value}, current version {currentVersion}");
+
     NewPersistedEvent Convert(NewStreamEvent evt) {
         var data = Serializer.SerializeEvent(evt.Payload!);
         var meta = MetaSerializer.Serialize(evt.Metadata);
@@ -237,10 +267,40 @@ public class SqliteStore : SqlEventStoreBase<SqliteConnection, SqliteTransaction
 
     protected override bool IsStreamNotFound(Exception exception) => false;
 
-    protected override bool IsConflict(Exception exception) => exception is SqliteException { SqliteErrorCode: 19 };
+    // SQLite names the columns of a failed unique constraint only in the message. Other constraints, like the one on
+    // the event id, must not look like a version conflict because a retry would never succeed.
+    protected override bool IsConflict(Exception exception)
+        => exception is SqliteException { SqliteExtendedErrorCode: UniqueConstraintFailed } e && e.Message.Contains($"{Schema.MessagesTable}.stream_position");
 
     protected override DbCommand GetStreamExistsCommand(SqliteConnection connection, StreamName stream)
         => connection.GetTextCommand(Schema.StreamExists).Add("@name", stream.ToString());
+
+    /// <inheritdoc />
+    public override async Task TruncateStream(
+            StreamName             stream,
+            StreamTruncatePosition truncatePosition,
+            ExpectedStreamVersion  expectedVersion,
+            CancellationToken      cancellationToken
+        ) {
+        await using var connection  = await OpenConnection(cancellationToken).NoContext();
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).NoContext();
+
+        await using var versionCmd = connection
+            .GetTextCommand($"SELECT version FROM {Schema.StreamsTable} WHERE stream_name = @name", transaction)
+            .Add("@name", stream.ToString());
+
+        var version = await versionCmd.ExecuteScalarAsync(cancellationToken).NoContext() as long?;
+
+        if (version == null && expectedVersion.ExistingStream) throw new StreamNotFound(stream);
+
+        var currentVersion = version ?? ExpectedStreamVersion.NoStream.Value;
+        if (IsWrongVersion(expectedVersion, currentVersion)) throw new TruncateStreamException(stream, WrongVersion(expectedVersion, currentVersion));
+
+        await using var cmd = GetTruncateCommand(connection, stream, expectedVersion, truncatePosition);
+        cmd.Transaction = transaction;
+        await cmd.ExecuteNonQueryAsync(cancellationToken).NoContext();
+        await transaction.CommitAsync(cancellationToken).NoContext();
+    }
 
     protected override DbCommand GetTruncateCommand(
             SqliteConnection       connection,

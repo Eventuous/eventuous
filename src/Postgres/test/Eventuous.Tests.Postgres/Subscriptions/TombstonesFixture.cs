@@ -5,26 +5,96 @@ using Eventuous.Postgresql;
 using Eventuous.Postgresql.Extensions;
 using Eventuous.Postgresql.Subscriptions;
 using Eventuous.Sql.Base;
+using Eventuous.Sql.Base.Subscriptions;
+using Eventuous.Subscriptions;
 using Eventuous.Tests.Persistence.Base.Fixtures;
 using Eventuous.Tests.Subscriptions.Base;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace Eventuous.Tests.Postgres.Subscriptions;
 
 public class TombstonesFixture(
-        Action<PostgresAllStreamSubscriptionOptions> configureOptions
+        Action<PostgresAllStreamSubscriptionOptions> configureOptions,
+        string?                                      connectionSettings = null
     )
-    : SubscriptionFixture<PostgresStore, PostgresAllStreamSubscription, PostgresAllStreamSubscriptionOptions, TestEventHandler>(configureOptions, false) {
+    : SubscriptionFixture<PostgresStore, RecordingAllStreamSubscription, PostgresAllStreamSubscriptionOptions, TestEventHandler>(configureOptions, false) {
     protected internal new TestEventHandler Handler => base.Handler;
     protected internal new ValueTask StartSubscription() => base.StartSubscription();
     protected internal new ValueTask StopSubscription() => base.StopSubscription();
 
+    protected override string GetConnectionString() => $"{base.GetConnectionString()};{connectionSettings}";
+
+    protected override void GetDependencies(IServiceProvider provider) {
+        base.GetDependencies(provider);
+        TypeMapper.RegisterKnownEventTypes(typeof(TestEvent).Assembly);
+        _subscription = (RecordingAllStreamSubscription)provider.GetRequiredService<IMessageSubscription>();
+    }
+
+    RecordingAllStreamSubscription _subscription = null!;
+
+    public IReadOnlyCollection<GapHandlingAttempt> GapHandlingAttempts => _subscription.Attempts;
+
     /// <summary>
-    /// Two events, then a global position burnt by a rolled back append, then three more events. The burnt
-    /// position is never filled, so only gap handling decides whether the last three are ever seen.
+    /// Waits until the subscription tried to fill the position twice, and found both times that the append might still
+    /// be open. Returns how many such attempts there were when the timeout expires.
     /// </summary>
-    public async Task ArrangePermanentGap(StreamName streamName) {
+    public async Task<int> WaitForTwoPendingAttempts(long position, CancellationToken cancellationToken) {
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+
+        while (CountPending() < 2 && DateTime.UtcNow < deadline) {
+            await Task.Delay(50, cancellationToken);
+        }
+
+        return CountPending();
+
+        int CountPending() => _subscription.Attempts.Count(x => x == new GapHandlingAttempt(position, GapHandlingResult.Pending));
+    }
+
+    public Task AppendTestEvent(StreamName stream)
+        => EventStore.AppendEvents(stream, ExpectedStreamVersion.NoStream, [new(Guid.NewGuid(), TestEvent.Create(), new())], CancellationToken.None);
+
+    /// <summary>
+    /// Appends one event to a new stream and returns the transaction, which is still open.
+    /// </summary>
+    public async Task<NpgsqlTransaction> AppendWithoutCommit(NpgsqlConnection connection, StreamName stream, object evt, CancellationToken cancellationToken) {
+        var serialized  = Serializer.SerializeEvent(evt);
+        var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        await using var command = new NpgsqlCommand(
+            $"""
+             select * from {SchemaName}.append_events(
+                 @stream, -1, (now() at time zone 'utc'), array[row(@id, @type, @data::jsonb, '{"{}"}'::jsonb)::{SchemaName}.stream_message]
+             )
+             """,
+            connection,
+            transaction
+        );
+        command.Parameters.AddWithValue("stream", stream.ToString());
+        command.Parameters.AddWithValue("id", Guid.NewGuid());
+        command.Parameters.AddWithValue("type", serialized.EventType);
+        command.Parameters.AddWithValue("data", System.Text.Encoding.UTF8.GetString(serialized.Payload));
+        await command.ExecuteNonQueryAsync(cancellationToken);
+
+        return transaction;
+    }
+
+    public async Task Execute(string sql) {
+        await using var command = DataSource.CreateCommand(sql);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>
+    /// Two events, then global positions burnt by rolled back appends (one by default), then three more events. The burnt
+    /// positions are never filled, so only gap handling decides whether the last three are ever seen.
+    /// </summary>
+    public async Task ArrangePermanentGap(StreamName streamName, int positions = 1) {
         await this.AppendEvents(streamName, [.. this.CreateEvents(2)], ExpectedStreamVersion.NoStream);
-        await InsertGap(streamName, 1);
+
+        for (var i = 0; i < positions; i++) {
+            await InsertGap(streamName, 1);
+        }
+
         await this.AppendEvents(streamName, [.. this.CreateEvents(3)], ExpectedStreamVersion.Any);
     }
 

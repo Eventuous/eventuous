@@ -9,9 +9,11 @@ declare
     _current_version integer;
     _stream_id integer;
 begin
+    -- The row lock makes concurrent appends wait, so events added after the version check are not deleted
     select s.version, s.stream_id into _current_version, _stream_id
     from __schema__.streams s
-    where s.stream_name = _stream_name;
+    where s.stream_name = _stream_name
+    for update;
 
     if _stream_id is null then
         raise exception 'StreamNotFound';
@@ -19,10 +21,6 @@ begin
 
     if _expected_version != -2 and _expected_version != _current_version then
         raise exception 'WrongExpectedVersion %, current version %', _expected_version, _current_version;
-    end if;
-
-    if _current_version < _position then
-        return;
     end if;
 
     delete from __schema__.messages m where m.stream_id = _stream_id and m.stream_position < _position;

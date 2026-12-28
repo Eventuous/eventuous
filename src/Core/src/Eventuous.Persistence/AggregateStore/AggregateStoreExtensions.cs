@@ -16,11 +16,13 @@ public static class AggregateStoreExtensions {
         /// <typeparam name="TState">State type</typeparam>
         /// <typeparam name="TId">Aggregate id type</typeparam>
         /// <returns></returns>
+        /// <exception cref="PersistenceConfigurationException">Thrown if the declarations of the underlying store cannot be applied,
+        /// or if the map has a rule for an identity type that has a stream declaration</exception>
         [Obsolete("Use IEventReader.LoadAggregates instead.")]
         public async Task<T> Load
             <[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] T, TState, TId>(StreamNameMap streamNameMap, TId id, CancellationToken cancellationToken)
             where T : Aggregate<TState> where TId : Id where TState : State<TState>, new() {
-            var aggregate = await store.Load<T, TState>(streamNameMap.GetStreamName<T, TState, TId>(id), cancellationToken).NoContext();
+            var aggregate = await store.Load<T, TState>(store.GetStreamName<T, TState, TId>(id, streamNameMap), cancellationToken).NoContext();
 
             return aggregate.WithId<T, TState, TId>(id);
         }
@@ -36,6 +38,8 @@ public static class AggregateStoreExtensions {
         /// <typeparam name="TState">State type</typeparam>
         /// <typeparam name="TId">Aggregate id type</typeparam>
         /// <returns></returns>
+        /// <exception cref="PersistenceConfigurationException">Thrown if the declarations of the underlying store cannot be applied,
+        /// or if the map has a rule for an identity type that has a stream declaration</exception>
         [Obsolete("Use IEventReader.LoadAggregates instead.")]
         public async Task<TAggregate> LoadOrNew<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TAggregate, TState, TId>(
                 StreamNameMap     streamNameMap,
@@ -43,10 +47,22 @@ public static class AggregateStoreExtensions {
                 CancellationToken cancellationToken
             )
             where TAggregate : Aggregate<TState> where TId : Id where TState : State<TState>, new() {
-            var aggregate = await store.LoadOrNew<TAggregate, TState>(streamNameMap.GetStreamName<TAggregate, TState, TId>(id), cancellationToken).NoContext();
+            var aggregate = await store.LoadOrNew<TAggregate, TState>(store.GetStreamName<TAggregate, TState, TId>(id, streamNameMap), cancellationToken).NoContext();
 
             return aggregate.WithId<TAggregate, TState, TId>(id);
         }
+    }
+
+    /// <summary>
+    /// Gets the declared stream name if the endpoints of the aggregate store are known, otherwise the name is always the legacy one.
+    /// </summary>
+    internal static StreamName GetStreamName<TAggregate, TState, TId>(this IAggregateStore store, TId id, StreamNameMap? streamNameMap = null)
+        where TAggregate : Aggregate<TState> where TState : State<TState>, new() where TId : Id {
+        return store is IHaveEndpoints endpoints
+            ? StreamResolver.ForId<TState, TId>(null, endpoints.Reader, endpoints.Writer, id, streamNameMap, GetLegacyName).Stream
+            : GetLegacyName();
+
+        StreamName GetLegacyName() => AggregatePersistenceExtensions.GetLegacyName<TAggregate, TState, TId>(id, streamNameMap);
     }
 
     internal static TAggregate WithId<TAggregate, TState, TId>(this TAggregate aggregate, TId id)
@@ -59,4 +75,13 @@ public static class AggregateStoreExtensions {
 
         return aggregate;
     }
+}
+
+/// <summary>
+/// Aggregate store that exposes its reader and writer, so declarations can be found by ID.
+/// </summary>
+interface IHaveEndpoints {
+    IEventReader Reader { get; }
+
+    IEventWriter Writer { get; }
 }

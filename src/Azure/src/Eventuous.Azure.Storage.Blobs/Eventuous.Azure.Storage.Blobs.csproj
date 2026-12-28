@@ -8,8 +8,6 @@
 
   <ItemGroup>
     <PackageReference Include="Azure.Storage.Blobs" />
-    <!-- Azure.Storage.Blobs alone resolves to a version with known vulnerabilities -->
-    <PackageReference Include="System.Text.Json" />
   </ItemGroup>
 
   <ItemGroup>

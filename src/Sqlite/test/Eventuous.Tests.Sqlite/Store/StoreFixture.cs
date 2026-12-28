@@ -5,10 +5,10 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Eventuous.Tests.Sqlite.Store;
 
 public sealed class StoreFixture : SqliteStoreFixtureBase {
-    readonly string _schemaName = GetSchemaName();
+    public string SchemaName { get; } = GetSchemaName();
 
     protected override void SetupServices(IServiceCollection services) {
-        services.AddEventuousSqlite(ConnectionString, _schemaName, true);
+        services.AddEventuousSqlite(ConnectionString, SchemaName, true);
         services.AddEventStore<SqliteStore>();
     }
 }

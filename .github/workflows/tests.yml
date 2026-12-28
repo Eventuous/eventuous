@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dotnet-version: [ '8.0', '9.0', '10.0' ]
+        dotnet-version: [ '10.0', '11.0' ]
     steps:
       -
         name: Checkout
@@ -26,9 +26,8 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
-            8.0.x
-            9.0.x
             10.0.x
+            11.0.x
       -
         name: Run tests
         run: |
@@ -103,6 +102,8 @@ jobs:
             project: src/Azure/test/Eventuous.Tests.Azure.ServiceBus/Eventuous.Tests.Azure.ServiceBus.csproj
           - name: azure-blobs
             project: src/Azure/test/Eventuous.Tests.Azure.Storage.Blobs/Eventuous.Tests.Azure.Storage.Blobs.csproj
+            # A run once passed with 5 of the 21 tests reported. Raise this when adding tests.
+            minimum-tests: 21
           - name: googlepubsub
             project: src/GooglePubSub/test/Eventuous.Tests.GooglePubSub/Eventuous.Tests.GooglePubSub.csproj
           - name: signalr-integration
@@ -116,12 +117,11 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
-            8.0.x
-            9.0.x
             10.0.x
+            11.0.x
       -
         name: Run tests
-        run: dotnet test "${{ matrix.suite.project }}" -c "Debug CI" -f net10.0
+        run: dotnet test "${{ matrix.suite.project }}" -c "Debug CI" -f net11.0 --minimum-expected-tests ${{ matrix.suite.minimum-tests || 1 }}
       -
         name: Upload Test Results
         if: always()

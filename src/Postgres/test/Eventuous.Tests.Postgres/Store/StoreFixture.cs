@@ -13,6 +13,8 @@ public partial class StoreFixture() : StoreFixtureBase<PostgreSqlContainer>(LogL
 
     readonly string _schemaName = GetSchemaName();
 
+    public string SchemaName => _schemaName;
+
     protected override void SetupServices(IServiceCollection services) {
         services.AddEventuousPostgres(Container.GetConnectionString(), _schemaName, true);
         services.AddEventStore<PostgresStore>();

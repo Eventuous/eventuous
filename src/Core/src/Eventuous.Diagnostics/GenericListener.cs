@@ -6,9 +6,6 @@
 namespace Eventuous.Diagnostics;
 
 using Metrics;
-#if NET8_0
-using Lock = object;
-#endif
 
 public abstract class GenericListener : IObserver<KeyValuePair<string, object?>> {
     readonly IDisposable? _listenerSubscription;

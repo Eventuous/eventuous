@@ -118,10 +118,18 @@ public static class SubscriptionRegistrationExtensions {
         return;
 
         static GetSubscriptionEndOfStream GetEndOfStream(IServiceProvider sp, SubscriptionBuilder<T, TOptions> b, string? groupName) {
-            var subscription = b.ResolveSubscription(sp) as IMeasuredSubscription;
-            var measure = subscription!.GetMeasure();
+            var resolved     = b.ResolveSubscription(sp);
+            var subscription = (IMeasuredSubscription)resolved;
+            var measure      = subscription.GetMeasure();
 
-            return groupName == null ? measure : GateMeasureOnActiveGroup(sp, measure, groupName);
+            // Group subscriptions gate per subscription, so they cannot share a deduplicated source
+            // read: one demoted group's Invalid must not poison another group's shared tail read, and
+            // an active group's read must not leak into a demoted one.
+            if (groupName != null) return GateMeasureOnActiveGroup(sp, measure, groupName);
+
+            return subscription.EndOfStreamSourceKey is { } key
+                ? new RegisteredSubscriptionMeasure(resolved.SubscriptionId, key, measure).GetEndOfStream
+                : measure;
         }
 
         static GetSubscriptionEndOfStream GateMeasureOnActiveGroup(IServiceProvider sp, GetSubscriptionEndOfStream measure, string groupName) {

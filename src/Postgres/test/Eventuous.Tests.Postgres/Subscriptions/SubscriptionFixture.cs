@@ -22,6 +22,8 @@ public class SubscriptionFixture<TEventStore, TSubscription, TSubscriptionOption
     where TEventHandler : class, IEventHandler {
     protected internal readonly string SchemaName = GetSchemaName();
 
+    protected virtual string GetConnectionString() => Container.GetConnectionString();
+
     protected override PostgreSqlContainer CreateContainer() => PostgresContainer.Create();
 
     protected override PostgresCheckpointStore GetCheckpointStore(IServiceProvider sp) => sp.GetRequiredService<PostgresCheckpointStore>();
@@ -34,7 +36,7 @@ public class SubscriptionFixture<TEventStore, TSubscription, TSubscriptionOption
     protected override void SetupServices(IServiceCollection services) {
         base.SetupServices(services);
         services.AddSingleton(new SchemaInfo(SchemaName));
-        services.AddEventuousPostgres(Container.GetConnectionString(), SchemaName, true);
+        services.AddEventuousPostgres(GetConnectionString(), SchemaName, true);
         services.AddEventStore<TEventStore>();
         services.AddSingleton(new TestEventHandlerOptions());
         services.AddPostgresCheckpointStore();

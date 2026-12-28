@@ -1,6 +1,6 @@
 <Project>
     <PropertyGroup>
-        <TargetFrameworks>net10.0;net9.0;net8.0</TargetFrameworks>
+        <TargetFrameworks>net11.0;net10.0</TargetFrameworks>
         <LangVersion>preview</LangVersion>
         <NoWarn>$(NoWarn);CS1591;CS0618;</NoWarn>
         <Nullable>enable</Nullable>
@@ -29,6 +29,8 @@
         <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
         <TestingPlatformCommandLineArguments>--report-trx --results-directory $(RepoRoot)/test-results/$(TargetFramework)</TestingPlatformCommandLineArguments>
         <TestingPlatformCaptureOutput>false</TestingPlatformCaptureOutput>
+        <!-- Tests serve no static assets. In Debug, the .NET 11 SDK adds hot reload scripts to every web project, and they conflict in web test projects referencing other web projects -->
+        <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
     </PropertyGroup>
     <PropertyGroup Condition="!($(MSBuildProjectName.StartsWith('Eventuous.Tests')))">
         <IsPackable>true</IsPackable>
@@ -37,6 +39,8 @@
         <PublishRepositoryUrl>true</PublishRepositoryUrl>
         <EmbedUntrackedSources>true</EmbedUntrackedSources>
         <UpdateVersionProperties>true</UpdateVersionProperties>
+        <!-- Previews lead up to 1.0, as they contain breaking changes since 0.17 -->
+        <MinVerMinimumMajorMinor>1.0</MinVerMinimumMajorMinor>
         <PackageIcon>e-logo.png</PackageIcon>
         <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
         <RepositoryUrl>https://github.com/eventuous/Eventuous.git</RepositoryUrl>

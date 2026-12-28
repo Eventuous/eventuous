@@ -24,6 +24,8 @@ public class SubscriptionFixture<TSubscription, TSubscriptionOptions, TEventHand
     where TEventHandler : class, IEventHandler {
     protected internal readonly string SchemaName = GetSchemaName();
 
+    protected virtual string GetConnectionString() => Container.GetConnectionString();
+
     protected override MsSqlContainer CreateContainer() => SqlContainer.Create();
 
     protected override SqlServerCheckpointStore GetCheckpointStore(IServiceProvider sp)
@@ -31,14 +33,14 @@ public class SubscriptionFixture<TSubscription, TSubscriptionOptions, TEventHand
 
     protected override void ConfigureSubscription(TSubscriptionOptions options) {
         options.Schema           = SchemaName;
-        options.ConnectionString = Container.GetConnectionString();
+        options.ConnectionString = GetConnectionString();
         configureOptions(options);
     }
 
     protected override void SetupServices(IServiceCollection services) {
         base.SetupServices(services);
         services.AddSingleton(new SchemaInfo(SchemaName));
-        services.AddEventuousSqlServer(Container.GetConnectionString(), SchemaName, true);
+        services.AddEventuousSqlServer(GetConnectionString(), SchemaName, true);
         services.AddEventStore<SqlServerStore>();
         services.AddSqlServerCheckpointStore();
         services.AddSingleton(new TestEventHandlerOptions());
@@ -57,7 +59,7 @@ public class SubscriptionFixture<TSubscription, TSubscriptionOptions, TEventHand
     }
 
     public override async Task<ulong> GetLastPosition() {
-        await using var connection = await ConnectionFactory.GetConnection(Container.GetConnectionString(), default);
+        await using var connection = await ConnectionFactory.GetConnection(GetConnectionString(), default);
         await using var cmd        = connection.CreateCommand();
         cmd.CommandText = $"select max(GlobalPosition) from {SchemaName}.messages";
         var result = await cmd.ExecuteScalarAsync();

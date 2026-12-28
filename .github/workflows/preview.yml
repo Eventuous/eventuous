@@ -9,6 +9,10 @@ on:
       - '*.md'
 
 jobs:
+  code-style:
+    name: Code style
+    uses: ./.github/workflows/code-style.yml
+
   event_file:
     # Consumed by the Test Results workflow (test-results.yml) to publish results on the commit.
     name: "Event File"
@@ -28,7 +32,7 @@ jobs:
 
   nuget:
     runs-on: ubuntu-latest
-    needs: tests
+    needs: [ tests, code-style ]
     permissions:
       id-token: write
       contents: read
@@ -43,7 +47,7 @@ jobs:
         name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '11.0.x'
       -
         name: NuGet trusted publishing login
         id: nuget-login
@@ -51,7 +55,13 @@ jobs:
         with:
           user: ${{ secrets.NUGET_USER }}
       -
+        # On a tagged commit, MinVer produces the release version, which only the publish workflow should push
         name: Create and push NuGet package
         run: |
+          tags=$(git tag --points-at HEAD)
+          if [ -n "$tags" ]; then
+            echo "::notice::Skipped the preview packages because the commit is tagged: $tags"
+            exit 0
+          fi
           dotnet pack -c Release -o nuget -p:IncludeSymbols=true -p:SymbolPackageFormat=snupkg
           dotnet nuget push nuget/**/*.nupkg --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate

@@ -71,14 +71,22 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
 
     // ReSharper disable once CognitiveComplexity
 
-    private record DetectedGap(long Position, DateTime FirstSeen, bool RemediationAttempted = false);
+    /// <param name="NextVisible">Position of the event after the gap when it was found, so everything before it was missing</param>
+    /// <param name="FirstSeen">When the gap was found</param>
+    private record GapRange(long NextVisible, DateTime FirstSeen);
+
+    /// <param name="Position">The first missing position</param>
+    /// <param name="Range">The whole gap, which stays the same when the subscription moves to its next missing position</param>
+    /// <param name="LastResult">Outcome of the latest attempt to handle the position, if there was one</param>
+    private record DetectedGap(long Position, GapRange Range, GapHandlingResult? LastResult = null);
 
     /// <summary>
     /// The polling loop. Its only clean exit is a stop request; every other exit is a fault the pump in
     /// <see cref="Connect"/> reads as a drop.
     /// </summary>
     async Task Poll(SubscriptionRun run, long start, CancellationToken cancellationToken) {
-        DetectedGap? gap = null;
+        DetectedGap? gap      = null;
+        GapRange?    gapRange = null; // the latest one, kept when a position in it is resolved or skipped
 
         var retryCount   = 0;
         var currentDelay = Options.Polling.MinIntervalMs;
@@ -93,45 +101,20 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
 
         async Task<PollingResult> PollOnce() {
             try {
-                await using var connection = await OpenConnection(cancellationToken).NoContext();
-                await using var cmd        = PrepareCommand(connection, start);
-                await using var reader     = await cmd.ExecuteReaderAsync(cancellationToken).NoContext();
-
-                var result = reader.ReadEvents(cancellationToken);
-
-                var received = 0;
-
-                await foreach (var persistedEvent in result.NoContext(cancellationToken)) {
-                    // For All subscriptions we need to ensure we don't skip not-yet-committed events from other concurrent transactions.
-                    // If we observe a gap in the global position sequence, we stop processing further events in this poll cycle
-                    // and will retry on the next poll. This prevents advancing the checkpoint beyond an uncommitted (invisible) row.
-                    if (Kind == SubscriptionKind.All) {
-                        gap = DetectGap(start, persistedEvent, gap);
-
-                        if (gap != null)
-                            break;
-                    }
-
-                    if (!ShouldSkipEvent(persistedEvent)) {
-                        await HandleInternal(run, ToConsumeContext(run, persistedEvent, cancellationToken)).NoContext();
-                    }
-
-                    start = MoveStart(persistedEvent);
-                    received++;
-                }
-
+                // Releases the connection before handling a gap, which needs one too
+                var received = await ReadAndHandleEvents().NoContext();
 
                 // If a gap persists beyond timeout, attempt provider-specific remediation (e.g. tombstone insert).
                 if (Kind == SubscriptionKind.All && gap != null && Options.GapHandlingTimeoutMs != null) {
-                    var gapAge = DateTime.UtcNow - gap.FirstSeen;
+                    var gapAge = DateTime.UtcNow - gap.Range.FirstSeen;
 
                     if (gapAge.TotalMilliseconds >= Options.GapHandlingTimeoutMs.Value) {
-                        await HandleGapTimeout(gap.Position, start, cancellationToken).NoContext();
-                        gap = gap with { RemediationAttempted = true };
+                        var result = await HandleGapTimeout(gap.Position, start, cancellationToken).NoContext();
+                        gap = gap with { LastResult = result };
                     }
                 }
 
-                return new(true, gap != null, received);
+                return new(true, gap != null && received == 0, received);
             } catch (Exception e) {
                 // IsStopping alone isn't enough: providers can report unrelated aborts (e.g. SQL Server's
                 // "Operation cancelled by user.") with the same shape, so only trust it once the token agrees.
@@ -144,6 +127,48 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
                 // Let it propagate instead of reporting here too — a faulted pump is already a drop.
                 throw;
             }
+        }
+
+        async Task<int> ReadAndHandleEvents() {
+            await using var connection = await OpenConnection(cancellationToken).NoContext();
+            await using var cmd        = PrepareCommand(connection, start);
+            await using var reader     = await cmd.ExecuteReaderAsync(cancellationToken).NoContext();
+
+            var result = reader.ReadEvents(cancellationToken);
+
+            var received = 0;
+
+            await foreach (var persistedEvent in result.NoContext(cancellationToken)) {
+                // For All subscriptions we need to ensure we don't skip not-yet-committed events from other concurrent transactions.
+                // If we observe a gap in the global position sequence, we stop processing further events in this poll cycle
+                // and will retry on the next poll. This prevents advancing the checkpoint beyond an uncommitted (invisible) row.
+                if (Kind == SubscriptionKind.All) {
+                    // ReSharper disable AccessToModifiedClosure
+                    if (gap != null && CanSkipFailedPosition(gap, persistedEvent)) {
+                        // The attempt says nothing about the other missing positions, so they get their own ones
+                        start = gap.Position;
+                        received++; // it's progress, so the next poll must not wait
+                    }
+
+                    gap = DetectGap(start, persistedEvent, gap, gapRange);
+                    // ReSharper restore AccessToModifiedClosure
+
+                    if (gap != null) {
+                        gapRange = gap.Range;
+
+                        break;
+                    }
+                }
+
+                if (!ShouldSkipEvent(persistedEvent)) {
+                    await HandleInternal(run, ToConsumeContext(run, persistedEvent, cancellationToken)).NoContext();
+                }
+
+                start = MoveStart(persistedEvent);
+                received++;
+            }
+
+            return received;
         }
 
         async Task ExecutePollCycle() {
@@ -175,8 +200,14 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
         }
     }
 
-    DetectedGap? DetectGap(long start, PersistedEvent persistedEvent, DetectedGap? previousGap) {
-        var expectedNext = start < 0 ? 1 : start + 1; // global position identity starts at 1
+    /// <summary>
+    /// Global position of the first event in an empty store. A subscription that starts from the beginning waits for
+    /// this position, so the value must match the identity seed of the messages table. Default is 1.
+    /// </summary>
+    protected virtual long FirstGlobalPosition => 1;
+
+    DetectedGap? DetectGap(long start, PersistedEvent persistedEvent, DetectedGap? previousGap, GapRange? previousRange) {
+        var expectedNext = start < 0 ? FirstGlobalPosition : start + 1;
 
         if (persistedEvent.GlobalPosition <= expectedNext) return null;
 
@@ -195,14 +226,30 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
         if (previousGap?.Position == expectedNext) {
             if (Options.GapSkipTimeoutMs == null) return previousGap;
 
-            if (DateTime.UtcNow - previousGap.FirstSeen < TimeSpan.FromMilliseconds(Options.GapSkipTimeoutMs.Value)) return previousGap;
+            if (DateTime.UtcNow - previousGap.Range.FirstSeen < TimeSpan.FromMilliseconds(Options.GapSkipTimeoutMs.Value)) return previousGap;
 
             // Remediation resolves the position safely, unlike skipping it, so it gets its chance first.
-            return Options.GapHandlingTimeoutMs != null && !previousGap.RemediationAttempted ? previousGap : null;
+            // A position that it failed to resolve is skipped on its own, see CanSkipFailedPosition.
+            return Options.GapHandlingTimeoutMs != null ? previousGap : null;
         }
 
-        return new DetectedGap(expectedNext, DateTime.UtcNow);
+        // The next missing position of the same gap. It has been missing since the gap was found, so the timeouts don't
+        // start again, regardless of what happened to the positions before it.
+        return new DetectedGap(
+            expectedNext,
+            previousRange != null && expectedNext < previousRange.NextVisible ? previousRange : new(persistedEvent.GlobalPosition, DateTime.UtcNow)
+        );
     }
+
+    /// <summary>
+    /// Only a failed attempt allows skipping the position. When the latest attempt found that the append might still be
+    /// open, skipping the position could lose its event.
+    /// </summary>
+    bool CanSkipFailedPosition(DetectedGap gap, PersistedEvent persistedEvent)
+        => gap.LastResult == GapHandlingResult.Failed
+         && persistedEvent.GlobalPosition > gap.Position
+         && Options.GapSkipTimeoutMs != null
+         && DateTime.UtcNow - gap.Range.FirstSeen >= TimeSpan.FromMilliseconds(Options.GapSkipTimeoutMs.Value);
 
     /// <summary>
     /// Starts the subscription
@@ -213,13 +260,14 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
         var checkpoint = await GetCheckpoint(run).NoContext();
         var position   = checkpoint.Position;
 
-        if (position == null && Options.StartFrom == InitialPosition.Latest) {
-            var endOfStream = await GetSubscriptionEndOfStream(run.Token).NoContext();
-            if (endOfStream == EndOfStream.Invalid) {
-                throw new InvalidOperationException($"Could not get the end of the stream for subscription {SubscriptionId}");
+        if (checkpoint.IsEmpty && Options.StartFrom == InitialPosition.Latest) {
+            if (!_startedOnEmpty) {
+                position        = await GetLatestPosition(run.Token).NoContext();
+                _startedOnEmpty = position == null;
             }
-            await CheckpointStore.StoreCheckpoint(new(SubscriptionId, endOfStream.Position), true, run.Token).NoContext();
-            position = endOfStream.Position;
+
+            checkpoint = _startedOnEmpty ? Checkpoint.StartOfStream(SubscriptionId) : new(SubscriptionId, position);
+            await CheckpointStore.StoreCheckpoint(checkpoint, true, run.Token).NoContext();
         }
 
         // Local rather than a field: a later Connect on this instance must not move the position under a
@@ -243,6 +291,26 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
 
         // No handle of its own to release: registered purely to join the loop before the next Connect starts.
         run.OnDisconnect(_ => new(pumping));
+    }
+
+    // Set when the subscription started from the latest position with nothing to read, and there is no position before
+    // the first event. Everything that appears later is new, so a reconnect must read from the beginning instead of
+    // looking for the latest position again. The stored checkpoint says the same, but storing it can fail, and custom
+    // checkpoint stores might not support it.
+    bool _startedOnEmpty;
+
+    /// <summary>
+    /// Returns the position to start after, or null when the subscription must read from the very first event.
+    /// </summary>
+    async Task<ulong?> GetLatestPosition(CancellationToken cancellationToken) {
+        var last = await ReadLastPosition(cancellationToken).NoContext();
+
+        if (last.HasValue) return (ulong)last.Value;
+
+        // Nothing to read yet. Zero can be the position of the first event, so it can't be used to say "no events".
+        var first = Kind == SubscriptionKind.All ? FirstGlobalPosition : 0;
+
+        return first > 0 ? (ulong)(first - 1) : null;
     }
 
     /// <summary>
@@ -308,14 +376,15 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
 
     /// <summary>
     /// Provider-specific hook: attempt to resolve a persistent gap (e.g. insert tombstone rows).
-    /// Base implementation does nothing. Implementations should be idempotent; this method may be called repeatedly
-    /// until the gap is naturally filled by the original row becoming visible or by a remedial action (like tombstone insertion).
+    /// Base implementation does nothing and returns <see cref="GapHandlingResult.Failed"/>.
+    /// Implementations should be idempotent; this method may be called repeatedly until the gap is naturally filled by the original row becoming visible or by a remedial action (like tombstone insertion).
     /// </summary>
     /// <param name="gapPosition">The missing global position</param>
     /// <param name="currentStart">Current start pointer</param>
     /// <param name="cancellationToken"></param>
-    /// <returns></returns>
-    protected virtual ValueTask HandleGapTimeout(long gapPosition, long currentStart, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    /// <returns>The outcome, which decides if the gap can be skipped when <see cref="SqlSubscriptionOptionsBase.GapSkipTimeoutMs"/> expires</returns>
+    protected virtual ValueTask<GapHandlingResult> HandleGapTimeout(long gapPosition, long currentStart, CancellationToken cancellationToken)
+        => ValueTask.FromResult(GapHandlingResult.Failed);
 
     /// <summary>
     /// Determine if the event should be skipped instead of dispatched to user handlers.
@@ -327,6 +396,16 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
 
     [StructLayout(LayoutKind.Auto)]
     readonly record struct PollingResult(bool Continue, bool Retry, int ReceivedEvents);
+
+    /// <summary>Override to share end-of-stream reads for subscriptions with the same source.</summary>
+    public virtual object? EndOfStreamSourceKey => null;
+
+    /// <summary>
+    /// Creates an opaque source key from the given parts. Keys are equal when all their parts are equal.
+    /// The parts can be sensitive, as the key doesn't expose them.
+    /// </summary>
+    /// <param name="parts">Everything that identifies the source, like the connection, schema, and stream</param>
+    protected static object CreateEndOfStreamSourceKey(params object?[] parts) => new EndOfStreamSourceKey([.. parts]);
 
     GetSubscriptionEndOfStream IMeasuredSubscription.GetMeasure() => GetSubscriptionEndOfStream;
 
@@ -345,21 +424,28 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
 
     async ValueTask<EndOfStream> GetSubscriptionEndOfStream(CancellationToken cancellationToken) {
         try {
-            await using var connection = await OpenConnection(cancellationToken).NoContext();
-            await using var cmd        = PrepareEndOfStreamCommand(connection);
-            await using var reader     = await cmd.ExecuteReaderAsync(cancellationToken).NoContext();
+            var position = await ReadLastPosition(cancellationToken).NoContext();
 
-            // MAX(...) returns NULL on an empty table, and providers may return the position column as either
-            // Int32 or Int64, so guard against DBNull and convert rather than calling the strict GetInt64.
-            var position = await reader.ReadAsync(cancellationToken).NoContext() && reader[0] is not DBNull
-                ? Convert.ToInt64(reader[0])
-                : 0;
-
-            return new(SubscriptionId, (ulong)position, DateTime.UtcNow);
+            return new(SubscriptionId, (ulong)(position ?? 0), DateTime.UtcNow);
         } catch (Exception e) {
             Log.WarnLog?.Log(e, "Failed to get end of stream");
 
             return EndOfStream.Invalid;
         }
+    }
+
+    /// <summary>
+    /// Reads the position of the last event, or null when there are no events.
+    /// </summary>
+    async Task<long?> ReadLastPosition(CancellationToken cancellationToken) {
+        await using var connection = await OpenConnection(cancellationToken).NoContext();
+        await using var cmd        = PrepareEndOfStreamCommand(connection);
+        await using var reader     = await cmd.ExecuteReaderAsync(cancellationToken).NoContext();
+
+        // MAX(...) returns NULL on an empty table, and providers may return the position column as either
+        // Int32 or Int64, so guard against DBNull and convert rather than calling the strict GetInt64.
+        return await reader.ReadAsync(cancellationToken).NoContext() && reader[0] is not DBNull
+            ? Convert.ToInt64(reader[0])
+            : null;
     }
 }

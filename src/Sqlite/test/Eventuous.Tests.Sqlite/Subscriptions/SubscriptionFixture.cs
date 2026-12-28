@@ -5,6 +5,7 @@ using Eventuous.Sqlite.Subscriptions;
 using Eventuous.Subscriptions;
 using Eventuous.Subscriptions.Checkpoints;
 using Eventuous.Subscriptions.Diagnostics;
+using Eventuous.Subscriptions.Filters;
 using Eventuous.Sut.Domain;
 using Eventuous.TestHelpers;
 using Eventuous.TestHelpers.TUnit.Logging;
@@ -12,6 +13,7 @@ using Eventuous.Tests.Persistence.Base.Fixtures;
 using Eventuous.Tests.Subscriptions.Base;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using ILogger = Microsoft.Extensions.Logging.ILogger;
 
 namespace Eventuous.Tests.Sqlite.Subscriptions;
@@ -103,6 +105,16 @@ public partial class SubscriptionFixture<TSubscription, TSubscriptionOptions, TE
     internal ValueTask StopSubscription() => Subscription.UnsubscribeWithLog(Log);
 
     /// <summary>
+    /// Replaces the stopped subscription with a new instance that shares nothing with it except the stores and
+    /// the handler, like a process restart does.
+    /// </summary>
+    internal async Task ReplaceSubscription() {
+        await ((IAsyncDisposable)Subscription).DisposeAsync();
+        var options = Provider.GetRequiredService<IOptionsMonitor<TSubscriptionOptions>>().Get(SubscriptionId);
+        Subscription = ActivatorUtilities.CreateInstance<TSubscription>(Provider, options, new ConsumePipe().AddDefaultConsumer(Handler));
+    }
+
+    /// <summary>
     /// Returns the subscription's end-of-stream measure delegate (requires an <see cref="IMeasuredSubscription"/>).
     /// </summary>
     internal GetSubscriptionEndOfStream GetMeasure() => ((IMeasuredSubscription)Subscription).GetMeasure();
@@ -122,6 +134,13 @@ public partial class SubscriptionFixture<TSubscription, TSubscriptionOptions, TE
         _disposed = true;
 
         try { await StopSubscription(); } catch {
+            /* best effort */
+        }
+
+        try {
+            // The provider only owns the original subscription, not the one made by ReplaceSubscription.
+            if (Subscription is IAsyncDisposable subscription) await subscription.DisposeAsync();
+        } catch {
             /* best effort */
         }
 

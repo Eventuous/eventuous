@@ -141,25 +141,39 @@ public class SupervisorTests {
     public async Task An_Unsubscribe_that_outlasts_its_token_still_reports_and_does_not_throw(CancellationToken ct) {
         var logs = new CapturingLoggerFactory();
 
-        // Longer than the caller's patience below; observes its token so teardown still finishes.
-        var subscription = new FakeSubscription(loggerFactory: logs) { OnDisconnectAsync = token => Task.Delay(TimeSpan.FromSeconds(1), token) };
+        // Teardown is held until the test releases it, so it outlasts the caller however slow the machine is.
+        var teardownStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseTeardown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var subscription = new FakeSubscription(loggerFactory: logs) {
+            OnDisconnectAsync = _ => {
+                teardownStarted.TrySetResult();
+
+                return releaseTeardown.Task;
+            }
+        };
 
         await subscription.Subscribe(_ => { }, (_, _, _) => { }, ct);
 
         using var impatient = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        impatient.CancelAfter(TimeSpan.FromMilliseconds(100));
 
-        var called = false;
-        await subscription.Unsubscribe(_ => called = true, impatient.Token);
+        var called      = false;
+        var unsubscribe = subscription.Unsubscribe(_ => called = true, impatient.Token).AsTask();
+
+        await teardownStarted.Task.WaitAsync(ct);
+        await impatient.CancelAsync();
+        await unsubscribe.WaitAsync(ct);
 
         called.ShouldBeTrue("a best-effort stop still reports, so a caller isn't left waiting on a teardown it can't see");
 
-        (await logs.WaitForWarning("Gave up waiting for the subscription to stop", TimeSpan.FromSeconds(1)))
+        logs.Contains("Gave up waiting for the subscription to stop")
             .ShouldBeTrue("giving up on a stop in progress is worth a line of its own, since nothing throws to say it");
 
         // A teardown that outlived the caller must not leave the subscription refusing to start again.
         subscription.IsRunning.ShouldBeFalse("a stop that timed out still gives up ownership of the session");
         await Should.NotThrowAsync(() => subscription.Subscribe(_ => { }, (_, _, _) => { }, ct).AsTask());
+
+        releaseTeardown.SetResult();
         await subscription.Unsubscribe(_ => { }, ct);
     }
 

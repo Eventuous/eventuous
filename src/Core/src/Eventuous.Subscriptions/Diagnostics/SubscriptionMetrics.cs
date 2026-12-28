@@ -37,7 +37,11 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
     public SubscriptionMetrics(IEnumerable<GetSubscriptionEndOfStream> measures) {
         var getGaps = measures.ToArray();
 
-        Dictionary<string, CacheEntry> streams = new();
+        // Replaced as a whole and never mutated, so gap time always sees the result of complete collections.
+        IReadOnlyDictionary<string, CacheEntry> streams = new Dictionary<string, CacheEntry>();
+        var  publishLock         = new object();
+        long lastCollection      = 0;
+        long publishedCollection = 0;
 
         ObserveMetric<long> observeGapValues = () => ObserveGapValues(getGaps);
 
@@ -70,15 +74,69 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
         return;
 
         IEnumerable<Measurement<double>> ObserveTimeValues()
-            => streams.Values.Select(
+            => Volatile.Read(ref streams).Values.Select(
                 x => Measure(Math.Round((_checkpointMetrics.GetLastTimestamp(x.Reading.SubscriptionId) - x.Reading.Timestamp).TotalSeconds), x.Reading.SubscriptionId)
             );
 
-        IEnumerable<Measurement<long>> ObserveGapValues(GetSubscriptionEndOfStream[] getEndOfStreams)
-            => getEndOfStreams
-                .Select(endOfStream => GetGap(endOfStream))
-                .Where(x => x.Item1 != EndOfStream.Invalid)
-                .Select(x => Measure((long)(x.Item1.Position - x.Item2), x.Item1.SubscriptionId));
+        IEnumerable<Measurement<long>> ObserveGapValues(GetSubscriptionEndOfStream[] getEndOfStreams) {
+            var collection = Interlocked.Increment(ref lastCollection);
+
+            // Collection-local: neither successful reads nor failures survive into the next scrape.
+            Dictionary<object, EndOfStream>            sources     = new();
+            Dictionary<string, CacheEntry>             observed    = new();
+            List<Measurement<long>>                    values      = [];
+            HashSet<GetSubscriptionEndOfStream>        invalidated = [];
+
+            foreach (var measure in getEndOfStreams) {
+                try {
+                    var endOfStream = GetEndOfStream(measure, sources, invalidated);
+
+                    if (endOfStream == EndOfStream.Invalid) continue;
+
+                    var lastProcessed = _checkpointMetrics.GetLastCommitPosition(endOfStream.SubscriptionId);
+                    // Checkpoints can advance beyond the shared tail while other sources are read.
+                    // Such a subscription is caught up to this observation, not negatively behind.
+                    var gap = endOfStream.Position > lastProcessed ? endOfStream.Position - lastProcessed : 0;
+                    values.Add(Measure((long)gap, endOfStream.SubscriptionId));
+                    observed[endOfStream.SubscriptionId] = new(endOfStream, measure);
+                } catch (Exception e) {
+                    // One broken measure, such as a custom source key that throws, must not affect the others.
+                    Log.MetricCollectionFailed("Subscription Gap", e);
+                }
+            }
+
+            Publish(collection, observed, invalidated);
+
+            return values;
+        }
+
+        EndOfStream GetEndOfStream(GetSubscriptionEndOfStream measure, Dictionary<object, EndOfStream> sources, HashSet<GetSubscriptionEndOfStream> invalidated) {
+            if (measure.Target is not RegisteredSubscriptionMeasure registration) return ReadEndOfStream(measure, invalidated);
+
+            if (!sources.TryGetValue(registration.SourceKey, out var endOfStream)) {
+                endOfStream = ReadEndOfStream(measure, invalidated);
+                sources.Add(registration.SourceKey, endOfStream);
+            }
+
+            return endOfStream == EndOfStream.Invalid ? endOfStream : endOfStream with { SubscriptionId = registration.SubscriptionId };
+        }
+
+        void Publish(long collection, Dictionary<string, CacheEntry> observed, HashSet<GetSubscriptionEndOfStream> invalidated) {
+            lock (publishLock) {
+                // Collections can overlap when there are several metric readers. A newer one has already published.
+                if (collection < publishedCollection) return;
+
+                // Subscriptions that could not be read this time keep their last known tail — unless their
+                // measure returned Invalid, the active-passive gate's inactivity signal on demotion, which
+                // evicts the reading so a demoted instance stops emitting a frozen series.
+                foreach (var (id, entry) in streams) {
+                    if (!invalidated.Contains(entry.Measure)) observed.TryAdd(id, entry);
+                }
+
+                publishedCollection = collection;
+                Volatile.Write(ref streams, observed);
+            }
+        }
 
         Measurement<T> Measure<T>(T value, string subscriptionId) where T : struct {
             if (_customTags.Length == 0) {
@@ -106,7 +164,7 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
             return tags;
         }
 
-        (EndOfStream, ulong) GetGap(GetSubscriptionEndOfStream getEndOfStream) {
+        EndOfStream ReadEndOfStream(GetSubscriptionEndOfStream getEndOfStream, HashSet<GetSubscriptionEndOfStream> invalidated) {
             using var cts = new CancellationTokenSource(500);
 
             try {
@@ -114,27 +172,17 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
 
                 var endOfStream = t.IsCompletedSuccessfully ? t.Result : t.NoContext().GetAwaiter().GetResult();
 
-                if (endOfStream == EndOfStream.Invalid) {
-                    EvictReadingsCachedBy(getEndOfStream);
-                    return (endOfStream, 0);
-                }
+                // A measure's own Invalid is a deliberate inactivity signal, not a read failure: the
+                // reading is evicted rather than kept. Read errors land in the catch and keep last-known.
+                if (endOfStream == EndOfStream.Invalid) invalidated.Add(getEndOfStream);
 
-                streams[endOfStream.SubscriptionId] = new(endOfStream, getEndOfStream);
-
-                var lastProcessed = _checkpointMetrics.GetLastCommitPosition(endOfStream.SubscriptionId);
-
-                return (endOfStream, lastProcessed);
+                // Custom measures can return a default value, which has no subscription ID.
+                return string.IsNullOrEmpty(endOfStream.SubscriptionId) ? EndOfStream.Invalid : endOfStream;
             } catch (Exception e) {
                 Log.MetricCollectionFailed("Subscription Gap", e);
 
-                return (EndOfStream.Invalid, 0);
+                return EndOfStream.Invalid;
             }
-        }
-
-        // Without this, a demoted instance keeps emitting a frozen time-lag series from the cache.
-        void EvictReadingsCachedBy(GetSubscriptionEndOfStream measure) {
-            foreach (var key in streams.Where(kv => kv.Value.Measure == measure).Select(kv => kv.Key).ToList())
-                streams.Remove(key);
         }
     }
 
