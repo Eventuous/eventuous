@@ -69,7 +69,12 @@ public static class Registrations {
             services.AddSubscription<StreamPersistentSubscription, StreamPersistentSubscriptionOptions>(
                 "PaymentIntegration",
                 builder => builder
-                    .Configure(x => x.StreamName = PaymentsIntegrationHandler.Stream)
+                    .Configure(x => {
+                            x.StreamName = PaymentsIntegrationHandler.Stream;
+                            // Without it, a failed event is acknowledged. With it, the event is retried, and parked when retries run out.
+                            x.ThrowOnError = true;
+                        }
+                    )
                     .AddEventHandler<PaymentsIntegrationHandler>()
             );
         }

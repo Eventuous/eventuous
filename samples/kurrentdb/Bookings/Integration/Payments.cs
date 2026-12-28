@@ -19,7 +19,7 @@ public class PaymentsIntegrationHandler : EventHandler {
     async Task HandlePayment(BookingPaymentRecorded evt, CancellationToken cancellationToken) {
         var result = await _applicationService.Handle(new RecordPayment(evt.BookingId, evt.Amount, evt.Currency, evt.PaymentId, ""), cancellationToken);
 
-        // Fail the event handler if the command failed, otherwise the event is acknowledged and the payment is lost
+        // Fail the event handler if the command failed. The subscription needs ThrowOnError to retry the event instead of acknowledging it.
         result.ThrowIfError();
     }
 }
