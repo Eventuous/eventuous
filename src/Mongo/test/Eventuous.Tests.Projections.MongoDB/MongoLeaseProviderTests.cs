@@ -26,7 +26,7 @@ public class MongoLeaseProviderTests(MongoLeaseFixture fixture) {
 
         var doc = await Collection.Find(x => x.Id == id).SingleAsync();
         await Assert.That(doc.Token).IsEqualTo(lease.Token);
-        await Assert.That(doc.DurationTicks).IsEqualTo(TimeSpan.FromSeconds(15).Ticks);
+        await Assert.That(doc.DurationMillis).IsEqualTo((long)TimeSpan.FromSeconds(15).TotalMilliseconds);
     }
 
     [Test]
@@ -46,7 +46,7 @@ public class MongoLeaseProviderTests(MongoLeaseFixture fixture) {
         var store = NewStore();
         var id    = Guid.NewGuid().ToString("N");
 
-        await Collection.InsertOneAsync(new MongoLeaseProvider.LeaseDocument(id, "old-token", DateTime.UtcNow - TimeSpan.FromHours(1), TimeSpan.FromSeconds(15).Ticks));
+        await Collection.InsertOneAsync(new MongoLeaseProvider.LeaseDocument(id, "old-token", DateTime.UtcNow - TimeSpan.FromHours(1), (long)TimeSpan.FromSeconds(15).TotalMilliseconds));
 
         var lease = await store.TryAcquire(id, TimeSpan.FromSeconds(15), CancellationToken.None);
 
@@ -60,7 +60,7 @@ public class MongoLeaseProviderTests(MongoLeaseFixture fixture) {
         var store2 = NewStore();
         var id     = Guid.NewGuid().ToString("N");
 
-        await Collection.InsertOneAsync(new MongoLeaseProvider.LeaseDocument(id, "old-token", DateTime.UtcNow - TimeSpan.FromHours(1), TimeSpan.FromSeconds(15).Ticks));
+        await Collection.InsertOneAsync(new MongoLeaseProvider.LeaseDocument(id, "old-token", DateTime.UtcNow - TimeSpan.FromHours(1), (long)TimeSpan.FromSeconds(15).TotalMilliseconds));
 
         var results = await Task.WhenAll(
             store1.TryAcquire(id, TimeSpan.FromSeconds(15), CancellationToken.None).AsTask(),
@@ -71,21 +71,26 @@ public class MongoLeaseProviderTests(MongoLeaseFixture fixture) {
     }
 
     [Test]
-    public async Task Renew_extends_expiry_and_returns_renewed_lease() {
+    public async Task Renew_advances_server_timestamp_and_returns_renewed_lease() {
         var store = NewStore();
         var id    = Guid.NewGuid().ToString("N");
 
         var lease = await store.TryAcquire(id, TimeSpan.FromSeconds(15), CancellationToken.None);
         await Assert.That(lease).IsNotNull();
 
+        var before = await Collection.Find(x => x.Id == id).SingleAsync();
+
+        // $currentDate has millisecond precision; ensure the renew lands in a later millisecond.
+        await Task.Delay(50);
+
         var renewed = await store.Renew(lease!, CancellationToken.None);
 
         await Assert.That(renewed).IsNotNull();
         await Assert.That(renewed!.Token).IsEqualTo(lease!.Token);
-        await Assert.That(renewed.ExpiresAt).IsGreaterThan(lease.ExpiresAt);
 
         var doc = await Collection.Find(x => x.Id == id).SingleAsync();
         await Assert.That(doc.Token).IsEqualTo(lease.Token);
+        await Assert.That(doc.LastRenewedAt).IsGreaterThan(before.LastRenewedAt);
     }
 
     [Test]

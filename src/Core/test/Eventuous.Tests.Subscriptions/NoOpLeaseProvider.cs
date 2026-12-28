@@ -11,7 +11,7 @@ namespace Eventuous.Tests.Subscriptions;
 /// </summary>
 sealed class NoOpLeaseProvider : ILeaseProvider {
     public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken)
-        => new(new Lease(leaseId, Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow + ttl));
+        => new(new Lease(leaseId, Guid.NewGuid().ToString("N")));
 
     public ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken)
         => new(lease);

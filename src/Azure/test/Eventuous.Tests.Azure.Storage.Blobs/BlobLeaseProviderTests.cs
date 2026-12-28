@@ -35,32 +35,6 @@ public class BlobLeaseProviderTests(IntegrationFixture fixture) {
     }
 
     [Test]
-    public async Task Acquire_records_period_in_blob_content() {
-        var (store, container) = await Setup("acquire-content");
-
-        var lease = await store.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None);
-        await Assert.That(lease).IsNotNull();
-
-        var blob    = fixture.BlobServiceClient.GetBlobContainerClient(container).GetBlobClient("group");
-        var content = await blob.DownloadContentAsync(CancellationToken.None);
-
-        await Assert.That(content.Value.Content.ToString()).IsEqualTo(TimeSpan.FromSeconds(15).Ticks.ToString());
-    }
-
-    [Test]
-    public async Task Acquire_returns_deadline_about_one_ttl_out() {
-        var (store, _) = await Setup("deadline");
-
-        var lease = await store.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None);
-
-        // The server starts the lease clock when it processes the acquire, so the response's
-        // server time plus the duration is the deadline the server enforces (one-second headers).
-        await Assert.That(lease).IsNotNull();
-        await Assert.That(lease!.ExpiresAt - DateTimeOffset.UtcNow).IsGreaterThan(TimeSpan.FromSeconds(13));
-        await Assert.That(lease.ExpiresAt - DateTimeOffset.UtcNow).IsLessThan(TimeSpan.FromSeconds(17));
-    }
-
-    [Test]
     public async Task Acquire_while_held_returns_null() {
         var (store, _) = await Setup("acquire-held");
 
@@ -102,19 +76,20 @@ public class BlobLeaseProviderTests(IntegrationFixture fixture) {
     }
 
     [Test]
-    public async Task Renew_extends_expiry_and_returns_renewed_lease() {
-        var (store, _) = await Setup("renew");
+    public async Task Renew_keeps_the_lease_held() {
+        var (store, container) = await Setup("renew");
 
         var lease = await store.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None);
         await Assert.That(lease).IsNotNull();
-
-        await Task.Delay(1100); // Cross a second boundary: the Date header has one-second precision.
 
         var renewed = await store.Renew(lease!, CancellationToken.None);
 
         await Assert.That(renewed).IsNotNull();
         await Assert.That(renewed!.Token).IsEqualTo(lease!.Token);
-        await Assert.That(renewed.ExpiresAt).IsGreaterThan(lease.ExpiresAt);
+
+        // The native lease is still held: another acquire must fail.
+        var contender = await store.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None);
+        await Assert.That(contender).IsNull();
     }
 
     [Test]

@@ -3,15 +3,19 @@
 
 using Eventuous.Subscriptions.SingleActive;
 using Microsoft.Extensions.Options;
+using MongoDB.Bson;
 using MongoDB.Bson.Serialization.Attributes;
 
 namespace Eventuous.Projections.MongoDB;
 
 /// <summary>
-/// An <see cref="ILeaseProvider"/> over MongoDB: one document per lease id holding the token, expiry,
-/// and the acquisition period that renew extends by. A missing document is inserted (the unique id
-/// is atomic against concurrent creators); an expired one is taken over by a conditional update
-/// whose filter is the compare-and-swap. Renew and release are conditional on the holder token.
+/// An <see cref="ILeaseProvider"/> over MongoDB: one document per lease id holding the token, the
+/// server timestamp of the last acquire or renew, and the acquisition period in milliseconds.
+/// All expiry arithmetic runs server-side — <c>$$NOW</c> for comparisons, <c>$currentDate</c> for
+/// writes — so client clock skew cannot cause an early takeover. Acquire tries a conditional
+/// takeover first (the expiry filter is the compare-and-swap), then an insert upsert whose filter
+/// can never match a real document; a duplicate _id there means the lease is held. Renew and
+/// release are conditional on the holder token.
 /// </summary>
 public class MongoLeaseProvider(IMongoDatabase database, MongoLeaseProviderOptions options) : ILeaseProvider {
     [PublicAPI]
@@ -23,60 +27,52 @@ public class MongoLeaseProvider(IMongoDatabase database, MongoLeaseProviderOptio
     IMongoCollection<LeaseDocument> Leases { get; } = Ensure.NotNull(database).GetCollection<LeaseDocument>(options.CollectionName);
 
     public async ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken) {
-        var token = Guid.NewGuid().ToString("N");
-        var now   = DateTime.UtcNow;
+        var token          = Guid.NewGuid().ToString("N");
+        var durationMillis = (long)ttl.TotalMilliseconds;
 
-        // Read first: the common case (already held) costs one call instead of a failed insert.
-        var existing = await Leases.Find(x => x.Id == leaseId).FirstOrDefaultAsync(cancellationToken).NoContext();
+        // Takeover: the $expr filter matches only an expired document, evaluated against the server
+        // clock. MongoDB re-checks the predicate under the write lock, so exactly one contender wins.
+        var taken = await Leases.UpdateOneAsync(
+            Filter.And(Filter.Eq(x => x.Id, leaseId), Expired()),
+            Update.Combine(
+                Update.Set(x => x.Token, token),
+                Update.Set(x => x.DurationMillis, durationMillis),
+                Update.CurrentDate(x => x.LastRenewedAt)
+            ),
+            cancellationToken: cancellationToken
+        ).NoContext();
 
-        if (existing is null) return await TryInsert(leaseId, token, now, ttl, cancellationToken).NoContext();
-        if (existing.ExpiresAt > now) return null;
+        if (taken.MatchedCount == 1) return new Lease(leaseId, token);
 
-        return await TryTakeover(leaseId, token, now, ttl, cancellationToken).NoContext();
-    }
-
-    // The unique _id makes concurrent inserts atomic; a duplicate key means someone else won the race.
-    async ValueTask<Lease?> TryInsert(string leaseId, string token, DateTime now, TimeSpan ttl, CancellationToken cancellationToken) {
+        // Insert: $expr is rejected in upsert filters, so the filter uses Token $exists: false — no
+        // real lease document lacks a token, so this never matches one. The upsert only ever inserts,
+        // stamped with server time via $currentDate. A duplicate _id means the lease is held.
         try {
-            await Leases.InsertOneAsync(new LeaseDocument(leaseId, token, now + ttl, ttl.Ticks), cancellationToken).NoContext();
+            await Leases.UpdateOneAsync(
+                Filter.And(Filter.Eq(x => x.Id, leaseId), Filter.Exists(x => x.Token, false)),
+                Update.Combine(
+                    Update.Set(x => x.Token, token),
+                    Update.Set(x => x.DurationMillis, durationMillis),
+                    Update.CurrentDate(x => x.LastRenewedAt)
+                ),
+                new UpdateOptions { IsUpsert = true },
+                cancellationToken
+            ).NoContext();
 
-            return new Lease(leaseId, token, now + ttl);
+            return new Lease(leaseId, token);
         } catch (MongoWriteException e) when (e.WriteError?.Category == ServerErrorCategory.DuplicateKey) {
             return null;
         }
     }
 
-    // The filter is the compare-and-swap: exactly one contender matches, because the winner's new
-    // expiry puts the document out of the filter's reach.
-    async ValueTask<Lease?> TryTakeover(string leaseId, string token, DateTime now, TimeSpan ttl, CancellationToken cancellationToken) {
-        var taken = await Leases.UpdateOneAsync(
-            Filter.And(Filter.Eq(x => x.Id, leaseId), Filter.Lte(x => x.ExpiresAt, now)),
-            Update.Set(x => x.Token, token).Set(x => x.ExpiresAt, now + ttl).Set(x => x.DurationTicks, ttl.Ticks),
-            cancellationToken: cancellationToken
-        ).NoContext();
-
-        return taken.MatchedCount == 1 ? new Lease(leaseId, token, now + ttl) : null;
-    }
-
     public async ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken) {
-        var doc = await Leases.Find(x => x.Id == lease.Id).FirstOrDefaultAsync(cancellationToken).NoContext();
-
-        if (doc is null || doc.Token != lease.Token) return null;
-
-        // Renewing with no recorded period would extend by zero and hand the lease to a taker
-        // immediately, so fail loudly instead.
-        if (doc.DurationTicks <= 0)
-            throw new InvalidOperationException($"Lease document '{lease.Id}' has no recorded acquisition period");
-
-        var expiry = DateTime.UtcNow + TimeSpan.FromTicks(doc.DurationTicks);
-
         var renewed = await Leases.UpdateOneAsync(
             Filter.And(Filter.Eq(x => x.Id, lease.Id), Filter.Eq(x => x.Token, lease.Token)),
-            Update.Set(x => x.ExpiresAt, expiry),
+            Update.CurrentDate(x => x.LastRenewedAt),
             cancellationToken: cancellationToken
         ).NoContext();
 
-        return renewed.MatchedCount == 1 ? lease with { ExpiresAt = expiry } : null;
+        return renewed.MatchedCount == 1 ? lease : null;
     }
 
     public async ValueTask Release(Lease lease, CancellationToken cancellationToken) {
@@ -86,12 +82,25 @@ public class MongoLeaseProvider(IMongoDatabase database, MongoLeaseProviderOptio
         ).NoContext();
     }
 
+    // Server-side expiry check: LastRenewedAt + DurationMillis <= $$NOW. A document missing either
+    // field (old schema) evaluates to null, which sorts below any date — treated as expired, so old
+    // documents are immediately takeover-able and self-heal on first acquire.
+    static FilterDefinition<LeaseDocument> Expired()
+        => new BsonDocumentFilterDefinition<LeaseDocument>(
+            new BsonDocument("$expr",
+                new BsonDocument("$lte", new BsonArray {
+                    new BsonDocument("$add", new BsonArray { "$LastRenewedAt", "$DurationMillis" }),
+                    "$$NOW"
+                })
+            )
+        );
+
     static FilterDefinitionBuilder<LeaseDocument> Filter => Builders<LeaseDocument>.Filter;
 
     static UpdateDefinitionBuilder<LeaseDocument> Update => Builders<LeaseDocument>.Update;
 
     [BsonIgnoreExtraElements]
-    public record LeaseDocument([property: BsonId] string Id, string Token, DateTime ExpiresAt, long DurationTicks);
+    public record LeaseDocument([property: BsonId] string Id, string Token, DateTime LastRenewedAt, long DurationMillis);
 }
 
 /// <summary>

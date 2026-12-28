@@ -653,24 +653,22 @@ public class SingleActiveHostedServiceTests {
     }
 
     class FakeLeaseProvider : ILeaseProvider {
-        public bool     AcquireSucceeds = true;
-        public bool     RenewSucceeds   = true;
-        public int      AcquireCalls;
-        public int      RenewCalls;
-        public int      ReleaseCalls;
-        public TimeSpan LastAcquireTtl;
+        public bool AcquireSucceeds = true;
+        public bool RenewSucceeds   = true;
+        public int  AcquireCalls;
+        public int  RenewCalls;
+        public int  ReleaseCalls;
 
         public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken) {
             AcquireCalls++;
-            LastAcquireTtl = ttl;
 
-            return new(AcquireSucceeds ? new Lease(leaseId, $"token-{AcquireCalls}", DateTimeOffset.UtcNow + ttl) : null);
+            return new(AcquireSucceeds ? new Lease(leaseId, $"token-{AcquireCalls}") : null);
         }
 
         public ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken) {
             RenewCalls++;
 
-            return new(RenewSucceeds ? lease with { ExpiresAt = DateTimeOffset.UtcNow + LastAcquireTtl } : null);
+            return new(RenewSucceeds ? lease : null);
         }
 
         public ValueTask Release(Lease lease, CancellationToken cancellationToken) {
@@ -682,8 +680,7 @@ public class SingleActiveHostedServiceTests {
 
     // Hands the lease to exactly one holder at a time; release frees it.
     class SharedFakeLeaseProvider : ILeaseProvider {
-        string?  _holder;
-        TimeSpan _ttl;
+        string? _holder;
 
         public int AcquireCalls;
 
@@ -693,13 +690,12 @@ public class SingleActiveHostedServiceTests {
             if (_holder != null) return new((Lease?)null);
 
             _holder = $"token-{Guid.NewGuid():N}";
-            _ttl    = ttl;
 
-            return new(new Lease(leaseId, _holder, DateTimeOffset.UtcNow + ttl));
+            return new(new Lease(leaseId, _holder));
         }
 
         public ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken)
-            => new(_holder == lease.Token ? lease with { ExpiresAt = DateTimeOffset.UtcNow + _ttl } : null);
+            => new(_holder == lease.Token ? lease : null);
 
         public ValueTask Release(Lease lease, CancellationToken cancellationToken) {
             if (_holder == lease.Token) _holder = null;
@@ -746,12 +742,12 @@ public class SingleActiveHostedServiceTests {
         public List<DateTimeOffset> RenewTimes { get; } = [];
 
         public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken)
-            => new(new Lease(leaseId, "token", DateTimeOffset.UtcNow + ttl));
+            => new(new Lease(leaseId, "token"));
 
         public ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken) {
             RenewTimes.Add(DateTimeOffset.UtcNow);
 
-            return new(lease with { ExpiresAt = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(15) });
+            return new(lease);
         }
 
         public ValueTask Release(Lease lease, CancellationToken cancellationToken) {
@@ -767,10 +763,10 @@ public class SingleActiveHostedServiceTests {
         public int ReleaseCalls;
 
         public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken)
-            => new(new Lease(leaseId, "token", DateTimeOffset.UtcNow + ttl));
+            => new(new Lease(leaseId, "token"));
 
         public ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken)
-            => new(LoseOnRenew ? null : lease with { ExpiresAt = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(15) });
+            => new(LoseOnRenew ? null : lease);
 
         public ValueTask Release(Lease lease, CancellationToken cancellationToken) {
             ReleaseCalls++;
