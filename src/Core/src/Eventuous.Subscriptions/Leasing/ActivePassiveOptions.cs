@@ -42,6 +42,15 @@ public class ActivePassiveOptions {
     public static readonly TimeSpan DefaultRetryInterval = TimeSpan.FromSeconds(2);
 
     /// <summary>
+    /// The maximum accepted <see cref="StopTimeout"/>. Above it the value is treated as a configuration
+    /// mistake and clamped, mirroring <see cref="MaxRetryInterval"/>.
+    /// </summary>
+    public static readonly TimeSpan MaxStopTimeout = TimeSpan.FromHours(1);
+
+    /// <summary>Default for <see cref="StopTimeout"/>, and the fallback when it is set to an unsupported value.</summary>
+    public static readonly TimeSpan DefaultStopTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>
     /// How long a lease stays valid without renewal. On crash, this is the failover detection latency.
     /// Default is 15 seconds; values outside [<see cref="MinLeaseDuration"/>, <see cref="MaxLeaseDuration"/>]
     /// are clamped with a warning.
@@ -59,4 +68,12 @@ public class ActivePassiveOptions {
     /// <see cref="DefaultRetryInterval"/> with a warning.
     /// </summary>
     public TimeSpan RetryInterval { get; set; } = DefaultRetryInterval;
+
+    /// <summary>
+    /// How long a graceful stop may drain while renewing the lease before the wait is cut short and the
+    /// lease is left to lapse, so the fence holds until its natural expiry. Default is 30 seconds; values
+    /// that aren't positive or exceed <see cref="MaxStopTimeout"/> are clamped to
+    /// <see cref="DefaultStopTimeout"/> with a warning.
+    /// </summary>
+    public TimeSpan StopTimeout { get; set; } = DefaultStopTimeout;
 }

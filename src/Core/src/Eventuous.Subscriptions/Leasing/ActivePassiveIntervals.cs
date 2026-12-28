@@ -9,7 +9,7 @@ namespace Eventuous.Subscriptions.Leasing;
 
 // The validated intervals one active-passive run uses: clamped once in From, then reused for every
 // acquire, renew, and retry delay.
-internal readonly record struct ActivePassiveIntervals(TimeSpan LeaseDuration, TimeSpan RenewInterval, TimeSpan RetryInterval) {
+internal readonly record struct ActivePassiveIntervals(TimeSpan LeaseDuration, TimeSpan RenewInterval, TimeSpan RetryInterval, TimeSpan StopTimeout) {
     // Clamps the lease duration into the supported range, the renew interval to a third of it (and
     // positive), and the retry interval to a positive, supported delay, warning on each clamp.
     // Validated once per run; internal for direct unit testing of the clamping.
@@ -47,6 +47,16 @@ internal readonly record struct ActivePassiveIntervals(TimeSpan LeaseDuration, T
             retryInterval = DefaultRetryInterval;
         }
 
-        return new(leaseDuration, renewInterval, retryInterval);
+        var stopTimeout = options.StopTimeout;
+
+        if (stopTimeout <= TimeSpan.Zero || stopTimeout > MaxStopTimeout) {
+            log?.LogWarning(
+                "Stop timeout {Configured} for group {Group} must be positive and at most {Maximum}; clamping to {Default}",
+                stopTimeout, groupName, MaxStopTimeout, DefaultStopTimeout
+            );
+            stopTimeout = DefaultStopTimeout;
+        }
+
+        return new(leaseDuration, renewInterval, retryInterval, stopTimeout);
     }
 }
