@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Eventuous.KurrentDB.Subscriptions;
 using Eventuous.Producers;
 using Eventuous.Subscriptions.Context;
@@ -82,7 +83,7 @@ public class PersistentSubscriptionFailureTests {
     [Arguments(true)]
     [Arguments(false)]
     public async Task ShouldRedeliverWithoutReportingFailureWhenStoppedWhileHandling(bool handlerThrows, CancellationToken cancellationToken) {
-        var failures = 0;
+        var reportedFailures = new ConcurrentQueue<Exception>();
 
         var fixture = new PersistentSubscriptionFixture<StreamPersistentSubscription, StreamPersistentSubscriptionOptions, StoppedWhileHandlingHandler>(
             new(handlerThrows),
@@ -92,8 +93,8 @@ public class PersistentSubscriptionFailureTests {
                     StreamName     = stream,
                     SubscriptionId = id,
                     ThrowOnError   = true,
-                    FailureHandler = (_, _, _, _) => {
-                        Interlocked.Increment(ref failures);
+                    FailureHandler = (_, _, _, exception) => {
+                        reportedFailures.Enqueue(exception);
 
                         return Task.CompletedTask;
                     },
@@ -124,7 +125,7 @@ public class PersistentSubscriptionFailureTests {
 
             await fixture.Handler.Redelivered.WaitAsync(TimeSpan.FromSeconds(20), cancellationToken);
 
-            await Assert.That(Volatile.Read(ref failures)).IsEqualTo(0);
+            await Assert.That(reportedFailures).IsEmpty();
         } finally {
             if (started) await fixture.Stop();
             await fixture.DisposeAsync();
@@ -216,7 +217,9 @@ public class StoppedWhileHandlingHandler(bool throwWhenStopped) : BaseEventHandl
 
         try {
             await Task.Delay(Timeout.Infinite, context.CancellationToken);
-        } catch (OperationCanceledException) when (!throwWhenStopped) { }
+        } catch (OperationCanceledException) when (!throwWhenStopped) {
+            // This handler completes normally when it's cancelled
+        }
 
         return EventHandlingStatus.Success;
     }
