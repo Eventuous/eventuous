@@ -61,7 +61,7 @@ static class AnalyzerRunner {
 
         // Add runtime assemblies to resolve core types (DateTime, ValueTask, etc.)
         var runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
-        refs.AddRange(Directory.GetFiles(runtimeDir, "System.*.dll").Select(dll => MetadataReference.CreateFromFile(dll)).Cast<MetadataReference>());
+        refs.AddRange(Directory.GetFiles(runtimeDir, "System.*.dll").Select(dll => MetadataReference.CreateFromFile(dll)));
 
         refs.Add(MetadataReference.CreateFromFile(Path.Combine(runtimeDir, "netstandard.dll")));
 
