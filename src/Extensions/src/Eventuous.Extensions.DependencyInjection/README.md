@@ -99,6 +99,39 @@ When there is at least one declaration, services registered with `AddCommandServ
 - Their dependencies aren't checked when the service provider is built (`ValidateOnBuild`), so a missing dependency only fails when the service is resolved.
 - Creating a service fails if it has two constructors with the same parameter types in a different order. Mark one of them with `[ActivatorUtilitiesConstructor]`.
 
+## Use event maps in subscriptions
+
+Event handlers get the stored contracts by default, also when persistence uses an event map. To handle domain events instead, add the map to the subscription:
+
+```csharp
+public class BalanceProjection : EventHandler {
+    public BalanceProjection() => On<Deposited>(ctx => UpdateBalance(ctx.Stream.GetId(), ctx.Message.Amount));
+}
+
+services.AddSubscription<AllStreamSubscription, AllStreamSubscriptionOptions>(
+    "Balances",
+    builder => builder
+        .UseEventMap(AccountEvents.Map)
+        .AddEventHandler<BalanceProjection>()
+);
+```
+
+`BalanceProjection` gets `Deposited` for both `DepositV1` and `DepositV2`. This is optional, and only affects subscriptions that call `UseEventMap`:
+
+- Call it once per map to use several maps. Two maps can't read the same stored contract, unless neither of them converts it.
+- An event that no map converts is handled unchanged.
+- A handler for a contract that a map converts, such as `On<DepositV1>`, is never called, and writes a warning when it's created. Use another subscription to handle stored contracts.
+- Custom consume filters and the partition key function get the stored contracts.
+- A failed conversion counts as a handler failure, so `ThrowOnError` decides if the subscription stops or skips the event.
+
+The subscription doesn't start if its type mapper doesn't have the names of the stored contracts. `AddPersistence` registers them. An application without it, such as a separate projection service, does it before the host starts:
+
+```csharp
+AccountEvents.Map.RegisterTypes(TypeMap.Instance);
+```
+
+If the serializer of the subscription uses another type mapper, register the names there, also with `AddPersistence`. A custom serializer isn't checked.
+
 ## Use several stores
 
 Register each store with a key, and use the same key for its declarations:
@@ -176,3 +209,10 @@ eventuous_defer_event_checks = true
 ```
 
 The analyzer then doesn't check events used by aggregates, states and command services in that project. The application checks the events handled by declared states when it starts. Events handled by subscriptions are still checked by the analyzer. The option has no effect in `.editorconfig`.
+
+For the same reason, the analyzer warns about `On<Deposited>` in an event handler unless the project both declares a map that produces `Deposited` and calls `UseEventMap`. If a project has only the handlers, turn the check off in its `.editorconfig`:
+
+```ini
+[*.cs]
+dotnet_diagnostic.EVTC001.severity = none
+```

@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using Azure.Storage.Blobs;
 using Eventuous.Azure.Storage.Blobs;
-using Eventuous.Subscriptions;
 using Eventuous.Subscriptions.Registrations;
 using Eventuous.TestHelpers.TUnit;
 using Microsoft.Extensions.DependencyInjection;

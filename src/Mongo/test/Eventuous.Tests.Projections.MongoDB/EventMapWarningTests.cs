@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using Eventuous.Projections.MongoDB;
 using Eventuous.Projections.MongoDB.Tools;
-using Eventuous.Subscriptions;
 using Eventuous.Subscriptions.Registrations;
 using Eventuous.TestHelpers.TUnit;
 using Microsoft.Extensions.DependencyInjection;
