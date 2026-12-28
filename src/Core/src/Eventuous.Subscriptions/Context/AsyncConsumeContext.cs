@@ -48,30 +48,18 @@ public class AsyncConsumeContext : WrappedConsumeContext {
     /// <returns></returns>
     public ValueTask Fail(Exception exception) => _fail(this, exception);
 
-    // Several async filters can queue the same message, such as the default one and a partition. Their workers finish in
-    // any order, and the last one settles the message.
+    // Several async filters can queue the same message, such as the default one and a partition, and their workers finish in
+    // any order. The message is settled once: by a worker that couldn't get it through the pipe, or by the last one.
     int           _workers;
-    int           _undecided;
-    Exception?    _failure;
+    int           _settled;
     LinkedSource? _linkedSources;
 
-    /// <summary>
-    /// The first exception thrown in the pipe, as opposed to a failure recorded in the handling results.
-    /// </summary>
-    internal Exception? PipeFailure => Volatile.Read(ref _failure);
-
-    /// <summary>
-    /// Handling was cancelled, so the message must be neither acknowledged nor failed.
-    /// </summary>
-    internal bool Undecided => Volatile.Read(ref _undecided) != 0;
-
-    internal void SetPipeFailure(Exception exception) => Interlocked.CompareExchange(ref _failure, exception, null);
-
-    internal void SetUndecided() => Volatile.Write(ref _undecided, 1);
+    /// <returns>True for the first caller only, which decides what happens to the message.</returns>
+    internal bool TrySettle() => Interlocked.Exchange(ref _settled, 1) == 0;
 
     internal void AddWorker() => Interlocked.Increment(ref _workers);
 
-    /// <returns>True if no other worker has the message, so the caller settles it.</returns>
+    /// <returns>True if no other worker has the message, so its handling results are final.</returns>
     internal bool RemoveWorker() => Interlocked.Decrement(ref _workers) == 0;
 
     /// <summary>

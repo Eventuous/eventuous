@@ -40,67 +40,66 @@ public sealed class AsyncHandlingFilter : ConsumeFilter<AsyncConsumeContext>, IA
         try {
             await workerTask.Filter.Value.Send(ctx, workerTask.Filter.Next).NoContext();
         } catch (OperationCanceledException) when (ctx.CancellationToken.IsCancellationRequested) {
-            ctx.SetUndecided();
+            // Stopping, not failing: the message was never decided, so don't ack it — the next
+            // run redelivers it from the checkpoint, or the broker once its lock lapses.
+            ctx.TrySettle();
         } catch (Exception e) {
-            activity?.SetActivityStatus(ActivityStatus.Error(e));
-            ctx.SetPipeFailure(e);
+            // Not waiting for the other workers, as they might only stop when the failure ends the run
+            if (ctx.TrySettle()) await Fail(ctx, activity, e).NoContext();
+            else activity?.SetActivityStatus(ActivityStatus.Error(e));
         }
 
         // Another async filter, such as a partition, can have queued the message again. Its handling results are only final
-        // when all the workers are done, so the last one settles it.
+        // when all the workers are done.
         if (!ctx.RemoveWorker()) return;
 
         try {
-            await Settle(ctx, activity).NoContext();
+            if (ctx.TrySettle()) await Settle(ctx, activity).NoContext();
         } finally {
             ctx.ReleaseCancellation();
         }
+
+        if (activity != null && ctx.WasIgnored()) activity.ActivityTraceFlags = ActivityTraceFlags.None;
     }
 
     static async ValueTask Settle(AsyncConsumeContext ctx, Activity? activity) {
-        // Stopping, not failing: the message was never decided, so don't ack it — the next
-        // run redelivers it from the checkpoint, or the broker once its lock lapses.
-        if (ctx.Undecided) return;
+        if (ctx.HasFailed()) {
+            var exception = ctx.HandlingResults.GetException();
 
-        // Not thrown, as that would replace the original stack trace
-        var failure = ctx.PipeFailure;
+            // Stopping again: don't acknowledge. Any other failure, including a self-inflicted cancellation such as an
+            // HTTP timeout (TaskCanceledException), is an ordinary one and goes to Nack; what Nack does with it is the
+            // subscription's policy, not this filter's.
+            if (exception is OperationCanceledException && ctx.CancellationToken.IsCancellationRequested) return;
 
-        if (failure == null && ctx.HasFailed()) {
-            failure = ctx.HandlingResults.GetException() ?? new ApplicationException("Event handler failed");
+            await Fail(ctx, activity, exception ?? new ApplicationException("Event handler failed")).NoContext();
 
-            // Same rule: don't acknowledge. Any other failure, including a self-inflicted cancellation such as an
-            // HTTP timeout (TaskCanceledException), is an ordinary one and goes to Nack; what Nack does with it is
-            // the subscription's policy, not this filter's.
-            if (failure is OperationCanceledException && ctx.CancellationToken.IsCancellationRequested) return;
+            return;
         }
 
-        if (failure == null) {
-            try {
-                if (!ctx.HandlingResults.IsPending()) await ctx.Acknowledge().NoContext();
-            } catch (OperationCanceledException) when (ctx.CancellationToken.IsCancellationRequested) {
-                // Same rule: don't acknowledge.
-                return;
-            } catch (Exception e) {
-                failure = e;
-            }
+        if (ctx.HandlingResults.IsPending()) return;
+
+        try {
+            await ctx.Acknowledge().NoContext();
+        } catch (OperationCanceledException) when (ctx.CancellationToken.IsCancellationRequested) {
+            // Same rule: don't acknowledge.
+        } catch (Exception e) {
+            await Fail(ctx, activity, e).NoContext();
         }
+    }
 
-        if (failure != null) {
-            ctx.LogContext.MessageHandlingFailed(nameof(AsyncHandlingFilter), ctx, failure);
-            activity?.SetActivityStatus(ActivityStatus.Error(failure));
+    static async ValueTask Fail(AsyncConsumeContext ctx, Activity? activity, Exception exception) {
+        ctx.LogContext.MessageHandlingFailed(nameof(AsyncHandlingFilter), ctx, exception);
+        activity?.SetActivityStatus(ActivityStatus.Error(exception));
 
-            // Guarded: Fail runs the subscription's nack, which is transport-supplied and does throw
-            // under ThrowOnError. Unguarded it would take this reader down with it — silently, since
-            // nothing observes a channel worker's task until dispose — and the subscription would go on
-            // looking healthy while consuming nothing.
-            try {
-                await ctx.Fail(failure).NoContext();
-            } catch (Exception nackFailed) {
-                ctx.LogContext.MessageHandlingFailed(nameof(AsyncHandlingFilter), ctx, nackFailed);
-            }
+        // Guarded: Fail runs the subscription's nack, which is transport-supplied and does throw
+        // under ThrowOnError. Unguarded it would take this reader down with it — silently, since
+        // nothing observes a channel worker's task until dispose — and the subscription would go on
+        // looking healthy while consuming nothing.
+        try {
+            await ctx.Fail(exception).NoContext();
+        } catch (Exception nackFailed) {
+            ctx.LogContext.MessageHandlingFailed(nameof(AsyncHandlingFilter), ctx, nackFailed);
         }
-
-        if (activity != null && ctx.WasIgnored()) activity.ActivityTraceFlags = ActivityTraceFlags.None;
     }
 
     protected override async ValueTask Send(AsyncConsumeContext context, LinkedListNode<IConsumeFilter>? next) {
