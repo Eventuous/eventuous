@@ -596,7 +596,7 @@ public class BlobStorageProjectorTests(IntegrationFixture fixture) {
     // Intent: Each class name explicitly surfaces the handler pattern being tested ==========
 
     /// <summary>
-    /// Tests sync handler: On<TEvent>(Func<Context, State, State>)
+    /// Tests sync handler: <c>On&lt;TEvent&gt;(Func&lt;Context, State, State&gt;)</c>
     /// </summary>
     class SyncStateProjector : BlobStorageProjector<SyncState> {
         public SyncStateProjector(BlobServiceClient serviceClient, string containerName)
@@ -610,7 +610,7 @@ public class BlobStorageProjectorTests(IntegrationFixture fixture) {
     }
 
     /// <summary>
-    /// Tests sync context-aware handler: On<TEvent>(Func<Context, State, State>) with context access
+    /// Tests sync context-aware handler: <c>On&lt;TEvent&gt;(Func&lt;Context, State, State&gt;)</c> with context access
     /// </summary>
     class SyncContextAwareProjector : BlobStorageProjector<SyncContextState> {
         public SyncContextAwareProjector(BlobServiceClient serviceClient, string containerName)
@@ -624,7 +624,7 @@ public class BlobStorageProjectorTests(IntegrationFixture fixture) {
     }
 
     /// <summary>
-    /// Tests async handler: On<TEvent>(Func<Context, State, ValueTask<State>>)
+    /// Tests async handler: <c>On&lt;TEvent&gt;(Func&lt;Context, State, ValueTask&lt;State&gt;&gt;)</c>
     /// </summary>
     class AsyncStateProjector : BlobStorageProjector<AsyncState> {
         public AsyncStateProjector(BlobServiceClient serviceClient, string containerName)
@@ -638,7 +638,7 @@ public class BlobStorageProjectorTests(IntegrationFixture fixture) {
     }
 
     /// <summary>
-    /// Tests async context-aware handler: On<TEvent>(Func<Context, State, ValueTask<State>>) with context access
+    /// Tests async context-aware handler: <c>On&lt;TEvent&gt;(Func&lt;Context, State, ValueTask&lt;State&gt;&gt;)</c> with context access
     /// </summary>
     class AsyncContextAwareProjector : BlobStorageProjector<AsyncContextState> {
         public AsyncContextAwareProjector(BlobServiceClient serviceClient, string containerName)

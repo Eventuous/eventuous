@@ -10,6 +10,7 @@ public readonly record struct ExpectedStreamVersion(long Value) {
     public bool ExistingStream => Value >= 0;
 }
 
+[PublicAPI]
 public record struct StreamReadPosition {
     // The parameter name is part of the public API: callers can use it as a named argument.
 #pragma warning disable IDE1006

@@ -14,6 +14,7 @@ using Extensions;
 /// Checkpoint store for SQL Server, which stores checkpoints in a table.
 /// Use it when you create read models in SQL Server too.
 /// </summary>
+[PublicAPI]
 public class SqlServerCheckpointStore : ICheckpointStore {
     readonly ILoggerFactory? _loggerFactory;
     readonly string          _getCheckpointSql;

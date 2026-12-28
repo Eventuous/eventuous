@@ -16,6 +16,7 @@ public interface IDefineExpectedState<out TCommand, out TState> where TState : S
     IDefineStreamName<TCommand, TState> InState(ExpectedState expectedState);
 }
 
+[PublicAPI]
 public interface IDefineStreamName<out TCommand, out TState> where TState : State<TState> where TCommand : class {
     /// <summary>
     /// Defines how to get the stream name from the command.
@@ -52,6 +53,7 @@ public interface IDefineStreamName<out TCommand, out TState> where TState : Stat
     ICommandHandlerBuilder<TCommand, TState> GetIdAsync<TId>(Func<TCommand, CancellationToken, ValueTask<TId>> getId) where TId : Id;
 }
 
+[PublicAPI]
 public interface IDefineStore<out TCommand, out TState> where TState : State<TState> where TCommand : class {
     /// <summary>
     /// Defines how to resolve the event store from the command. It assigns both reader and writer.
@@ -62,6 +64,7 @@ public interface IDefineStore<out TCommand, out TState> where TState : State<TSt
     IDefineExecution<TCommand, TState> ResolveStore(Func<TCommand, IEventStore> resolveStore);
 }
 
+[PublicAPI]
 public interface IDefineReader<out TCommand, out TState> where TState : State<TState> where TCommand : class {
     /// <summary>
     /// Defines how to resolve the event reader from the command.
@@ -72,6 +75,7 @@ public interface IDefineReader<out TCommand, out TState> where TState : State<TS
     IDefineWriter<TCommand, TState> ResolveReader(Func<TCommand, IEventReader> resolveReader);
 }
 
+[PublicAPI]
 public interface IDefineWriter<out TCommand, out TState> where TState : State<TState> where TCommand : class {
     /// <summary>
     /// Defines how to resolve the event writer from the command.
@@ -93,6 +97,7 @@ public interface IDefineEventAmendment<out TCommand, out TState>
     IDefineStoreOrExecution<TCommand, TState> AmendEvent(AmendEvent<TCommand> amendEvent);
 }
 
+[PublicAPI]
 public interface IDefineExecution<out TCommand, out TState> where TState : State<TState> where TCommand : class {
     /// <summary>
     /// Defines the action to take on the stream for the command. The expected state should be New for this to work.

@@ -10,6 +10,7 @@ namespace Eventuous.KurrentDB.Subscriptions;
 /// <summary>
 /// Persistent subscription for EventStoreDB, for $all stream
 /// </summary>
+[PublicAPI]
 public class AllPersistentSubscription : PersistentSubscriptionBase<AllPersistentSubscriptionOptions>, IMeasuredSubscription {
     /// <summary>
     /// Persistent subscription for EventStoreDB, for $all stream

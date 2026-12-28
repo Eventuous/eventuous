@@ -101,10 +101,7 @@ public static class Registrations {
                             .SetResourceBuilder(ResourceBuilder.CreateDefault().AddService("bookings"))
                             .SetSampler(new AlwaysOnSampler());
 
-                        if (otelEnabled)
-                            builder.AddOtlpExporter();
-                        else
-                            builder.AddZipkinExporter();
+                        builder.AddOtlpExporter();
                     }
                 );
         }

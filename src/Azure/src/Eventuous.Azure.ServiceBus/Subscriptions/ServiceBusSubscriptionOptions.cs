@@ -9,6 +9,7 @@ namespace Eventuous.Azure.ServiceBus.Subscriptions;
 /// <summary>
 /// Options for configuring a Service Bus subscription.
 /// </summary>
+[PublicAPI]
 public record ServiceBusSubscriptionOptions : SubscriptionOptions {
     /// <summary>
     /// Gets or sets the queue or topic to subscribe to.

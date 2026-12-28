@@ -8,6 +8,7 @@ namespace Eventuous.Projections.MongoDB;
 using Tools;
 
 public partial class MongoOperationBuilder<TEvent, T> where T : ProjectedDocument where TEvent : class {
+    [PublicAPI]
     public class InsertOneBuilder : IMongoProjectorBuilder, IMongoBulkBuilderFactory {
         Func<MessageConsumeContext<TEvent>, T>? _getDocument;
         Action<InsertOneOptions>?               _configureOptions;
@@ -45,6 +46,7 @@ public partial class MongoOperationBuilder<TEvent, T> where T : ProjectedDocumen
         BuildWriteModel<T, TEvent> IMongoBulkBuilderFactory.GetBuilder() => ctx => new(new InsertOneModel<T>(GetDocument(ctx)));
     }
 
+    [PublicAPI]
     public class InsertManyBuilder : IMongoProjectorBuilder {
         Func<MessageConsumeContext<TEvent>, IEnumerable<T>>? _getDocuments;
         Action<InsertManyOptions>?                           _configureOptions;

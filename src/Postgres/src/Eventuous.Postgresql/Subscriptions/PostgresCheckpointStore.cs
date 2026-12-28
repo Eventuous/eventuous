@@ -11,6 +11,7 @@ namespace Eventuous.Postgresql.Subscriptions;
 
 using Extensions;
 
+[PublicAPI]
 public class PostgresCheckpointStoreOptions {
     public PostgresCheckpointStoreOptions() : this(Postgresql.Schema.DefaultSchema) { }
 

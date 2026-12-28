@@ -3,6 +3,7 @@
 
 namespace Eventuous.Diagnostics;
 
+[PublicAPI]
 public static class ActivityExtensions {
     extension(Activity activity) {
         // Same result as searching Tags, which only yields string values, without allocating an enumerator and a closure.

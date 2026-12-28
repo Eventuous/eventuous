@@ -4,6 +4,7 @@
 namespace Eventuous.Diagnostics;
 
 public static class TelemetryTags {
+    [PublicAPI]
     public static class Net {
         public const string Transport = "net.transport";
         public const string PeerIp    = "net.peer.ip";
@@ -14,16 +15,19 @@ public static class TelemetryTags {
         public const string HostName  = "net.host.name";
     }
 
+    [PublicAPI]
     public static class EndUser {
         public const string Id    = "enduser.id";
         public const string Role  = "enduser.role";
         public const string Scope = "enduser.scope";
     }
 
+    [PublicAPI]
     public static class Peer {
         public const string Service = "peer.service";
     }
 
+    [PublicAPI]
     public static class Db {
         public const string System             = "db.system";
         public const string ConnectionString   = "db.connection_string";
@@ -44,6 +48,7 @@ public static class TelemetryTags {
         public const string Id   = "message.id";
     }
 
+    [PublicAPI]
     public static class Serverless {
         public const string Trigger            = "faas.trigger";
         public const string Execution          = "faas.execution";
@@ -55,6 +60,7 @@ public static class TelemetryTags {
         public const string Cron               = "faas.cron";
     }
 
+    [PublicAPI]
     public static class Messaging {
         public const string System          = "messaging.system";
         public const string Destination     = "messaging.destination";
@@ -79,6 +85,7 @@ public static class TelemetryTags {
         public const string StatusDescription = "otel.status_description";
     }
 
+    [PublicAPI]
     public static class Eventuous {
         public const string Consumer     = "eventuous.consumer";
         public const string EventHandler = "eventuous.event-handler";

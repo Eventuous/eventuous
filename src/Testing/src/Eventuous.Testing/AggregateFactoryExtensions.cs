@@ -3,6 +3,7 @@
 
 namespace Eventuous.Testing;
 
+[PublicAPI]
 public static class AggregateFactoryExtensions {
     /// <param name="registry">Aggregate factory registry</param>
     extension(AggregateFactoryRegistry registry) {

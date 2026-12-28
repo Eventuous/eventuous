@@ -24,7 +24,7 @@ public class SnapshotSubscriptionFixture(
         Action<SqlServerAllStreamSubscriptionOptions>? configureOptions      = null,
         bool                                           readCommittedSnapshot = true
     )
-    : SubscriptionFixture<SqlServerAllStreamSubscription, SqlServerAllStreamSubscriptionOptions, TestEventHandler>(
+    : SubscriptionFixture<RecordingAllStreamSubscription, SqlServerAllStreamSubscriptionOptions, TestEventHandler>(
         options => {
             ConfigureOptions(options);
             configureOptions?.Invoke(options);

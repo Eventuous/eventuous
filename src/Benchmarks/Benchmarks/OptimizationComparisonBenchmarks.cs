@@ -17,7 +17,7 @@ public class OptimizationComparisonBenchmarks {
         var items = new ContextItems();
         items.AddItem("key1", "value1");
         items.AddItem("key2", 42);
-        var val = items.GetItem<string>("key1");
+        _ = items.GetItem<string>("key1");
         return items;
     }
 
@@ -26,7 +26,7 @@ public class OptimizationComparisonBenchmarks {
         var items = new OptimizedContextItems();
         items.AddItem("key1", "value1");
         items.AddItem("key2", 42);
-        var val = items.GetItem<string>("key1");
+        _ = items.GetItem<string>("key1");
         return items;
     }
 

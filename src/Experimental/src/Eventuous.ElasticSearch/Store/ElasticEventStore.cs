@@ -115,6 +115,7 @@ public class ElasticEventStore(IElasticClient client, ElasticEventStoreOptions? 
         => throw new NotImplementedException();
 }
 
+[PublicAPI]
 public record ElasticEventStoreOptions {
     public string IndexName { get; init; } = "eventlog";
 }

@@ -49,7 +49,12 @@ public abstract class PostgresSubscriptionBase<T>(
 
     protected override bool IsTransient(Exception exception) => exception is PostgresException { IsTransient: true };
 
-    protected override async ValueTask HandleGapTimeout(long gapPosition, long currentStart, CancellationToken cancellationToken) {
+    /// <inheritdoc />
+    /// <remarks>
+    /// Inserts a tombstone at the gap position. The insert waits for an append that is still open at that position until
+    /// lock_timeout, statement_timeout or the command timeout expires.
+    /// </remarks>
+    protected override async ValueTask<GapHandlingResult> HandleGapTimeout(long gapPosition, long currentStart, CancellationToken cancellationToken) {
         try {
             await using var connection = await DataSource.OpenConnectionAsync(cancellationToken).NoContext();
             await using var cmd        = new NpgsqlCommand(Schema.TryInsertTombstone, connection);
@@ -57,10 +62,24 @@ public abstract class PostgresSubscriptionBase<T>(
             cmd.Parameters.AddWithValue("@_stream_name", PostgresSubscriptionConstants.TombstoneStream);
             cmd.Parameters.AddWithValue("@_type", PostgresSubscriptionConstants.TombstoneMessageType);
             cmd.Parameters.AddWithValue("@_id", Guid.NewGuid());
-            await cmd.ExecuteNonQueryAsync(cancellationToken).NoContext();
-        } catch (PostgresException) {
-            // best-effort; ignore
+
+            try {
+                await cmd.ExecuteNonQueryAsync(cancellationToken).NoContext();
+            } catch (NpgsqlException e) when (IsTimeout(e)) {
+                return GapHandlingResult.Pending;
+            }
+
+            return GapHandlingResult.Resolved;
+        } catch (Exception e) when (!cancellationToken.IsCancellationRequested) {
+            Log.WarnLog?.Log(e, "Failed to insert a tombstone at global position {Position}", gapPosition);
+
+            return GapHandlingResult.Failed;
         }
+
+        // Npgsql reports the command timeout with an inner TimeoutException
+        static bool IsTimeout(NpgsqlException exception)
+            => exception is PostgresException { SqlState: PostgresErrorCodes.LockNotAvailable or PostgresErrorCodes.QueryCanceled }
+                or { InnerException: TimeoutException };
     }
 
     protected override bool ShouldSkipEvent(PersistedEvent evt)

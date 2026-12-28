@@ -6,6 +6,7 @@ namespace Eventuous.Azure.ServiceBus.Shared;
 /// <summary>
 /// The attribute names used in <see cref="Metadata"/> to map to Service Bus message properties.
 /// </summary>
+[PublicAPI]
 public class ServiceBusMessageAttributeNames {
     /// <summary>
     /// The message type attribute name.

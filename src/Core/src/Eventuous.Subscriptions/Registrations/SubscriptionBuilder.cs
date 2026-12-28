@@ -15,6 +15,7 @@ using Consumers;
 using Context;
 using Filters;
 
+[PublicAPI]
 public abstract class SubscriptionBuilder(IServiceCollection services, string subscriptionId) {
     public string             SubscriptionId { get; } = subscriptionId;
     public IServiceCollection Services       { get; } = services;

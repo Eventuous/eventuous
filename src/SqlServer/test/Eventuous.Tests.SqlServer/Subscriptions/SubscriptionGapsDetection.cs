@@ -11,7 +11,7 @@ namespace Eventuous.Tests.SqlServer.Subscriptions;
 
 [NotInParallel]
 public class SubscriptionGapsDetection()
-    : SubscriptionGapsDetectionBase<MsSqlContainer, SqlServerAllStreamSubscription, SqlServerAllStreamSubscriptionOptions, SqlServerCheckpointStore>(
+    : SubscriptionGapsDetectionBase<MsSqlContainer, RecordingAllStreamSubscription, SqlServerAllStreamSubscriptionOptions, SqlServerCheckpointStore>(
         new SnapshotSubscriptionFixture()
     ) {
     [Test]

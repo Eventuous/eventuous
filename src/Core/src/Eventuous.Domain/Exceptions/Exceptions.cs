@@ -9,7 +9,5 @@ static class Exceptions {
             : this(id.GetType()) { }
     }
 
-    public class InvalidIdException<T>() : InvalidIdException(typeof(T)) where T : Id;
-
     internal class DuplicateTypeException<T>() : ArgumentException(ExceptionMessages.DuplicateTypeKey<T>(), typeof(T).FullName);
 }

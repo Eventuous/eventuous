@@ -126,18 +126,18 @@ public class SubscriptionRunTests {
     /// </summary>
     [Test]
     [Timeout(10_000)]
-    public async Task Ended_completes_on_a_failure_and_on_cancellation_alike() {
+    public async Task Ended_completes_on_a_failure_and_on_cancellation_alike(CancellationToken ct) {
         var failed = new SubscriptionRun(CancellationToken.None);
         failed.Ended.IsCompleted.ShouldBeFalse("a healthy run has not ended");
 
         failed.Fail(DropReason.ServerError, new InvalidOperationException("gone"));
-        await failed.Ended;
+        await failed.Ended.WaitAsync(ct);
 
         using var lifetime = new CancellationTokenSource();
         var       stopped  = new SubscriptionRun(lifetime.Token);
 
         await lifetime.CancelAsync();
-        await stopped.Ended;
+        await stopped.Ended.WaitAsync(ct);
 
         stopped.Failure.ShouldBeNull("a shutdown is not a failure, so there is nothing for the supervisor to report");
     }

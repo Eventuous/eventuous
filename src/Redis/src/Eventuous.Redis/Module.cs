@@ -11,7 +11,7 @@ public class Module {
     public static async Task LoadModule(GetRedisDatabase getDatabase) {
         var names = Assembly.GetManifestResourceNames()
             .Where(x => x.EndsWith(".lua"))
-            .OrderBy(x => x);
+            .OrderBy(x => x, StringComparer.Ordinal);
 
         var db = getDatabase();
 

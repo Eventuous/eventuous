@@ -8,6 +8,7 @@ namespace Eventuous.Projections.MongoDB;
 using Tools;
 
 public partial class MongoOperationBuilder<TEvent, T> where T : ProjectedDocument where TEvent : class {
+    [PublicAPI]
     public class DeleteOneBuilder : DeleteBuilder<DeleteOneBuilder>, IMongoProjectorBuilder {
         public DeleteOneBuilder Id(GetDocumentIdFromStream getId) => Id(x => getId(x.Stream));
 
@@ -40,6 +41,7 @@ public partial class MongoOperationBuilder<TEvent, T> where T : ProjectedDocumen
             );
     }
 
+    [PublicAPI]
     public abstract class DeleteBuilder<TBuilder> : IMongoBulkBuilderFactory where TBuilder : DeleteBuilder<TBuilder> {
         protected readonly FilterBuilder          FilterBuilder = new();
         protected          Action<DeleteOptions>? ConfigureOptions;

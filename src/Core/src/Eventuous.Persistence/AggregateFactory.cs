@@ -7,6 +7,7 @@ namespace Eventuous;
 /// The aggregate factory registry allows customizing the way how aggregate instances are
 /// created by <see cref="AggregateStore"/> and <see langword="CommandService{T,TState,TId}"/>
 /// </summary>
+[PublicAPI]
 public class AggregateFactoryRegistry {
     /// <summary>
     /// Aggregate factory registry singleton instance

@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 
 namespace Eventuous;
 
+[PublicAPI]
 public static class StoreFunctions {
     /// <param name="eventWriter">Event writer or event store</param>
     extension(IEventWriter eventWriter) {

@@ -52,7 +52,9 @@ public class StreamSubscriptionWithLinksTests : StoreFixture {
 
     async Task<List<TestEvent>> Seed(IServiceProvider provider, int count) {
         TypeMap.Instance.AddType<TestEvent>(TestEvent.TypeName);
-        var producer = provider.GetRequiredService<IProducer>();
+        var producer = provider.GetRequiredService<KurrentDBProducer>();
+        // The default deadline is too short for a server that is busy with other tests
+        var options = new KurrentDBProduceOptions { Deadline = TimeSpan.FromMinutes(1) };
 
         TestContext.Current?.OutputWriter.WriteLine("Producing events...");
 
@@ -61,7 +63,7 @@ public class StreamSubscriptionWithLinksTests : StoreFixture {
         for (var i = 0; i < count; i++) {
             var evt    = new TestEvent(Guid.NewGuid().ToString(), i);
             var stream = new StreamName($"{_prefix}-{Guid.NewGuid():N}");
-            await producer.Produce(stream, evt, null);
+            await producer.Produce(stream, evt, null, options);
             events.Add(evt);
         }
 

@@ -8,6 +8,7 @@ namespace Eventuous.Sql.Base.Subscriptions;
 /// <summary>
 /// Options for SQL-based subscriptions.
 /// </summary>
+[PublicAPI]
 public abstract record SqlSubscriptionOptionsBase : SubscriptionWithCheckpointOptions {
     /// <summary>
     /// Database schema name. Default is "eventuous".
@@ -43,8 +44,9 @@ public abstract record SqlSubscriptionOptionsBase : SubscriptionWithCheckpointOp
     /// duration, and the subscription advances past the missing position. The position is abandoned on elapsed
     /// time alone, so an append taking longer than this to commit will have its event skipped. Prefer
     /// <see cref="GapHandlingTimeoutMs"/>, which resolves a gap without that risk and takes precedence over this
-    /// timeout; set this only when advancing matters more than never missing an event.
-    /// Default is null (never abandon a position on time alone).
+    /// timeout: when both are set, a position is only skipped if the latest attempt to handle it failed, and not while
+    /// its append is known to be open. Each missing position gets its own attempt. Set this only when advancing matters
+    /// more than never missing an event. Default is null (never abandon a position on time alone).
     /// </summary>
     public int? GapSkipTimeoutMs { get; set; }
 
@@ -59,6 +61,7 @@ public abstract record SqlSubscriptionOptionsBase : SubscriptionWithCheckpointOp
     /// <summary>
     /// Options for polling.
     /// </summary>
+    [PublicAPI]
     public record PollingOptions {
         /// <summary>
         /// Minimum interval between polling attempts in milliseconds. Default is 5.
@@ -78,6 +81,7 @@ public abstract record SqlSubscriptionOptionsBase : SubscriptionWithCheckpointOp
     /// <summary>
     /// Retry options.
     /// </summary>
+    [PublicAPI]
     public record RetryOptions {
         /// <summary>
         /// Initial delay between retries in milliseconds. Default is 50.

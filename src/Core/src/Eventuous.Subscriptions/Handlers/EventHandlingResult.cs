@@ -18,6 +18,7 @@ public readonly record struct EventHandlingResult(EventHandlingStatus Status, st
     public string              HandlerType { get; } = HandlerType;
 }
 
+[PublicAPI]
 public class HandlingResults {
     EventHandlingResult? _singleResult;
     List<EventHandlingResult>? _multipleResults;
