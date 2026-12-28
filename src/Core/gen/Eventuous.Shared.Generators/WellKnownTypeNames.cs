@@ -22,6 +22,7 @@ public static class WellKnownTypeNames {
     public const string ICommandHandlerBuilder   = $"{Constants.BaseNamespace}.ICommandHandlerBuilder`2";
     public const string IDefineStoreOrExecution  = $"{Constants.BaseNamespace}.IDefineStoreOrExecution`2";
     public const string BaseEventHandler         = "Eventuous.Subscriptions.BaseEventHandler";
+    public const string SubscriptionBuilder      = "Eventuous.Subscriptions.Registrations.SubscriptionBuilder";
     public const string EventMap                 = $"{Constants.BaseNamespace}.EventMap";
     public const string EventMapBuilder          = $"{Constants.BaseNamespace}.EventMapBuilder";
     public const string FunctionalCommandService = $"{Constants.BaseNamespace}.CommandService`1";
@@ -37,6 +38,7 @@ public static class WellKnownTypeNames {
         ICommandHandlerBuilder,
         IDefineStoreOrExecution,
         BaseEventHandler,
+        SubscriptionBuilder,
         EventMap,
         EventMapBuilder,
         FunctionalCommandService,

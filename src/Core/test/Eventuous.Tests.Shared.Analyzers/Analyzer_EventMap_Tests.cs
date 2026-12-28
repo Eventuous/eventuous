@@ -53,6 +53,13 @@ public class Analyzer_EventMap_Tests {
                             }
                             """;
 
+    const string UseMap = """
+                          public static class Subscriptions {
+                              public static void Configure(Eventuous.Subscriptions.Registrations.SubscriptionBuilder builder, Eventuous.EventMap map)
+                                  => builder.UseEventMap(map);
+                          }
+                          """;
+
     const string MapToV2  = """m.Map<Deposited, DepositV2>("deposited.v2", e => new(e.Amount), e => new(e.Amount));""";
     const string ReadV1   = """m.Read<DepositV1, Deposited>("deposited.v1", e => new(e.Cents / 100m));""";
     const string ReadV2   = """m.Read<DepositV2, Deposited>("deposited.v2", e => new(e.Amount));""";
@@ -94,6 +101,22 @@ public class Analyzer_EventMap_Tests {
     [Test]
     public async Task Should_cover_stored_contract_by_read()
         => await AssertFindings([Domain, Handlers, Map(ReadV2)], Apply, Act, DomainOn);
+
+    [Test]
+    public async Task Should_cover_domain_handler_if_subscription_uses_map()
+        => await AssertFindings([Domain, Handlers, Map(MapToV2), UseMap]);
+
+    [Test]
+    public async Task Should_cover_domain_handler_by_read()
+        => await AssertFindings([Domain, Handlers, Map(ReadV1), UseMap], Apply, Act, StoredOn);
+
+    [Test]
+    public async Task Should_warn_domain_handler_if_map_does_not_produce_it()
+        => await AssertFindings([Domain, Handlers, Map("""m.Map<DepositV1>("deposited.v1");"""), UseMap], StateOn, StateWhen, Apply, Act, DomainOn, StoredOn);
+
+    [Test]
+    public async Task Should_not_defer_domain_handler()
+        => await AssertFindings([Domain, Handlers, UseMap], new Dictionary<string, string> { [OptionId] = "true" }, DomainOn, StoredOn);
 
     [Test]
     public async Task Should_cover_only_domain_event_by_map_without_names()
