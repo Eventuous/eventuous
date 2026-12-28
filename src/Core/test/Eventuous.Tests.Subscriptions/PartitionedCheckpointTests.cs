@@ -42,12 +42,57 @@ public class PartitionedCheckpointTests {
 
         var redelivered = await Wait.Until(() => handler.FirstAttempts == 2, Timeout);
         // The events are acknowledged after the handler is done, so only the checkpoint tells when it's safe to stop
-        if (redelivered) await Assert.That(await Wait.Until(() => stored.Contains(1UL), Timeout)).IsTrue();
+        if (redelivered) await Wait.Until(() => stored.Contains(1UL), Timeout);
         await subscription.Unsubscribe(_ => { }, ct);
         await subscription.DisposeAsync();
 
         await Assert.That(redelivered).IsTrue().Because($"the stored checkpoints are [{string.Join(", ", stored)}]");
         await Assert.That(stored.Last()).IsEqualTo(1UL);
+    }
+
+    /// <summary>
+    /// The partition is done with the event, but a filter before it fails after that.
+    /// </summary>
+    [Test]
+    public async Task EventFailedByFilterAfterPartitionIsDeliveredAgain(CancellationToken ct) {
+        var filter = new FailFirstEventOnceAfterHandling();
+        var store  = new NoOpCheckpointStore();
+
+        var pipe = new ConsumePipe()
+            .AddDefaultConsumer(new SucceedingHandler())
+            .AddFilterFirst(new PartitioningFilter(2, ctx => ctx.GlobalPosition.ToString(), uint.Parse))
+            .AddFilterFirst(filter);
+
+        var subscription = new TwoEventsSubscription(store, pipe);
+        await subscription.Subscribe(_ => { }, (_, _, _) => { }, ct);
+
+        var stored = await Wait.Until(async () => (await store.GetLastCheckpoint(subscription.SubscriptionId, ct)).Position == 1, Timeout);
+        await subscription.Unsubscribe(_ => { }, ct);
+        await subscription.DisposeAsync();
+
+        await Assert.That(filter.FirstAttempts).IsEqualTo(2);
+        await Assert.That(stored).IsTrue();
+    }
+
+    [Test]
+    public async Task HandlerInPartitionIsCancelledWhenStopping(CancellationToken ct) {
+        var handler = new WaitForCancellationHandler();
+
+        var pipe = new ConsumePipe()
+            .AddDefaultConsumer(handler)
+            .AddFilterFirst(new PartitioningFilter(2, ctx => ctx.GlobalPosition.ToString(), uint.Parse));
+
+        var subscription = new TwoEventsSubscription(new NoOpCheckpointStore(), pipe);
+        await subscription.Subscribe(_ => { }, (_, _, _) => { }, ct);
+
+        // The filter before the partitions is done with the first event when the second one is being handled
+        await handler.SecondStarted.Task.WaitAsync(Timeout, ct);
+        await subscription.Unsubscribe(_ => { }, ct);
+        var cancelled = await Wait.Until(() => handler.FirstCancelled, TimeSpan.FromSeconds(5));
+        handler.Release.SetResult();
+        await subscription.DisposeAsync();
+
+        await Assert.That(cancelled).IsTrue();
     }
 
     /// <summary>
@@ -96,6 +141,43 @@ public class PartitionedCheckpointTests {
             context.Ignore<IgnoreFirstEvent>();
 
             return default;
+        }
+    }
+
+    sealed class FailFirstEventOnceAfterHandling : ConsumeFilter<AsyncConsumeContext> {
+        int _firstAttempts;
+
+        public int FirstAttempts => Volatile.Read(ref _firstAttempts);
+
+        protected override async ValueTask Send(AsyncConsumeContext context, LinkedListNode<IConsumeFilter>? next) {
+            await next!.Value.Send(context, next.Next);
+
+            if (context.GlobalPosition != 0 || Interlocked.Increment(ref _firstAttempts) > 1) return;
+
+            await Wait.Until(() => !context.HandlingResults.IsPending(), Timeout);
+
+            throw new InvalidOperationException("Simulated failure of the filter");
+        }
+    }
+
+    sealed class WaitForCancellationHandler : BaseEventHandler {
+        public bool FirstCancelled { get; private set; }
+
+        public TaskCompletionSource SecondStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<EventHandlingStatus> HandleEvent(IMessageConsumeContext context) {
+            if (context.GlobalPosition == 1) {
+                SecondStarted.TrySetResult();
+
+                return EventHandlingStatus.Success;
+            }
+
+            var cancelled = Task.Delay(System.Threading.Timeout.Infinite, context.CancellationToken);
+            FirstCancelled = await Task.WhenAny(cancelled, Release.Task) == cancelled;
+
+            return EventHandlingStatus.Success;
         }
     }
 
