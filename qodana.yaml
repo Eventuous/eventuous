@@ -11,7 +11,3 @@ dotnet:
 # Restore before the analysis starts. Otherwise, Qodana doesn't see types from some packages (such as TUnit)
 # in a clean checkout, and reports them as unresolved symbols.
 bootstrap: dotnet restore Eventuous.slnx -nodeReuse:false
-# Style rules that the code base doesn't follow: `default` for cancellation tokens and explicit collection types are fine.
-exclude:
-  - name: PreferConcreteValueOverDefault
-  - name: UseCollectionExpression
