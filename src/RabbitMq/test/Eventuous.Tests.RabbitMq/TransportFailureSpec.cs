@@ -209,9 +209,12 @@ public class TransportFailureSpec(RabbitMqFixture fixture) {
         await producer.StopAsync(cancellationToken);
     }
 
+    /// <param name="automaticRecovery">Whether the client recovers lost connections by itself.</param>
+    /// <param name="failureHandler">Custom handler for event processing failures.</param>
     /// <param name="whileDropping">
     /// Runs inside the drop callback, which holds the supervisor back from tearing the failed run down.
     /// </param>
+    /// <param name="serializer">Custom event serializer.</param>
     async Task Subscribe(
             bool                                               automaticRecovery = true,
             RabbitMqSubscription.HandleEventProcessingFailure? failureHandler    = null,

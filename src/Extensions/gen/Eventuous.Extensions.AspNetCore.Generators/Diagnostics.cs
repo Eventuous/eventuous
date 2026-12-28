@@ -12,6 +12,7 @@ internal static class Diagnostics {
     public const string RouteDiagnosticId     = "EVTA002";
     public const string DuplicateRouteId      = "EVTA003";
     public const string ParentStateMismatchId = "EVTA004";
+    public const string MissingStateId        = "EVTA005";
 
     internal static readonly DiagnosticDescriptor StateMatchRule = new(
         DiagnosticId,
@@ -48,6 +49,16 @@ internal static class Diagnostics {
         messageFormat: "Command '{0}' state type '{1}' doesn't match with parent state type '{2}'",
         category: DiagnosticCategory,
         DiagnosticSeverity.Error,
+        isEnabledByDefault: true
+    );
+
+    // Info, as it's fine to have no state type when the command is mapped explicitly with MapCommand
+    internal static readonly DiagnosticDescriptor MissingStateDiagnostic = new(
+        id: MissingStateId,
+        title: "Command has no state type and won't be discovered",
+        messageFormat: "Command '{0}' has no state type, so MapDiscoveredCommands won't map it. Specify the state type or map the command explicitly.",
+        category: DiagnosticCategory,
+        DiagnosticSeverity.Info,
         isEnabledByDefault: true
     );
 }

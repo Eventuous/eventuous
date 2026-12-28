@@ -7,6 +7,7 @@ using Eventuous.Diagnostics;
 // ReSharper disable once CheckNamespace
 namespace Microsoft.Extensions.DependencyInjection;
 
+[PublicAPI]
 public static class AggregateStoreRegistrationExtensions {
     /// <param name="services"></param>
     extension(IServiceCollection services) {

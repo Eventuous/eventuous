@@ -5,6 +5,7 @@ namespace Eventuous.Diagnostics;
 
 using static MetaTags;
 
+[PublicAPI]
 public static class MetaMappings {
     public static readonly IDictionary<string, string> TelemetryToInternalTagsMap = new Dictionary<string, string> {
         { TelemetryTags.Message.Id, MessageId },

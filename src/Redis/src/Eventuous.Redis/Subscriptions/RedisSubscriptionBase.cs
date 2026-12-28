@@ -130,6 +130,7 @@ public abstract class RedisSubscriptionBase<T>(
     protected virtual Task BeforeSubscribe(CancellationToken cancellationToken) => Task.CompletedTask;
 }
 
+[PublicAPI]
 public abstract record RedisSubscriptionBaseOptions : SubscriptionWithCheckpointOptions {
     public int ConcurrencyLimit { get; set; } = 1;
     public int MaxPageSize      { get; set; } = 100;

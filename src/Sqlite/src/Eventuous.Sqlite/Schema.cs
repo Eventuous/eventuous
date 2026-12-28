@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Eventuous.Sqlite;
 
+[PublicAPI]
 public class Schema(string schema = Schema.DefaultSchema) {
     public const string DefaultSchema = "eventuous";
 
@@ -28,7 +29,7 @@ public class Schema(string schema = Schema.DefaultSchema) {
 
         var names = Assembly.GetManifestResourceNames()
             .Where(x => x.EndsWith(".sql"))
-            .OrderBy(x => x);
+            .OrderBy(x => x, StringComparer.Ordinal);
 
         await using var connection  = await ConnectionFactory.GetConnection(connectionString, cancellationToken).NoContext();
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).NoContext();

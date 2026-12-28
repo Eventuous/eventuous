@@ -76,6 +76,7 @@ public class CustomDependenciesTests {
 
         await Assert.That(_handler.Message).IsTypeOf<TestEvent>();
         await Assert.That(_handler.Message).IsEqualTo(message with { Number = message.Number + 1 });
+        await Assert.That(_checkpointStore.ReceivedGetCheckpoint).IsTrue();
     }
 
     class TestEventHandler : IEventHandler {

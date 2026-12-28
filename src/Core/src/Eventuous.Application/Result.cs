@@ -21,6 +21,7 @@ public record struct Change(object Event, string EventType) {
 /// Represents the command handling result, could be either success or error
 /// </summary>
 /// <typeparam name="TState"></typeparam>
+[PublicAPI]
 public record Result<TState> where TState : class, new() {
     ExceptionDispatchInfo? _exception;
     Ok?                    _value;

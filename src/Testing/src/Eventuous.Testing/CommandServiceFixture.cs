@@ -18,6 +18,7 @@ public static class CommandServiceFixture {
         => new CommandServiceFixture<TState>(serviceFactory, store);
 }
 
+[PublicAPI]
 public interface IServiceFixtureGiven<TState> where TState : State<TState>, new() {
     /// <summary>
     /// Specify pre-existing events in the stream
@@ -62,6 +63,7 @@ public interface IServiceFixtureThen<TState> where TState : State<TState>, new()
     Task ThenAsync(Func<CommandServiceFixture<TState>.FixtureResult, Task> assert);
 }
 
+[PublicAPI]
 public class CommandServiceFixture<TState> : IServiceFixtureGiven<TState>, IServiceFixtureWhen<TState>, IServiceFixtureThen<TState>
     where TState : State<TState>, new() {
     readonly IEventStore             _store;
@@ -143,6 +145,7 @@ public class CommandServiceFixture<TState> : IServiceFixtureGiven<TState>, IServ
         return await _service.Handle(command, default);
     }
 
+    [PublicAPI]
     public class FixtureResult {
         readonly StreamEvent[] _streamEvents;
         readonly long          _version;

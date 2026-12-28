@@ -17,6 +17,7 @@ public delegate IDatabase GetRedisDatabase();
 
 public record RedisStoreOptions;
 
+[PublicAPI]
 public class RedisStore : IEventReader, IEventWriter {
     readonly GetRedisDatabase    _getDatabase;
     readonly IEventSerializer    _serializer;

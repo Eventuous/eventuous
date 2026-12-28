@@ -6,6 +6,7 @@ namespace Eventuous.KurrentDB.Subscriptions;
 /// <summary>
 /// Options for <see cref="AllPersistentSubscription"/>
 /// </summary>
+[PublicAPI]
 public record AllPersistentSubscriptionOptions : PersistentSubscriptionOptions {
     /// <summary>
     /// Server-side event filter.

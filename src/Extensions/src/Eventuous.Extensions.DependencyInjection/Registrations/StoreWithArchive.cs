@@ -8,6 +8,7 @@ using static Microsoft.Extensions.DependencyInjection.ServiceCollectionExtension
 // ReSharper disable once CheckNamespace
 namespace Microsoft.Extensions.DependencyInjection;
 
+[PublicAPI]
 public static class StoreWithArchiveRegistrations {
     /// <param name="services"></param>
     extension(IServiceCollection services) {

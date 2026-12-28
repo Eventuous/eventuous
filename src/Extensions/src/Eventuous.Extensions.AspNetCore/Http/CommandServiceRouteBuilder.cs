@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Routing;
 
 namespace Eventuous.Extensions.AspNetCore.Http;
 
+[PublicAPI]
 public class CommandServiceRouteBuilder<TState>(IEndpointRouteBuilder builder) where TState : State<TState>, new() {
     /// <summary>
     /// Maps the given command type to an HTTP endpoint. The command class can be annotated with

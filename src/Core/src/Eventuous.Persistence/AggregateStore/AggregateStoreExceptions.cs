@@ -3,6 +3,7 @@
 
 namespace Eventuous;
 
+[PublicAPI]
 public class OptimisticConcurrencyException : Exception {
     public OptimisticConcurrencyException(Type aggregateType, StreamName streamName, Exception? inner)
         : base($"Update of {aggregateType.Name} failed due to the wrong version in stream {streamName}", inner) { }

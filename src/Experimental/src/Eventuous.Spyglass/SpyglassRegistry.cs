@@ -18,6 +18,7 @@ public record SpyglassAggregateInfo(
     public Guid Id { get; init; }
 }
 
+[PublicAPI]
 public record SpyglassAggregateEntry(Guid Id, string? AggregateType, string StateType, string[] Methods, string[] Events);
 
 public record SpyglassLoadResult(object State, SpyglassEventInfo[] Events);

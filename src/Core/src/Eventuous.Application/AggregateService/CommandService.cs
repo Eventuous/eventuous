@@ -18,7 +18,7 @@ using static Diagnostics.ApplicationEventSource;
 /// <typeparam name="TAggregate">The aggregate type</typeparam>
 /// <typeparam name="TState">The aggregate state type</typeparam>
 /// <typeparam name="TId">The aggregate identity type</typeparam>
-// [PublicAPI]
+[PublicAPI]
 public abstract partial class CommandService<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TAggregate, TState, TId>(
         IEventReader?             reader,
         IEventWriter?             writer,

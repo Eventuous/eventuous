@@ -10,6 +10,7 @@ namespace Microsoft.Extensions.DependencyInjection;
 /// <summary>
 /// Extension methods for registering SignalR subscription gateway services.
 /// </summary>
+[PublicAPI]
 public static class SignalRGatewayRegistrations {
     /// <summary>
     /// Registers <see cref="SubscriptionGateway{THub}"/> and its dependencies in the service collection.

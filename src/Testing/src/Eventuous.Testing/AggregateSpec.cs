@@ -13,6 +13,7 @@ namespace Eventuous.Testing;
 /// <param name="registry">Optional: aggregate factory registry. When not provided, the default one will be used.</param>
 /// <typeparam name="TAggregate">Aggregate type</typeparam>
 /// <typeparam name="TState">Aggregate state type</typeparam>
+[PublicAPI]
 public abstract class AggregateSpec<TAggregate, TState>(AggregateFactoryRegistry? registry = null)
     where TAggregate : Aggregate<TState> where TState : State<TState>, new() {
     protected readonly AggregateFactoryRegistry Registry = registry ?? AggregateFactoryRegistry.Instance;

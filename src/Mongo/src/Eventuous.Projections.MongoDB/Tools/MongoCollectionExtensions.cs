@@ -22,7 +22,7 @@ public static class MongoCollectionExtensions {
 
     extension<T>(IMongoCollection<T> collection) where T : Document {
         public Task<bool> DocumentExists(string id, CancellationToken cancellationToken = default) {
-            ArgumentException.ThrowIfNullOrWhiteSpace(id, "Document Id cannot be null or whitespace.");
+            ArgumentException.ThrowIfNullOrWhiteSpace(id);
 
             return collection
                 .Find(x => x.Id == id)
@@ -30,7 +30,7 @@ public static class MongoCollectionExtensions {
         }
 
         public Task<T?> LoadDocument(string id, CancellationToken cancellationToken = default) {
-            ArgumentException.ThrowIfNullOrWhiteSpace(id, "Document Id cannot be null or whitespace.");
+            ArgumentException.ThrowIfNullOrWhiteSpace(id);
 
             return collection
                 .Find(x => x.Id == id)
@@ -43,7 +43,7 @@ public static class MongoCollectionExtensions {
                 Expression<Func<T, TResult>> projection,
                 CancellationToken            cancellationToken = default
             ) {
-            ArgumentException.ThrowIfNullOrWhiteSpace(id, "Document Id cannot be null or whitespace.");
+            ArgumentException.ThrowIfNullOrWhiteSpace(id);
             ArgumentNullException.ThrowIfNull(projection);
 
             return collection
@@ -54,9 +54,11 @@ public static class MongoCollectionExtensions {
         }
 
         public Task<List<T>> LoadDocuments(IEnumerable<string> ids, CancellationToken cancellationToken = default) {
+            ArgumentNullException.ThrowIfNull(ids);
+
             var idsList = ids.ToList();
 
-            if (ids == null || idsList.Count == 0 || idsList.Any(IsNullOrWhiteSpace))
+            if (idsList.Count == 0 || idsList.Any(IsNullOrWhiteSpace))
                 throw new ArgumentException("Document ids collection cannot be empty or contain empty values", nameof(ids));
 
             return collection
@@ -69,12 +71,14 @@ public static class MongoCollectionExtensions {
                 Expression<Func<T, TResult>> projection,
                 CancellationToken            cancellationToken = default
             ) {
+            ArgumentNullException.ThrowIfNull(ids);
+
             var idsList = ids.ToList();
 
-            if (ids == null || idsList.Count == 0 || idsList.Any(IsNullOrWhiteSpace))
+            if (idsList.Count == 0 || idsList.Any(IsNullOrWhiteSpace))
                 throw new ArgumentException("Document ids collection cannot be empty or contain empty values", nameof(ids));
 
-            ArgumentNullException.ThrowIfNull(projection, "Projection must be specified");
+            ArgumentNullException.ThrowIfNull(projection);
 
             return collection
                 .Find(Builders<T>.Filter.In(x => x.Id, idsList))
@@ -87,7 +91,7 @@ public static class MongoCollectionExtensions {
                 ProjectionDefinition<T, TResult> projection,
                 CancellationToken                cancellationToken = default
             ) {
-            ArgumentException.ThrowIfNullOrWhiteSpace(id, "Document Id cannot be null or whitespace.");
+            ArgumentException.ThrowIfNullOrWhiteSpace(id);
             ArgumentNullException.ThrowIfNull(projection);
 
             return collection
@@ -109,7 +113,7 @@ public static class MongoCollectionExtensions {
                 Action<ReplaceOptions>? configure,
                 CancellationToken       cancellationToken = default
             ) {
-            ArgumentNullException.ThrowIfNull(document, "Document cannot be null");
+            ArgumentNullException.ThrowIfNull(document);
 
             var options = new ReplaceOptions { IsUpsert = true };
 
@@ -127,7 +131,7 @@ public static class MongoCollectionExtensions {
         public Task ReplaceDocument(T document, CancellationToken cancellationToken = default) => collection.ReplaceDocument(document, null, cancellationToken);
 
         public async Task<bool> DeleteDocument(string id, CancellationToken cancellationToken = default) {
-            ArgumentException.ThrowIfNullOrWhiteSpace(id, "Document Id cannot be null or whitespace.");
+            ArgumentException.ThrowIfNullOrWhiteSpace(id);
 
             var result = await collection.DeleteOneAsync(x => x.Id == id, cancellationToken).NoContext();
 

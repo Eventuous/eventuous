@@ -7,6 +7,7 @@ using Eventuous.Diagnostics.Metrics;
 
 namespace Eventuous.Diagnostics.Tracing;
 
+[PublicAPI]
 public abstract class BaseTracer {
     protected static readonly DiagnosticSource MetricsSource = new DiagnosticListener(PersistenceMetrics.ListenerName);
 

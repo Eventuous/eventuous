@@ -12,6 +12,7 @@ using Filters.Partitioning;
 using Checkpoints;
 using System.Diagnostics.CodeAnalysis;
 
+[PublicAPI]
 public static class SubscriptionBuilderExtensions {
     /// <param name="builder">Subscription builder</param>
     extension(SubscriptionBuilder builder) {

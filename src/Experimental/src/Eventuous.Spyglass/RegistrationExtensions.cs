@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Eventuous.Spyglass;
 
+[PublicAPI]
 public static class RegistrationExtensions {
     /// <summary>
     /// Kept for API compatibility. The Spyglass registry is populated automatically

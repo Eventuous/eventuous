@@ -6,6 +6,7 @@ namespace Eventuous.SignalR;
 /// <summary>
 /// SignalR hub method names shared between client and server.
 /// </summary>
+[PublicAPI]
 public static class SignalRSubscriptionMethods {
     /// <summary>Server method invoked by the client to subscribe to a stream.</summary>
     public const string Subscribe = "SubscribeToStream";

@@ -27,6 +27,7 @@ namespace Eventuous.Azure.Storage.Blobs;
 /// The blob container must exist; the projector doesn't create it.
 /// </para>
 /// </remarks>
+[PublicAPI]
 public class BlobStorageProjector<T> : BaseEventHandler where T : class, new() {
     /// <summary>Azure Blob Storage container client.</summary>
     protected readonly BlobContainerClient ContainerClient;
@@ -41,6 +42,7 @@ public class BlobStorageProjector<T> : BaseEventHandler where T : class, new() {
     /// <typeparam name="TEvent">Event type being consumed.</typeparam>
     /// <param name="context">Event consume context.</param>
     /// <returns>Blob ID as string.</returns>
+    [PublicAPI]
     public delegate ValueTask<string> GetBlobId<TEvent>(IMessageConsumeContext<TEvent> context) where TEvent : class;
 
     /// <summary>

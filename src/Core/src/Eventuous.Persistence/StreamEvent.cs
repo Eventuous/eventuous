@@ -12,6 +12,7 @@ public record struct NewStreamEvent(Guid Id, object? Payload, Metadata Metadata)
 public record struct NewStreamAppend(StreamName StreamName, ExpectedStreamVersion ExpectedVersion, IReadOnlyCollection<NewStreamEvent> Events);
 
 [StructLayout(LayoutKind.Auto)]
+[PublicAPI]
 public record struct StreamEvent(
         Guid     Id,
         object?  Payload,

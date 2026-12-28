@@ -1,4 +1,5 @@
-### Changed Rules
+### New Rules
 
-Rule ID | New Category | New Severity | Old Category | Old Severity | Notes
---------|--------------|--------------|--------------|--------------|-------
+Rule ID | Category | Severity | Notes
+--------|----------|----------|-------
+EVTA005 | Eventuous.Extensions.AspNetCore | Info     | Command without state type is not discovered

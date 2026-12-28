@@ -149,10 +149,10 @@ public class ContextAllocationBenchmarks {
         var typedCtx = new MessageConsumeContext<TestMessage>(ctx);
 
         // Add handling results
-        ctx.HandlingResults.Add(EventHandlingResult.Succeeded("TestHandler"));
+        typedCtx.HandlingResults.Add(EventHandlingResult.Succeeded("TestHandler"));
 
         // Check results
-        return !ctx.HandlingResults.IsPending();
+        return !typedCtx.HandlingResults.IsPending();
     }
 
     public class TestMessage {

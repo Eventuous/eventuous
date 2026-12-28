@@ -10,7 +10,6 @@
         <PackageReference Include="Npgsql.OpenTelemetry"/>
         <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol"/>
         <PackageReference Include="OpenTelemetry.Exporter.Prometheus.AspNetCore"/>
-        <PackageReference Include="OpenTelemetry.Exporter.Zipkin"/>
         <PackageReference Include="OpenTelemetry.Extensions.Hosting"/>
         <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore"/>
         <PackageReference Include="RabbitMQ.Client"/>
