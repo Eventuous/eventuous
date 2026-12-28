@@ -283,8 +283,9 @@ public class TypedPersistenceTests {
     }
 
     [Test]
-    public async Task ShouldTranslateWrongVersion(CancellationToken cancellationToken) {
-        _raw.AppendFailure = new AppendToStreamException(Stream, new("WrongExpectedVersion"));
+    public async Task ShouldReportWrongVersion(CancellationToken cancellationToken) {
+        var cause = new InvalidOperationException("Version conflict");
+        _raw.AppendFailure = new OptimisticConcurrencyException(Stream, cause);
 
         var byId = await AssertThrows<OptimisticConcurrencyException>(
             () => _store.StoreAggregate<BankAccount, AccountState, AccountId>(Deposit(10), Id, cancellationToken: cancellationToken)
@@ -293,8 +294,8 @@ public class TypedPersistenceTests {
             () => _store.StoreAggregate<BankAccount, AccountState>(Stream, Deposit(10), cancellationToken: cancellationToken)
         );
 
-        await Assert.That(byId.InnerException).IsSameReferenceAs(_raw.AppendFailure);
-        await Assert.That(byName.InnerException).IsSameReferenceAs(_raw.AppendFailure);
+        await Assert.That(byId.InnerException).IsSameReferenceAs(cause);
+        await Assert.That(byName.InnerException).IsSameReferenceAs(cause);
     }
 
     [Test]

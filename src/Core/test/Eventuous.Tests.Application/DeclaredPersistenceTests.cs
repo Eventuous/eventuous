@@ -176,11 +176,11 @@ public class DeclaredPersistenceTests {
     [Arguments(ServiceType.Aggregate)]
     [Arguments(ServiceType.Functional)]
     public async Task ShouldReturnConcurrencyError(ServiceType type, CancellationToken cancellationToken) {
-        _raw.AppendFailure = new("Append failed", new("WrongExpectedVersion"));
+        _raw.AppendFailure = new OptimisticConcurrencyException(new StreamName("test"), null);
 
         var exception = await HandleError<OptimisticConcurrencyException>(CreateService(type, _store), cancellationToken);
 
-        await Assert.That(exception.InnerException).IsSameReferenceAs(_raw.AppendFailure);
+        await Assert.That(exception).IsSameReferenceAs(_raw.AppendFailure);
     }
 
     // Rejections

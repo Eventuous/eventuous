@@ -30,7 +30,7 @@ public class TruncateVersionTests(StoreFixture fixture) : TruncateVersionTestsBa
 
         var store = new KurrentDBEventStore(client, Fixture.Serializer);
 
-        await Assert.That(() => store.TruncateStream(stream, new(100), new(EventCount - 1), cancellationToken)).Throws<TruncateStreamException>();
+        await Assert.That(() => store.TruncateStream(stream, new(100), new(EventCount - 1), cancellationToken)).Throws<OptimisticConcurrencyException>();
         await Assert.That(await ReadRevisions(stream, cancellationToken)).IsEquivalentTo([0L, 1L, 2L, 3L, 4L, 5L]);
     }
 }
@@ -58,7 +58,7 @@ public abstract class TruncateVersionTestsBase {
         await Fixture.EventStore.TruncateStream(stream, new(1), ExpectedStreamVersion.Any, cancellationToken);
         await Assert.That(await GetMetadataRevision(stream, cancellationToken)).IsEqualTo(0);
 
-        await Assert.That(() => Fixture.EventStore.TruncateStream(stream, new(3), new(wrongVersion), cancellationToken)).Throws<TruncateStreamException>();
+        await Assert.That(() => Fixture.EventStore.TruncateStream(stream, new(3), new(wrongVersion), cancellationToken)).Throws<OptimisticConcurrencyException>();
 
         await Assert.That(await GetMetadataRevision(stream, cancellationToken)).IsEqualTo(0);
         await Assert.That(await ReadRevisions(stream, cancellationToken)).IsEquivalentTo([1L, 2L, 3L, 4L]);
@@ -89,7 +89,7 @@ public abstract class TruncateVersionTestsBase {
     public async Task ShouldNotTruncateExistingStreamWhenNoStreamIsExpected(CancellationToken cancellationToken) {
         var stream = await CreateStream();
 
-        await Assert.That(() => Fixture.EventStore.TruncateStream(stream, new(2), ExpectedStreamVersion.NoStream, cancellationToken)).Throws<TruncateStreamException>();
+        await Assert.That(() => Fixture.EventStore.TruncateStream(stream, new(2), ExpectedStreamVersion.NoStream, cancellationToken)).Throws<OptimisticConcurrencyException>();
         await Assert.That(await ReadRevisions(stream, cancellationToken)).IsEquivalentTo([0L, 1L, 2L, 3L, 4L]);
     }
 
