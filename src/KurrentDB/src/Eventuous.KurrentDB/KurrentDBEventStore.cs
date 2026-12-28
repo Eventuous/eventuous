@@ -5,7 +5,7 @@
 
 using System.Runtime.CompilerServices;
 using System.Runtime.Serialization;
-using System.Text;
+using System.Text.Json;
 using Eventuous.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
 using static Eventuous.DeserializationResult;
@@ -136,7 +136,8 @@ public partial class KurrentDBEventStore : IEventStore {
                 Log.UnableToAppendEvents(stream, ex);
 
                 return new AppendToStreamException(s, ex);
-            }
+            },
+            cancellationToken
         );
 
         EventData ToEventData(NewStreamEvent streamEvent) {
@@ -193,7 +194,8 @@ public partial class KurrentDBEventStore : IEventStore {
                 Log.UnableToAppendEvents(s, ex);
 
                 return new AppendToStreamException(s, ex);
-            }
+            },
+            cancellationToken
         );
 
         // ReSharper disable once AsyncMethodWithoutAwait
@@ -281,6 +283,8 @@ public partial class KurrentDBEventStore : IEventStore {
                     throw new StreamNotFound(stream);
                 } catch (OperationCanceledException) {
                     throw;
+                } catch (Exception ex) when (cancellationToken.IsCancellationRequested) {
+                    throw new OperationCanceledException(ex.Message, ex, cancellationToken);
                 } catch (Exception ex) {
                     var (message, args) = getError();
                     // ReSharper disable once TemplateIsNotCompileTimeConstantProblem
@@ -321,32 +325,33 @@ public partial class KurrentDBEventStore : IEventStore {
             CancellationToken      cancellationToken
         ) {
         var truncateBefore = truncatePosition.AsStreamPosition();
+        var metaStream     = SystemStreams.MetastreamOf(stream);
 
         return TryExecute(
             async () => {
-                if (expectedVersion == ExpectedStreamVersion.Any) {
-                    await SetTruncateBefore().NoContext();
-                } else {
-                    await TruncateOnExpectedVersion().NoContext();
+                // The metadata can only be replaced as a whole, so when it changes after it's read, it must be read again
+                for (var attempt = 1; attempt <= MaxTruncateAttempts; attempt++) {
+                    if (await TryTruncate().NoContext()) return true;
                 }
 
-                return true;
+                throw new InvalidOperationException($"Metadata of stream {stream} kept changing during {MaxTruncateAttempts} attempts to truncate the stream");
             },
             stream,
             expectedVersion.ExistingStream,
             () => new("Unable to truncate stream {Stream} at {Position}", stream, truncatePosition),
-            (s, ex) => new TruncateStreamException(s, ex)
+            (s, ex) => new TruncateStreamException(s, ex),
+            cancellationToken
         );
 
-        // SetStreamMetadataAsync compares the expected state with the metadata stream, which has its own revisions,
-        // so the expected version of the event stream can't be used there.
-        Task SetTruncateBefore() {
-            var meta = new StreamMetadata(truncateBefore: truncateBefore);
+        // Returns false if the metadata changed after it was read
+        async Task<bool> TryTruncate() {
+            // Deleting a stream changes its metadata. Reading the metadata before the stream version ensures that
+            // a stream deleted after the version check isn't restored by the metadata write.
+            var (current, metaState) = await ReadStreamMetadata(metaStream, cancellationToken).NoContext();
+            var metadata = SetTruncateBefore(current, truncateBefore);
 
-            return _client.SetStreamMetadataAsync(stream, StreamState.Any, meta, cancellationToken: cancellationToken);
-        }
+            if (expectedVersion == ExpectedStreamVersion.Any) return await TryWriteMetadata(metadata, metaState).NoContext();
 
-        async Task TruncateOnExpectedVersion() {
             var expectedState  = ToStreamState(expectedVersion);
             var currentVersion = await GetStreamVersion(stream, cancellationToken).NoContext();
 
@@ -355,24 +360,78 @@ public partial class KurrentDBEventStore : IEventStore {
             if (currentVersion != expectedVersion) throw new WrongExpectedVersionException(stream, expectedState, ToStreamState(currentVersion));
 
             // Setting the metadata of a missing stream would hide events appended to it later
-            if (currentVersion == ExpectedStreamVersion.NoStream) return;
+            if (currentVersion == ExpectedStreamVersion.NoStream) return true;
 
-            // The stream can change after the version is read, so the server checks the version again when it writes the metadata.
-            // That check alone isn't enough: it accepts the last version of a deleted stream, and the write then restores the stream.
-            // A stream deleted between the read and the write is still restored, but without its events.
-            var record = new AppendRecord(
-                SystemStreams.MetastreamOf(stream),
-                new(Uuid.NewUuid(), "$metadata", Encoding.UTF8.GetBytes($$"""{"$tb":{{truncateBefore.ToInt64()}}}"""))
-            );
-
+            // The stream can change after the version is read, so the server checks the version again when it writes the metadata
             try {
-                await _client.AppendRecordsAsync([record], [new ConsistencyCheck.StreamStateCheck(stream, expectedState)], cancellationToken).NoContext();
+                await _client.AppendRecordsAsync(
+                        [new(metaStream, new(Uuid.NewUuid(), "$metadata", metadata))],
+                        [new ConsistencyCheck.StreamStateCheck(stream, expectedState), new ConsistencyCheck.StreamStateCheck(metaStream, metaState)],
+                        cancellationToken
+                    )
+                    .NoContext();
+
+                return true;
+            } catch (AppendConsistencyViolationException e) when (e.Violations.All(x => x.Stream == metaStream)) {
+                return false;
             } catch (InvalidOperationException) {
                 // The client throws this before sending anything when the server doesn't support AppendRecords (before KurrentDB 26.1).
                 // The version check isn't atomic there: truncation can also hide events appended after the version is read.
-                await SetTruncateBefore().NoContext();
+                return await TryWriteMetadata(metadata, metaState).NoContext();
             }
         }
+
+        // The expected state is the state of the metadata stream, which has its own revisions
+        async Task<bool> TryWriteMetadata(byte[] metadata, StreamState expectedState) {
+            using var json = JsonDocument.Parse(metadata);
+
+            // Custom metadata is written as is, including the system values
+            var result = await _client.SetStreamMetadataAsync(
+                    stream,
+                    expectedState,
+                    new(customMetadata: json),
+                    options => options.ThrowOnAppendFailure = false,
+                    cancellationToken: cancellationToken
+                )
+                .NoContext();
+
+            return result is not WrongExpectedVersionResult;
+        }
+    }
+
+    const int MaxTruncateAttempts = 10;
+
+    // Reads the metadata as is because the client can't read custom values that are objects or arrays
+    async Task<(ReadOnlyMemory<byte> Metadata, StreamState State)> ReadStreamMetadata(string metaStream, CancellationToken cancellationToken) {
+        var read = _client.ReadStreamAsync(Direction.Backwards, metaStream, StreamPosition.End, 1, cancellationToken: cancellationToken);
+
+        await foreach (var message in read.Messages.NoContext(cancellationToken)) {
+            if (message is StreamMessage.Event(var resolvedEvent)) {
+                return (resolvedEvent.Event.Data, StreamState.StreamRevision(resolvedEvent.Event.EventNumber.ToUInt64()));
+            }
+        }
+
+        return ("{}"u8.ToArray(), StreamState.NoStream);
+    }
+
+    static byte[] SetTruncateBefore(ReadOnlyMemory<byte> metadata, StreamPosition truncateBefore) {
+        const string truncateBeforeName = "$tb";
+
+        using var json   = JsonDocument.Parse(metadata);
+        using var buffer = new MemoryStream();
+
+        using (var writer = new Utf8JsonWriter(buffer)) {
+            writer.WriteStartObject();
+
+            foreach (var property in json.RootElement.EnumerateObject().Where(x => !x.NameEquals(truncateBeforeName))) {
+                property.WriteTo(writer);
+            }
+
+            writer.WriteNumber(truncateBeforeName, truncateBefore.ToInt64());
+            writer.WriteEndObject();
+        }
+
+        return buffer.ToArray();
     }
 
     // The server reports the last position even if all the events are truncated and there's nothing to read
@@ -396,7 +455,8 @@ public partial class KurrentDBEventStore : IEventStore {
             stream,
             expectedVersion.ExistingStream,
             () => new("Unable to delete stream {Stream}", stream),
-            (s, ex) => new DeleteStreamException(s, ex)
+            (s, ex) => new DeleteStreamException(s, ex),
+            cancellationToken
         );
 
     async Task<T> TryExecute<T>(
@@ -404,7 +464,8 @@ public partial class KurrentDBEventStore : IEventStore {
             string                             stream,
             bool                               failIfNotFound,
             Func<ErrorInfo>                    getError,
-            Func<string, Exception, Exception> getException
+            Func<string, Exception, Exception> getException,
+            CancellationToken                  cancellationToken
         ) {
         try {
             return await func().NoContext();
@@ -414,16 +475,26 @@ public partial class KurrentDBEventStore : IEventStore {
             }
 
             throw new StreamNotFound(stream);
+        } catch (Exception ex) when (!IsVersionConflict(ex) && cancellationToken.IsCancellationRequested) {
+            // The client reports a cancelled call as RpcException or AggregateException, depending on the call type
+            if (ex is OperationCanceledException) throw;
+
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
         } catch (Exception ex) {
             var (message, args) = getError();
             // ReSharper disable once TemplateIsNotCompileTimeConstantProblem
 #pragma warning disable CA2254
             _logger.LogWarning(ex, message, args);
 #pragma warning restore CA2254
+            // Checked first, as getException can log an error, and a conflict isn't one
+            if (IsVersionConflict(ex)) throw new OptimisticConcurrencyException(new StreamName(stream), ex);
 
             throw getException(stream, ex);
         }
     }
+
+    // AppendRecords reports a failed version check with its own exception type
+    static bool IsVersionConflict(Exception exception) => exception is WrongExpectedVersionException or AppendConsistencyViolationException;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static StreamState ToStreamState(ExpectedStreamVersion version)

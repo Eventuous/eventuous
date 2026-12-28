@@ -19,7 +19,7 @@ public record PeriodOpened(decimal OpeningAmount);
 public record BalanceBroughtForward(Money Balance);
 
 public record AccountState : State<AccountState> {
-    public Money Balance { get; init; } = new(0);
+    public Money Balance { get; private init; } = new(0);
 
     public AccountState() {
         On<Deposited>((s, e) => s with { Balance = s.Balance + e.Amount });
@@ -29,7 +29,7 @@ public record AccountState : State<AccountState> {
 }
 
 public record FraudDetectionState : State<FraudDetectionState> {
-    public int DepositCount { get; init; }
+    public int DepositCount { get; private init; }
 
     public FraudDetectionState() {
         On<Deposited>((s, _) => s with { DepositCount = s.DepositCount + 1 });

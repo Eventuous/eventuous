@@ -45,16 +45,16 @@ public class WrappedBindingTests {
     public async Task ShouldRejectUnboundReaderAndWriterWrappers() {
         var bound = _hot.WithPersistence(Catalog);
 
-        await AssertRejected(new TieredEventReader(bound, _archive), null);
-        await AssertRejected(new TieredEventReader(_hot, bound), null);
-        await AssertRejected(new TracedEventReader(bound), null);
-        await AssertRejected(new TracedEventReader(new TieredEventReader(_hot, new TracedEventReader(bound))), null);
-        await AssertRejected(null, new TracedEventWriter(bound));
+        await AssertUnboundRejected(new TieredEventReader(bound, _archive), null);
+        await AssertUnboundRejected(new TieredEventReader(_hot, bound), null);
+        await AssertUnboundRejected(new TracedEventReader(bound), null);
+        await AssertUnboundRejected(new TracedEventReader(new TieredEventReader(_hot, new TracedEventReader(bound))), null);
+        await AssertUnboundRejected(null, new TracedEventWriter(bound));
 
         return;
 
         // The catalog that a command service already has doesn't change the outcome
-        static async Task AssertRejected(IEventReader? reader, IEventWriter? writer) {
+        static async Task AssertUnboundRejected(IEventReader? reader, IEventWriter? writer) {
             foreach (var catalog in new[] { null, Catalog }) {
                 await Assert.That(() => StreamResolver.GetCatalog(catalog, reader, writer))
                     .Throws<PersistenceConfigurationException>()
@@ -106,12 +106,12 @@ public class WrappedBindingTests {
 
     [Test]
     public async Task ShouldRejectAggregateStoreWithBoundArchiveOnly() {
-        await AssertRejected(_archive.WithPersistence(Catalog));
-        await AssertRejected(new TracedEventReader(_archive.WithPersistence(Catalog)));
+        await AssertArchiveRejected(_archive.WithPersistence(Catalog));
+        await AssertArchiveRejected(new TracedEventReader(_archive.WithPersistence(Catalog)));
 
         return;
 
-        async Task AssertRejected(IEventReader archive)
+        async Task AssertArchiveRejected(IEventReader archive)
             => await Assert.That(() => { _ = new AggregateStore<IEventReader>(_hot, archive); })
                 .Throws<PersistenceConfigurationException>()
                 .WithMessageContaining("Bind the hot store");
@@ -132,7 +132,8 @@ public class WrappedBindingTests {
             Wrapper.Tiered        => new TieredEventStore(_hot.WithPersistence(Catalog, key), _archive),
             Wrapper.TieredArchive => new TieredEventStore(_hot, _archive.WithPersistence(Catalog, key)),
             Wrapper.Traced        => new TracedEventStore(_hot.WithPersistence(Catalog, key)),
-            _                     => new TracedEventStore(new TieredEventStore(_hot.WithPersistence(Catalog, key), _archive)),
+            Wrapper.TracedTiered  => new TracedEventStore(new TieredEventStore(_hot.WithPersistence(Catalog, key), _archive)),
+            _                     => throw new ArgumentOutOfRangeException(nameof(wrapper), wrapper, null),
         };
 
     static async Task AssertRejected(Func<Task> action)

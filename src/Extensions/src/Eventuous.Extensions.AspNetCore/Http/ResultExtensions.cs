@@ -14,10 +14,10 @@ static class ResultExtensions {
             return result.Match(
                 Results.Ok,
                 error => error.Exception switch {
-                    OptimisticConcurrencyException => AsProblem(error, Status409Conflict),
-                    AggregateNotFoundException     => AsProblem(error, Status404NotFound),
-                    DomainException                => AsValidationProblem(error, Status400BadRequest),
-                    _                              => AsProblem(error, Status500InternalServerError)
+                    OptimisticConcurrencyException               => AsProblem(error, Status409Conflict),
+                    AggregateNotFoundException or StreamNotFound => AsProblem(error, Status404NotFound),
+                    DomainException                              => AsValidationProblem(error, Status400BadRequest),
+                    _                                            => AsProblem(error, Status500InternalServerError)
                 }
             );
 
@@ -33,10 +33,10 @@ static class ResultExtensions {
                 ok => new OkObjectResult(ok),
                 error =>
                     error.Exception switch {
-                        OptimisticConcurrencyException => AsProblem(error, Status409Conflict),
-                        AggregateNotFoundException     => AsProblem(error, Status404NotFound),
-                        DomainException                => AsValidationProblem(error, Status400BadRequest),
-                        _                              => AsProblem(error, Status500InternalServerError)
+                        OptimisticConcurrencyException               => AsProblem(error, Status409Conflict),
+                        AggregateNotFoundException or StreamNotFound => AsProblem(error, Status404NotFound),
+                        DomainException                              => AsValidationProblem(error, Status400BadRequest),
+                        _                                            => AsProblem(error, Status500InternalServerError)
                     }
             );
 

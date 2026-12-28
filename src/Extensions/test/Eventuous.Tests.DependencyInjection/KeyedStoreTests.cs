@@ -486,7 +486,7 @@ public class KeyedStoreTests {
         foreach (var key in keys) await Append(Get<IEventWriter>(provider, key), Stream, key ?? "default");
 
         foreach (var key in keys) {
-            string[] expected = [key ?? "default"];
+            object[] expected = [key ?? "default"];
             (await ReadPayloads(Get<IEventReader>(provider, key), Stream)).ShouldBe(expected);
             (await ReadPayloads(Get<InMemoryEventStore>(provider, key), Stream)).ShouldBe(expected);
             if (registration == Registration.Store) (await ReadPayloads(Get<IEventStore>(provider, key), Stream)).ShouldBe(expected);
@@ -590,6 +590,7 @@ public class KeyedStoreTests {
 
         await using (var provider = Build(services)) {
             foreach (var key in keys) ResolveAll(provider, key);
+            // ReSharper disable once AccessToDisposedClosure
             stores = [.. keys.Select(x => provider.GetRequiredKeyedService<DisposableStore>(x))];
         }
 

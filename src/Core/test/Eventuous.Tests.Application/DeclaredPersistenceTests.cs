@@ -65,7 +65,7 @@ public class DeclaredPersistenceTests {
         // A deferred lookup would find this name
         _typeMapper.AddType<Deposited>("late-name");
 
-        await Assert.That(result.Changes.ToArray()).IsEquivalentTo(new[] { new Change(new Deposited(new(10)), "Deposited") });
+        await Assert.That(result.Changes.ToArray()).IsEquivalentTo([new Change(new Deposited(new(10)), "Deposited")]);
     }
 
     [Test]
@@ -176,11 +176,11 @@ public class DeclaredPersistenceTests {
     [Arguments(ServiceType.Aggregate)]
     [Arguments(ServiceType.Functional)]
     public async Task ShouldReturnConcurrencyError(ServiceType type, CancellationToken cancellationToken) {
-        _raw.AppendFailure = new("Append failed", new("WrongExpectedVersion"));
+        _raw.AppendFailure = new OptimisticConcurrencyException(new StreamName("test"), null);
 
         var exception = await HandleError<OptimisticConcurrencyException>(CreateService(type, _store), cancellationToken);
 
-        await Assert.That(exception.InnerException).IsSameReferenceAs(_raw.AppendFailure);
+        await Assert.That(exception).IsSameReferenceAs(_raw.AppendFailure);
     }
 
     // Rejections
@@ -560,6 +560,7 @@ public class DeclaredPersistenceTests {
     record LimitChanged(decimal Limit);
 
     record AccountLimitsState : State<AccountLimitsState, AccountLimitsId> {
+        // ReSharper disable once UnusedAutoPropertyAccessor.Local
         public decimal Limit { get; init; }
 
         public AccountLimitsState() => On<LimitChanged>((s, e) => s with { Limit = e.Limit });

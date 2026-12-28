@@ -23,7 +23,7 @@ public class ExpectedVersionTests {
     public async Task ShouldRejectEmptyAppendOnWrongVersion(int expected, CancellationToken cancellationToken) {
         var stream = await CreateStream(1);
 
-        await Assert.That(() => Store.AppendEvents(stream, new(expected), [], cancellationToken)!).Throws<AppendToStreamException>();
+        await Assert.That(() => Store.AppendEvents(stream, new(expected), [], cancellationToken)!).Throws<OptimisticConcurrencyException>();
     }
 
     [Test]
@@ -43,7 +43,7 @@ public class ExpectedVersionTests {
 
         await Assert.That(await Store.AppendEvents(stream, ExpectedStreamVersion.NoStream, [], cancellationToken)).IsEqualTo(AppendEventsResult.NoOp);
         await Assert.That(await Store.StreamExists(stream, cancellationToken)).IsFalse();
-        await Assert.That(() => Store.AppendEvents(stream, new(0), [], cancellationToken)!).Throws<AppendToStreamException>();
+        await Assert.That(() => Store.AppendEvents(stream, new(0), [], cancellationToken)!).Throws<OptimisticConcurrencyException>();
     }
 
     [Test]
@@ -57,7 +57,7 @@ public class ExpectedVersionTests {
                     new(verified, new(0), [])
                 ]
             )!
-        ).Throws<AppendToStreamException>();
+        ).Throws<OptimisticConcurrencyException>();
 
         await Assert.That(await Count(written, cancellationToken)).IsEqualTo(1);
 
@@ -93,7 +93,7 @@ public class ExpectedVersionTests {
             await cmd.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        await Assert.That(() => Store.AppendEvents(stream, new(0), [NewEvent()], cancellationToken)!).Throws<AppendToStreamException>();
+        await Assert.That(() => Store.AppendEvents(stream, new(0), [NewEvent()], cancellationToken)!).Throws<OptimisticConcurrencyException>();
     }
 
     [Test]
@@ -104,7 +104,7 @@ public class ExpectedVersionTests {
     public async Task ShouldNotTruncateOnWrongVersion(int expected, CancellationToken cancellationToken) {
         var stream = await CreateStream(3);
 
-        await Assert.That(() => Store.TruncateStream(stream, new(2), new(expected), cancellationToken)).Throws<TruncateStreamException>();
+        await Assert.That(() => Store.TruncateStream(stream, new(2), new(expected), cancellationToken)).Throws<OptimisticConcurrencyException>();
         await Assert.That(await Count(stream, cancellationToken)).IsEqualTo(3);
     }
 

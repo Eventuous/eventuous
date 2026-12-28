@@ -61,7 +61,7 @@ sealed class TraceCounter : IDisposable {
     public TraceCounter() {
         _listener = new() {
             ShouldListenTo  = source => source.Name == EventuousDiagnostics.InstrumentationName,
-            Sample          = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            Sample          = (ref _) => ActivitySamplingResult.AllData,
             ActivityStarted = _ => Interlocked.Increment(ref _count),
         };
         ActivitySource.AddActivityListener(_listener);

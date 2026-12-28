@@ -53,7 +53,7 @@ public class KeyedDependencyService([FromKeyedServices("audit")] IEventStore aud
 /// Has no default store and resolves one that isn't bound, so only the registration can supply the catalog.
 /// </summary>
 public class ResolverOnlyService : CommandService<AccountState> {
-    public ResolverOnlyService(InMemoryEventStore store) : base(null!, null!)
+    public ResolverOnlyService(InMemoryEventStore store) : base(null!)
         => On<Deposit>()
             .InState(ExpectedState.Any)
             .GetId(cmd => new AccountId(cmd.AccountId))
@@ -82,6 +82,7 @@ public class KeyedReaderDefaultWriterService([FromKeyedServices("retail")] IEven
     : AccountServiceBase(reader, writer, "keyed reader and default writer");
 
 public class MissingDependencyService(IEventStore store, IMissingDependency missing) : AccountServiceBase(store, store, "missing") {
+    // ReSharper disable once UnusedMember.Global
     public IMissingDependency Missing { get; } = missing;
 }
 

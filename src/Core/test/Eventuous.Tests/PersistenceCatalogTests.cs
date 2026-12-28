@@ -312,6 +312,7 @@ public class PersistenceCatalogTests {
         public StoredContractState() => On<DepositV1>((s, _) => s);
     }
 
+    // ReSharper disable once ClassNeverInstantiated.Local
     record UnknownEvent;
 
     record UnknownEventState : State<UnknownEventState> {
