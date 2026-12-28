@@ -94,7 +94,7 @@ public static class PersistenceRegistrationExtensions {
             services.AddHostedService<PersistenceCatalogInitializer>();
             registrations.ReplaceRegistrations(services);
         }
-        else if (!services.Any(x => x.ServiceType == typeof(DeclaredCatalog))) {
+        else if (services.All(x => x.ServiceType != typeof(DeclaredCatalog))) {
             // Without the catalog, stores in this collection would silently ignore the declarations
             throw new PersistenceConfigurationException(
                 "The service collection has no persistence catalog, but its registrations already have declarations. "

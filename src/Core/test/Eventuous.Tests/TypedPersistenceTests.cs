@@ -462,7 +462,7 @@ public class TypedPersistenceTests {
     record LimitChanged(decimal Limit);
 
     record AccountLimitsState : State<AccountLimitsState, AccountLimitsId> {
-        public decimal Limit { get; init; }
+        public decimal Limit { get; private init; }
 
         public AccountLimitsState() => On<LimitChanged>((s, e) => s with { Limit = e.Limit });
     }
