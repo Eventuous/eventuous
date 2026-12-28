@@ -25,7 +25,7 @@ public sealed class AsyncHandlingFilter : ConsumeFilter<AsyncConsumeContext>, IA
     }
 
     // ReSharper disable once CognitiveComplexity
-    static async ValueTask DelayedConsume(WorkerTask workerTask, CancellationToken ct) {
+    async ValueTask DelayedConsume(WorkerTask workerTask, CancellationToken ct) {
         var ctx = workerTask.Context;
 
         using var activity = ctx.Items.GetItem<Activity>(ContextItemKeys.Activity)?.Start();
@@ -54,6 +54,10 @@ public sealed class AsyncHandlingFilter : ConsumeFilter<AsyncConsumeContext>, IA
             try {
                 await workerTask.Filter.Value.Send(ctx, workerTask.Filter.Next).NoContext();
 
+                // Queued again, for example by a partition. That worker might still be handling the message, so
+                // the results aren't final, and the message is settled there.
+                if (IsQueuedByAnother(ctx)) return;
+
                 if (ctx.HasFailed()) {
                     var exception = ctx.HandlingResults.GetException();
 
@@ -80,6 +84,8 @@ public sealed class AsyncHandlingFilter : ConsumeFilter<AsyncConsumeContext>, IA
                 ctx.LogContext.MessageHandlingFailed(nameof(AsyncHandlingFilter), workerTask.Context, e);
                 activity?.SetActivityStatus(ActivityStatus.Error(e));
 
+                if (IsQueuedByAnother(ctx)) return;
+
                 // Guarded: Fail runs the subscription's nack, which is transport-supplied and does throw
                 // under ThrowOnError. Unguarded it would take this reader down with it — silently, since
                 // nothing observes a channel worker's task until dispose — and the subscription would go on
@@ -98,13 +104,27 @@ public sealed class AsyncHandlingFilter : ConsumeFilter<AsyncConsumeContext>, IA
         }
     }
 
+    bool IsQueuedByAnother(AsyncConsumeContext context) => context.SettledBy != this;
+
     protected override async ValueTask Send(AsyncConsumeContext context, LinkedListNode<IConsumeFilter>? next) {
         if (next == null) throw new InvalidOperationException("Concurrent context must have a next filer");
 
-        // Refused means the worker is stopping — logged so a message vanishing between the pipe and a
-        // handler isn't silent.
-        if (!await _worker.Write(new(context, next), context.CancellationToken).NoContext()) {
-            context.LogContext.MessageNotQueued(context);
+        var previous = context.SettledBy;
+
+        // Before queueing, as the worker can be done with the message before the write returns
+        context.SettledBy = this;
+
+        try {
+            // Refused means the worker is stopping — logged so a message vanishing between the pipe and a
+            // handler isn't silent.
+            if (!await _worker.Write(new(context, next), context.CancellationToken).NoContext()) {
+                context.LogContext.MessageNotQueued(context);
+            }
+        } catch (Exception) {
+            // Not queued, so it's still up to the worker that sent it here
+            context.SettledBy = previous;
+
+            throw;
         }
     }
 

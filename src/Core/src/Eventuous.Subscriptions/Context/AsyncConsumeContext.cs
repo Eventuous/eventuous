@@ -3,6 +3,7 @@
 
 namespace Eventuous.Subscriptions.Context;
 
+using Filters;
 using Logging;
 
 /// <summary>
@@ -47,6 +48,11 @@ public class AsyncConsumeContext : WrappedConsumeContext {
     /// <param name="exception">Exception that occurred during message processing</param>
     /// <returns></returns>
     public ValueTask Fail(Exception exception) => _fail(this, exception);
+
+    /// <summary>
+    /// The last async filter that queued the message. Only its worker settles the message.
+    /// </summary>
+    internal AsyncHandlingFilter? SettledBy { get; set; }
 
     public string? PartitionKey { [PublicAPI] get; internal set; }
     public long    PartitionId  { get;             internal set; }

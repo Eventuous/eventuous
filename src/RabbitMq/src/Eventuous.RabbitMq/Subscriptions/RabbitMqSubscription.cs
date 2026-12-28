@@ -54,7 +54,7 @@ public class RabbitMqSubscription : EventSubscription<RabbitMqSubscriptionOption
         )
         : base(
             Ensure.NotNull(options),
-            ConfigurePipe(consumePipe, options.ConcurrencyLimit),
+            consumePipe.AddFilterFirst(new AsyncHandlingFilter(options.ConcurrencyLimit)),
             loggerFactory,
             eventSerializer
         ) {
@@ -216,11 +216,6 @@ public class RabbitMqSubscription : EventSubscription<RabbitMqSubscriptionOption
             }
         }
     }
-
-    // Partitions handle and settle messages on their own. Another async filter before them would settle a message
-    // that a partition is still handling.
-    static ConsumePipe ConfigurePipe(ConsumePipe pipe, uint concurrencyLimit)
-        => pipe.RegisteredFilters.Any(x => x is PartitioningFilter) ? pipe : pipe.AddFilterFirst(new AsyncHandlingFilter(concurrencyLimit));
 
     /// <summary>
     /// Failures end this run instead of being thrown. A throw here reaches the client's consumer dispatcher,

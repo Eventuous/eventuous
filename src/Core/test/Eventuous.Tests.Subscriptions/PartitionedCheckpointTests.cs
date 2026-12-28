@@ -41,11 +41,42 @@ public class PartitionedCheckpointTests {
         handler.FailFirst.SetResult();
 
         var redelivered = await Wait.Until(() => handler.FirstAttempts == 2, Timeout);
+        // The events are acknowledged after the handler is done, so only the checkpoint tells when it's safe to stop
+        if (redelivered) await Assert.That(await Wait.Until(() => stored.Contains(1UL), Timeout)).IsTrue();
         await subscription.Unsubscribe(_ => { }, ct);
         await subscription.DisposeAsync();
 
         await Assert.That(redelivered).IsTrue().Because($"the stored checkpoints are [{string.Join(", ", stored)}]");
         await Assert.That(stored.Last()).IsEqualTo(1UL);
+    }
+
+    /// <summary>
+    /// The first event never gets to a partition, but the checkpoint must not wait for it.
+    /// </summary>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task EventStoppedBeforePartitionIsSettled(bool ignored, CancellationToken ct) {
+        var store = new NoOpCheckpointStore();
+
+        var pipe = new ConsumePipe()
+            .AddDefaultConsumer(new SucceedingHandler())
+            .AddFilterFirst(new PartitioningFilter(2, GetPartitionKey, uint.Parse))
+            .AddFilterFirst(new IgnoreFirstEvent(ignored));
+
+        var subscription = new TwoEventsSubscription(store, pipe, false);
+        await subscription.Subscribe(_ => { }, (_, _, _) => { }, ct);
+
+        var settled = await Wait.Until(async () => (await store.GetLastCheckpoint(subscription.SubscriptionId, ct)).Position == 1, TimeSpan.FromSeconds(5));
+        await subscription.Unsubscribe(_ => { }, ct);
+        await subscription.DisposeAsync();
+
+        await Assert.That(settled).IsTrue();
+
+        return;
+
+        static string GetPartitionKey(IMessageConsumeContext context)
+            => context.GlobalPosition == 0 ? throw new InvalidOperationException("No partition key") : context.GlobalPosition.ToString();
     }
 
     /// <summary>
@@ -55,6 +86,16 @@ public class PartitionedCheckpointTests {
         protected override async ValueTask Send(AsyncConsumeContext context, LinkedListNode<IConsumeFilter>? next) {
             await next!.Value.Send(context, next.Next);
             await started.WaitAsync(Timeout);
+        }
+    }
+
+    sealed class IgnoreFirstEvent(bool enabled) : ConsumeFilter<AsyncConsumeContext> {
+        protected override ValueTask Send(AsyncConsumeContext context, LinkedListNode<IConsumeFilter>? next) {
+            if (!enabled || context.GlobalPosition != 0) return next!.Value.Send(context, next.Next);
+
+            context.Ignore<IgnoreFirstEvent>();
+
+            return default;
         }
     }
 
@@ -91,11 +132,11 @@ public class PartitionedCheckpointTests {
 
     record TestOptions : SubscriptionWithCheckpointOptions;
 
-    sealed class TwoEventsSubscription(ICheckpointStore store, ConsumePipe pipe)
+    sealed class TwoEventsSubscription(ICheckpointStore store, ConsumePipe pipe, bool throwOnError = true)
         : EventSubscriptionWithCheckpoint<TestOptions>(
             new() {
                 SubscriptionId            = $"partitioned-{Guid.NewGuid()}",
-                ThrowOnError              = true,
+                ThrowOnError              = throwOnError,
                 CheckpointCommitBatchSize = 1,
                 CheckpointCommitDelayMs   = 50
             },
