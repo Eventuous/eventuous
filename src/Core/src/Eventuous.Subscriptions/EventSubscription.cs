@@ -162,12 +162,18 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
                 // double-report otherwise; Fail is first-wins, so this only fires for a genuine failure.
                 if (run.Failure is { } failure && !lifetime.IsCancellationRequested) ReportConnectionDropped(session, failure);
 
-                // Same teardown whether replaced or final — a stop is a resubscribe that doesn't come back.
-                using (var graceful = GracefulStop(settings)) {
+                if (lifetime.IsCancellationRequested) {
+                    // Shutdown or group-stop: the caller holds a deadline (a group lease, say), so releases
+                    // that ignore the budget are abandoned rather than awaited past it.
+                    using var graceful = GracefulStop(settings);
                     await run.Stop(graceful.Token, Log).NoContext();
+                    break;
                 }
 
-                if (lifetime.IsCancellationRequested) break;
+                // Ordinary reconnect: every release is awaited to completion so the next Connect never
+                // overlaps a still-releasing previous run. CancellationToken.None carries no budget —
+                // WaitAsync(None) never cancels and Disconnect's abandonment catch never fires.
+                await run.Stop(CancellationToken.None, Log).NoContext();
 
                 Log.SubscriptionWillResubscribe(settings.RetryDelay);
 

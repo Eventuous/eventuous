@@ -77,7 +77,9 @@ public class SubscriptionRun {
     /// <remarks>
     /// Returns once every release has been invoked and has finished within the <paramref name="graceful"/>
     /// budget; a release that ignores the budget is abandoned, not awaited — see <see cref="Disconnect"/>.
-    /// Never throws; runs once per run.
+    /// <see cref="CancellationToken.None"/> drops the budget entirely: every release is awaited to
+    /// completion, which is what an ordinary reconnect needs so the next run never overlaps a
+    /// still-releasing previous one. Never throws; runs once per run.
     /// </remarks>
     internal async ValueTask Stop(CancellationToken graceful, LogContext log) {
         // Also completes Ended (see ctor). Guarded because it also runs whatever the transport registered
@@ -117,9 +119,9 @@ public class SubscriptionRun {
     /// </summary>
     /// <remarks>
     /// <paramref name="graceful"/> means "stop being graceful and finish quickly", and it also bounds the wait:
-    /// every release is invoked, but one that ignores the token is not awaited past the budget — an unbounded
-    /// wait here would let teardown outlast the caller's deadline (a group lease, say) and overlap with the
-    /// replacement holder.
+    /// every release is invoked, but one that ignores the token is not awaited past the budget. The bound
+    /// exists for callers holding a deadline (a group lease, say); <see cref="CancellationToken.None"/>
+    /// removes it, awaiting every release to completion.
     /// </remarks>
     async ValueTask Disconnect(CancellationToken graceful, LogContext log) {
         if (_releases is not { Count: > 0 } releases) return;
