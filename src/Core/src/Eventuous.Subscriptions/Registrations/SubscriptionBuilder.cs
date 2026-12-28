@@ -229,6 +229,9 @@ public abstract class SubscriptionBuilder(IServiceCollection services, string su
     /// <see cref="EventMap.RegisterTypes(ITypeMapper)"/> for any other map. Names aren't checked if a custom serializer
     /// doesn't expose its type mapper.</para>
     /// <para>Custom consume filters and the partition key function get stored contracts.</para>
+    /// <para>The context of a converted event wraps the original one. A custom consumer that settles messages itself must use
+    /// <see cref="ContextExtensions.GetContext{T}"/> to get the <see cref="AsyncConsumeContext"/>, and not check the type of
+    /// the context it receives.</para>
     /// </remarks>
     /// <param name="eventMap">Event map</param>
     /// <returns></returns>
@@ -371,6 +374,9 @@ public class SubscriptionBuilder
 
     IMessageConsumer GetConsumer(IServiceProvider sp) {
         if (_resolvedConsumer != null) return _resolvedConsumer;
+
+        // A custom consumer function can create handlers too
+        using var _ = VisibleEventMaps.Use(EventMaps);
 
         _resolvedConsumer = ResolveConsumer(sp);
 

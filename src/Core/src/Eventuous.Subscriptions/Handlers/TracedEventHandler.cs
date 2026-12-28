@@ -29,10 +29,7 @@ public class TracedEventHandler(IEventHandler eventHandler) : IEventHandler {
             ?.SetContextTags(context)
             ?.Start();
 
-        // Nobody listening means nothing to record, so skip the measure and its context rather than allocate both.
-        using var measure = MetricsSource.IsEnabled(Measure.EventName)
-            ? Measure.Start(MetricsSource, new SubscriptionMetrics.SubscriptionMetricsContext(DiagnosticName, context))
-            : null;
+        using var measure = StartMeasure(DiagnosticName, context);
 
         try {
             var status = await eventHandler.HandleEvent(context).NoContext();
@@ -51,6 +48,15 @@ public class TracedEventHandler(IEventHandler eventHandler) : IEventHandler {
             throw;
         }
     }
+
+    /// <summary>
+    /// Starts measuring the message handling, also for steps that aren't event handlers, as they must use the same source.
+    /// </summary>
+    internal static Measure? StartMeasure(string handlerName, IMessageConsumeContext context)
+        // Nobody listening means nothing to record, so skip the measure and its context rather than allocate both.
+        => MetricsSource.IsEnabled(Measure.EventName)
+            ? Measure.Start(MetricsSource, new SubscriptionMetrics.SubscriptionMetricsContext(handlerName, context))
+            : null;
 
     // Keyed defensively: a transport can still hand over a null type, which the dictionary would reject.
     string GetActivityName(string? messageType)

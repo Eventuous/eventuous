@@ -24,6 +24,10 @@ sealed class EventMapFilter(EventMapSet maps) : ConsumeFilter<IMessageConsumeCon
             // Only recorded, like a handler failure: what happens to the message is up to the subscription
             context.Nack<EventMapFilter>(e);
 
+            // No handler gets the message, so nothing else would count the failure
+            using var measure = TracedEventHandler.StartMeasure(nameof(EventMapFilter), context);
+            measure?.SetError();
+
             return default;
         }
 

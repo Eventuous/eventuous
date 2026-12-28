@@ -122,7 +122,8 @@ services.AddSubscription<AllStreamSubscription, AllStreamSubscriptionOptions>(
 - An event that no map converts is handled unchanged.
 - A handler for a contract that a map converts, such as `On<DepositV1>`, is never called, and writes a warning when it's created. Use another subscription to handle stored contracts.
 - Custom consume filters and the partition key function get the stored contracts.
-- A failed conversion counts as a handler failure, so `ThrowOnError` decides if the subscription stops or skips the event.
+- A failed conversion is treated like a failed handler. In a subscription with a checkpoint, `ThrowOnError` decides if it stops at the event or skips it. Other subscriptions can redeliver the event, such as RabbitMQ by default.
+- The failure is counted in `eventuous.subscription.errors.count` with `EventMapFilter` as the event handler.
 
 The subscription doesn't start if its type mapper doesn't have the names of the stored contracts. `AddPersistence` registers them. An application without it, such as a separate projection service, does it before the host starts:
 

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics.Tracing;
 using Eventuous.Diagnostics;
 using Eventuous.Subscriptions;
+using Eventuous.Subscriptions.Consumers;
 using Eventuous.Subscriptions.Context;
 using Eventuous.Subscriptions.Filters;
 using Eventuous.Subscriptions.Registrations;
@@ -81,6 +82,21 @@ public class HandledTypeWarningTests {
 
         await using var provider = new ServiceCollection()
             .AddSubscription<OuterSub, Options>("mapped", builder => builder.AddEventHandler<Handler<D>>().UseEventMap(Map))
+            .BuildServiceProvider();
+        provider.GetRequiredService<OuterSub>();
+
+        await Assert.That(warnings.All).IsEmpty();
+    }
+
+    [Test]
+    public async Task HandlerCreatedWithCustomConsumerSeesMaps() {
+        using var warnings = new Warnings();
+
+        await using var provider = new ServiceCollection()
+            .AddSubscription<OuterSub, Options>(
+                "consumer",
+                builder => builder.UseEventMap(Map).UseConsumer((_, _) => new DefaultConsumer([new Handler<D>()]))
+            )
             .BuildServiceProvider();
         provider.GetRequiredService<OuterSub>();
 

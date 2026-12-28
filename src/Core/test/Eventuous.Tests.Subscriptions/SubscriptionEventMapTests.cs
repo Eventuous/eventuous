@@ -1,10 +1,12 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using Eventuous.Diagnostics;
 using Eventuous.Subscriptions;
 using Eventuous.Subscriptions.Checkpoints;
 using Eventuous.Subscriptions.Consumers;
 using Eventuous.Subscriptions.Context;
+using Eventuous.Subscriptions.Diagnostics;
 using Eventuous.Subscriptions.Filters;
 using Eventuous.Subscriptions.Registrations;
 using Microsoft.Extensions.DependencyInjection;
@@ -147,6 +149,38 @@ public class SubscriptionEventMapTests {
     }
 
     [Test]
+    [NotInParallel]
+    public async Task FailureIsCountedInMetrics() {
+        const string subscriptionId = "event-map-metrics";
+
+        var handlers = new ConcurrentQueue<string>();
+
+        using var listener = new MeterListener();
+
+        listener.InstrumentPublished = (instrument, meterListener) => {
+            if (instrument.Name == SubscriptionMetrics.ErrorCountName) meterListener.EnableMeasurementEvents(instrument);
+        };
+
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) => {
+                var all = tags.ToArray().ToDictionary(x => x.Key, x => x.Value as string);
+                if (all[SubscriptionMetrics.SubscriptionIdTag] == subscriptionId) handlers.Enqueue(all[SubscriptionMetrics.EventHandlerTag]!);
+            }
+        );
+        listener.Start();
+
+        using var metrics = new SubscriptionMetrics([]);
+
+        await using var provider = Direct(builder => builder.UseEventMap(Map).AddEventHandler(new Recorder()));
+
+        var subscription = provider.GetRequiredService<DirectSub>();
+        await subscription.Handle(Context(new V1(1), 0, subscriptionId));
+        await Assert.That(handlers).IsEmpty();
+
+        await subscription.Handle(Context(new V1(-1), 1, subscriptionId));
+        await Assert.That(handlers.ToArray()).IsEquivalentTo([nameof(EventMapFilter)]);
+    }
+
+    [Test]
     public async Task CheckpointStaysBeforeFailedEvent(CancellationToken cancellationToken) {
         var handler = new Recorder();
         var store   = new NoOpCheckpointStore();
@@ -173,11 +207,10 @@ public class SubscriptionEventMapTests {
         var             subscription = provider.GetRequiredService<PollingSub>();
 
         await subscription.Subscribe(_ => { }, (_, _, _) => { }, cancellationToken);
-        await Assert.That(await Wait.Until(() => handler.Handled.Contains(new D(2)), Timeout)).IsTrue();
+        // The event is acknowledged after the handler is done, so only the checkpoint tells when it's safe to stop
+        await Assert.That(await Wait.Until(async () => (await store.GetLastCheckpoint(SubscriptionId, cancellationToken)).Position == 2, Timeout)).IsTrue();
         await subscription.Unsubscribe(_ => { }, cancellationToken);
 
-        var checkpoint = await store.GetLastCheckpoint(SubscriptionId, cancellationToken);
-        await Assert.That(checkpoint.Position).IsEqualTo(2UL);
         await Assert.That(handler.Handled.ToArray()).IsEquivalentTo(new object[] { new D(0), new D(2) });
     }
 
