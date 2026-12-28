@@ -300,6 +300,8 @@ public abstract class SqlEventStoreBase<TConnection, TTransaction>(IEventSeriali
 
         try {
             await cmd.ExecuteScalarAsync(cancellationToken).NoContext();
+        } catch (Exception e) when (IsStreamNotFound(e)) {
+            throw new StreamNotFound(stream);
         } catch (Exception e) when (IsConflict(e)) {
             throw new OptimisticConcurrencyException(stream, e);
         }

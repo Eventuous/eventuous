@@ -86,6 +86,15 @@ public abstract class StoreTruncateTests<T> where T : StoreFixtureBase {
         await Assert.That(() => _fixture.EventStore.TruncateStream(stream, new(EventCount), new(1), cancellationToken)).Throws<OptimisticConcurrencyException>();
     }
 
+    [Test]
+    [Category("Store")]
+    public async Task ShouldReportMissingStreamOnTruncate(CancellationToken cancellationToken) {
+        var stream = Helpers.GetStreamName();
+
+        await Assert.That(() => _fixture.EventStore.TruncateStream(stream, new(1), new(0), cancellationToken)).Throws<StreamNotFound>();
+        await Assert.That(await _fixture.EventStore.StreamExists(stream, cancellationToken)).IsFalse();
+    }
+
     const int EventCount = 5;
 
     async Task<StreamName> CreateStream() {
