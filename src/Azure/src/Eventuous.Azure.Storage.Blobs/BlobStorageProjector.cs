@@ -151,7 +151,7 @@ public class BlobStorageProjector<T> : BaseEventHandler where T : class, new() {
             var retries = projector._raceRetries;
 
             while (true) {
-                var read = await projector.Store.ReadAsync<T>(blobName, projector._jsonOptions, typedContext.CancellationToken).NoContext();
+                var read = await projector.Store.ReadAsync(blobName, typedContext.CancellationToken).NoContext();
 
                 T      current;
                 ETag?  etag;
@@ -161,12 +161,12 @@ public class BlobStorageProjector<T> : BaseEventHandler where T : class, new() {
                     current = new T();
                     etag    = null;
                 } else {
-                    // Check idempotency if enabled
+                    // Check duplicates before deserialising: a corrupted snapshot must not block ignoring a duplicate.
                     if (projector._idempotencyMode != IdempotencyMode.None && IsDuplicate(read.Metadata)) {
                         return EventHandlingStatus.Ignored;
                     }
 
-                    current = read.Value ?? new T();
+                    current = read.Content.ToObjectFromJson<T>(projector._jsonOptions) ?? new T();
                     etag    = read.ETag;
                 }
 

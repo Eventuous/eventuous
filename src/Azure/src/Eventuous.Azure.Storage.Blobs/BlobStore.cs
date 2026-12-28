@@ -1,17 +1,18 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
-using System.Text.Json;
 using Azure;
 using Azure.Storage.Blobs.Models;
 
 namespace Eventuous.Azure.Storage.Blobs;
 
 /// <summary>
-/// The result of reading a blob: its deserialized value, the current ETag, its metadata, and the
-/// server time taken from the response, for clock-skew-free expiry checks.
+/// The result of reading a blob: its raw content, the current ETag, its metadata, and the
+/// server time taken from the response, for clock-skew-free expiry checks. Content is left
+/// undeserialised so callers can inspect metadata (e.g. idempotency markers) before committing
+/// to deserialisation.
 /// </summary>
-internal sealed record BlobReadResult<T>(T? Value, ETag ETag, IDictionary<string, string> Metadata, DateTimeOffset ServerTime);
+internal sealed record BlobReadResult(BinaryData Content, ETag ETag, IDictionary<string, string> Metadata, DateTimeOffset ServerTime);
 
 /// <summary>
 /// The result of a conditional write: whether it succeeded and the new ETag. All default when the
@@ -32,16 +33,16 @@ internal sealed class BlobStore(BlobContainerClient container) {
     public BlobContainerClient Container { get; } = container;
 
     /// <summary>
-    /// Downloads and deserializes a blob. Returns null when the blob does not exist.
+    /// Downloads a blob without deserialising its content. Returns null when the blob does not exist.
     /// </summary>
-    public async Task<BlobReadResult<T>?> ReadAsync<T>(string blobName, JsonSerializerOptions jsonOptions, CancellationToken cancellationToken) {
+    public async Task<BlobReadResult?> ReadAsync(string blobName, CancellationToken cancellationToken) {
         var blob = Container.GetBlobClient(blobName);
 
         try {
             var result = await blob.DownloadContentAsync(cancellationToken).NoContext();
 
             return new(
-                result.Value.Content.ToObjectFromJson<T>(jsonOptions),
+                result.Value.Content,
                 result.Value.Details.ETag,
                 result.Value.Details.Metadata,
                 ServerTime(result.GetRawResponse())
