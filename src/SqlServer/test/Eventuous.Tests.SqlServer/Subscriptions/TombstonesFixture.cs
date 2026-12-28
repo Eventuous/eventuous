@@ -1,20 +1,49 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
+using Eventuous.Sql.Base.Subscriptions;
 using Eventuous.SqlServer.Subscriptions;
+using Eventuous.Subscriptions;
 using Eventuous.Tests.Subscriptions.Base;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Eventuous.Tests.SqlServer.Subscriptions;
 
-public class TombstonesFixture(Action<SqlServerAllStreamSubscriptionOptions> configureOptions, bool readCommittedSnapshot = false)
+public class TombstonesFixture(
+        Action<SqlServerAllStreamSubscriptionOptions> configureOptions,
+        string?                                       connectionSettings    = null,
+        bool                                          readCommittedSnapshot = false
+    )
     : SnapshotSubscriptionFixture(configureOptions, readCommittedSnapshot) {
+    protected override string GetConnectionString() => $"{base.GetConnectionString()};{connectionSettings}";
+
     protected override void GetDependencies(IServiceProvider provider) {
         base.GetDependencies(provider);
         TypeMapper.RegisterKnownEventTypes(typeof(TestEvent).Assembly);
 
         // A type that the serializer doesn't know never gets to the handler, so tombstones would seem to be skipped
         TypeMapper.AddType<Tombstone>("$tombstone");
+
+        _subscription = (RecordingAllStreamSubscription)provider.GetRequiredService<IMessageSubscription>();
+    }
+
+    RecordingAllStreamSubscription _subscription = null!;
+
+    /// <summary>
+    /// Waits until the subscription tried to fill the position twice, and found both times that the append might still
+    /// be open. Returns how many such attempts there were when the timeout expires.
+    /// </summary>
+    public async Task<int> WaitForTwoPendingAttempts(long position, CancellationToken cancellationToken) {
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+
+        while (CountPending() < 2 && DateTime.UtcNow < deadline) {
+            await Task.Delay(50, cancellationToken);
+        }
+
+        return CountPending();
+
+        int CountPending() => _subscription.Attempts.Count(x => x == new GapHandlingAttempt(position, GapHandlingResult.Pending));
     }
 
     /// <summary>

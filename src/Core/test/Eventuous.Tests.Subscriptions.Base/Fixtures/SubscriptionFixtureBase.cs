@@ -48,6 +48,13 @@ public abstract class SubscriptionFixtureBase<TContainer, TSubscription, TSubscr
     volatile bool _dropped;
 
     /// <summary>
+    /// How many times the subscription dropped. Unlike <see cref="IsDropped"/>, it also shows drops that it recovered from.
+    /// </summary>
+    public int DropCount => Volatile.Read(ref _dropCount);
+
+    int _dropCount;
+
+    /// <summary>
     /// Returns the subscription's end-of-stream measure delegate (requires an <see cref="IMeasuredSubscription"/>).
     /// </summary>
     protected internal GetSubscriptionEndOfStream GetMeasure() => ((IMeasuredSubscription)Subscription).GetMeasure();
@@ -63,6 +70,7 @@ public abstract class SubscriptionFixtureBase<TContainer, TSubscription, TSubscr
             },
             (id, reason, ex) => {
                 _dropped = true;
+                Interlocked.Increment(ref _dropCount);
                 Health.ReportUnhealthy(id, ex);
                 Log.LogWarning(ex, "{Subscription} dropped {Reason}", id, reason);
             },

@@ -71,14 +71,22 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
 
     // ReSharper disable once CognitiveComplexity
 
-    private record DetectedGap(long Position, DateTime FirstSeen, bool RemediationAttempted = false);
+    /// <param name="NextVisible">Position of the event after the gap when it was found, so everything before it was missing</param>
+    /// <param name="FirstSeen">When the gap was found</param>
+    private record GapRange(long NextVisible, DateTime FirstSeen);
+
+    /// <param name="Position">The first missing position</param>
+    /// <param name="Range">The whole gap, which stays the same when the subscription moves to its next missing position</param>
+    /// <param name="LastResult">Outcome of the latest attempt to handle the position, if there was one</param>
+    private record DetectedGap(long Position, GapRange Range, GapHandlingResult? LastResult = null);
 
     /// <summary>
     /// The polling loop. Its only clean exit is a stop request; every other exit is a fault the pump in
     /// <see cref="Connect"/> reads as a drop.
     /// </summary>
     async Task Poll(SubscriptionRun run, long start, CancellationToken cancellationToken) {
-        DetectedGap? gap = null;
+        DetectedGap? gap      = null;
+        GapRange?    gapRange = null; // the latest one, kept when a position in it is resolved or skipped
 
         var retryCount   = 0;
         var currentDelay = Options.Polling.MinIntervalMs;
@@ -93,45 +101,20 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
 
         async Task<PollingResult> PollOnce() {
             try {
-                await using var connection = await OpenConnection(cancellationToken).NoContext();
-                await using var cmd        = PrepareCommand(connection, start);
-                await using var reader     = await cmd.ExecuteReaderAsync(cancellationToken).NoContext();
-
-                var result = reader.ReadEvents(cancellationToken);
-
-                var received = 0;
-
-                await foreach (var persistedEvent in result.NoContext(cancellationToken)) {
-                    // For All subscriptions we need to ensure we don't skip not-yet-committed events from other concurrent transactions.
-                    // If we observe a gap in the global position sequence, we stop processing further events in this poll cycle
-                    // and will retry on the next poll. This prevents advancing the checkpoint beyond an uncommitted (invisible) row.
-                    if (Kind == SubscriptionKind.All) {
-                        gap = DetectGap(start, persistedEvent, gap);
-
-                        if (gap != null)
-                            break;
-                    }
-
-                    if (!ShouldSkipEvent(persistedEvent)) {
-                        await HandleInternal(run, ToConsumeContext(run, persistedEvent, cancellationToken)).NoContext();
-                    }
-
-                    start = MoveStart(persistedEvent);
-                    received++;
-                }
-
+                // Releases the connection before handling a gap, which needs one too
+                var received = await ReadAndHandleEvents().NoContext();
 
                 // If a gap persists beyond timeout, attempt provider-specific remediation (e.g. tombstone insert).
                 if (Kind == SubscriptionKind.All && gap != null && Options.GapHandlingTimeoutMs != null) {
-                    var gapAge = DateTime.UtcNow - gap.FirstSeen;
+                    var gapAge = DateTime.UtcNow - gap.Range.FirstSeen;
 
                     if (gapAge.TotalMilliseconds >= Options.GapHandlingTimeoutMs.Value) {
-                        await HandleGapTimeout(gap.Position, start, cancellationToken).NoContext();
-                        gap = gap with { RemediationAttempted = true };
+                        var result = await HandleGapTimeout(gap.Position, start, cancellationToken).NoContext();
+                        gap = gap with { LastResult = result };
                     }
                 }
 
-                return new(true, gap != null, received);
+                return new(true, gap != null && received == 0, received);
             } catch (Exception e) {
                 // IsStopping alone isn't enough: providers can report unrelated aborts (e.g. SQL Server's
                 // "Operation cancelled by user.") with the same shape, so only trust it once the token agrees.
@@ -144,6 +127,48 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
                 // Let it propagate instead of reporting here too — a faulted pump is already a drop.
                 throw;
             }
+        }
+
+        async Task<int> ReadAndHandleEvents() {
+            await using var connection = await OpenConnection(cancellationToken).NoContext();
+            await using var cmd        = PrepareCommand(connection, start);
+            await using var reader     = await cmd.ExecuteReaderAsync(cancellationToken).NoContext();
+
+            var result = reader.ReadEvents(cancellationToken);
+
+            var received = 0;
+
+            await foreach (var persistedEvent in result.NoContext(cancellationToken)) {
+                // For All subscriptions we need to ensure we don't skip not-yet-committed events from other concurrent transactions.
+                // If we observe a gap in the global position sequence, we stop processing further events in this poll cycle
+                // and will retry on the next poll. This prevents advancing the checkpoint beyond an uncommitted (invisible) row.
+                if (Kind == SubscriptionKind.All) {
+                    // ReSharper disable AccessToModifiedClosure
+                    if (gap != null && CanSkipFailedPosition(gap, persistedEvent)) {
+                        // The attempt says nothing about the other missing positions, so they get their own ones
+                        start = gap.Position;
+                        received++; // it's progress, so the next poll must not wait
+                    }
+
+                    gap = DetectGap(start, persistedEvent, gap, gapRange);
+                    // ReSharper restore AccessToModifiedClosure
+
+                    if (gap != null) {
+                        gapRange = gap.Range;
+
+                        break;
+                    }
+                }
+
+                if (!ShouldSkipEvent(persistedEvent)) {
+                    await HandleInternal(run, ToConsumeContext(run, persistedEvent, cancellationToken)).NoContext();
+                }
+
+                start = MoveStart(persistedEvent);
+                received++;
+            }
+
+            return received;
         }
 
         async Task ExecutePollCycle() {
@@ -181,7 +206,7 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
     /// </summary>
     protected virtual long FirstGlobalPosition => 1;
 
-    DetectedGap? DetectGap(long start, PersistedEvent persistedEvent, DetectedGap? previousGap) {
+    DetectedGap? DetectGap(long start, PersistedEvent persistedEvent, DetectedGap? previousGap, GapRange? previousRange) {
         var expectedNext = start < 0 ? FirstGlobalPosition : start + 1;
 
         if (persistedEvent.GlobalPosition <= expectedNext) return null;
@@ -201,14 +226,30 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
         if (previousGap?.Position == expectedNext) {
             if (Options.GapSkipTimeoutMs == null) return previousGap;
 
-            if (DateTime.UtcNow - previousGap.FirstSeen < TimeSpan.FromMilliseconds(Options.GapSkipTimeoutMs.Value)) return previousGap;
+            if (DateTime.UtcNow - previousGap.Range.FirstSeen < TimeSpan.FromMilliseconds(Options.GapSkipTimeoutMs.Value)) return previousGap;
 
             // Remediation resolves the position safely, unlike skipping it, so it gets its chance first.
-            return Options.GapHandlingTimeoutMs != null && !previousGap.RemediationAttempted ? previousGap : null;
+            // A position that it failed to resolve is skipped on its own, see CanSkipFailedPosition.
+            return Options.GapHandlingTimeoutMs != null ? previousGap : null;
         }
 
-        return new DetectedGap(expectedNext, DateTime.UtcNow);
+        // The next missing position of the same gap. It has been missing since the gap was found, so the timeouts don't
+        // start again, regardless of what happened to the positions before it.
+        return new DetectedGap(
+            expectedNext,
+            previousRange != null && expectedNext < previousRange.NextVisible ? previousRange : new(persistedEvent.GlobalPosition, DateTime.UtcNow)
+        );
     }
+
+    /// <summary>
+    /// Only a failed attempt allows skipping the position. When the latest attempt found that the append might still be
+    /// open, skipping the position could lose its event.
+    /// </summary>
+    bool CanSkipFailedPosition(DetectedGap gap, PersistedEvent persistedEvent)
+        => gap.LastResult == GapHandlingResult.Failed
+         && persistedEvent.GlobalPosition > gap.Position
+         && Options.GapSkipTimeoutMs != null
+         && DateTime.UtcNow - gap.Range.FirstSeen >= TimeSpan.FromMilliseconds(Options.GapSkipTimeoutMs.Value);
 
     /// <summary>
     /// Starts the subscription
@@ -335,14 +376,15 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
 
     /// <summary>
     /// Provider-specific hook: attempt to resolve a persistent gap (e.g. insert tombstone rows).
-    /// Base implementation does nothing. Implementations should be idempotent; this method may be called repeatedly
-    /// until the gap is naturally filled by the original row becoming visible or by a remedial action (like tombstone insertion).
+    /// Base implementation does nothing and returns <see cref="GapHandlingResult.Failed"/>.
+    /// Implementations should be idempotent; this method may be called repeatedly until the gap is naturally filled by the original row becoming visible or by a remedial action (like tombstone insertion).
     /// </summary>
     /// <param name="gapPosition">The missing global position</param>
     /// <param name="currentStart">Current start pointer</param>
     /// <param name="cancellationToken"></param>
-    /// <returns></returns>
-    protected virtual ValueTask HandleGapTimeout(long gapPosition, long currentStart, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    /// <returns>The outcome, which decides if the gap can be skipped when <see cref="SqlSubscriptionOptionsBase.GapSkipTimeoutMs"/> expires</returns>
+    protected virtual ValueTask<GapHandlingResult> HandleGapTimeout(long gapPosition, long currentStart, CancellationToken cancellationToken)
+        => ValueTask.FromResult(GapHandlingResult.Failed);
 
     /// <summary>
     /// Determine if the event should be skipped instead of dispatched to user handlers.
