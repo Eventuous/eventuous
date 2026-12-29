@@ -62,56 +62,71 @@ public abstract partial class CommandService<[DynamicallyAccessedMembers(Dynamic
     /// <summary>
     /// The command handler. Call this function from your edge (API).
     /// </summary>
-    /// <remarks>
-    /// A missing handler, and any failure to load, execute or store, is returned as an error result. A failure of the functions that get
-    /// the aggregate ID, the reader and the writer from the command is thrown instead, before anything is read or written.
-    /// </remarks>
     /// <param name="command">Command to execute</param>
     /// <param name="cancellationToken">Cancellation token</param>
-    /// <returns><see cref="Result{TState}"/> of the execution</returns>
+    /// <returns><see cref="Result{TState}"/> of the execution. It's an error result when the command handler throws, when the expected
+    /// stream doesn't exist, or when the stream version doesn't match the expected version.</returns>
+    /// <exception cref="Exceptions.CommandHandlerNotFound{TCommand}">Thrown when there's no handler registered for the command type</exception>
     /// <exception cref="ArgumentNullException">Thrown if the handler doesn't resolve a reader or a writer, and the service has no default one</exception>
+    /// <exception cref="OperationCanceledException">Thrown when the operation is cancelled, also when the command handler throws it</exception>
+    /// <remarks>Any other failure to load or store events is thrown as is. Examples are an unavailable event store, an unknown event type,
+    /// an invalid persistence declaration, or an event that can't be converted to or from its stored contract.</remarks>
     public async Task<Result<TState>> Handle<TCommand>(TCommand command, CancellationToken cancellationToken) where TCommand : class {
         if (!_handlers.TryGet<TCommand>(out var registeredHandler)) {
             Log.CommandHandlerNotFound<TCommand>();
-            var exception = new Exceptions.CommandHandlerNotFound(command.GetType());
 
-            return Result<TState>.FromError(exception);
+            throw new Exceptions.CommandHandlerNotFound<TCommand>();
         }
 
         var aggregateId = await registeredHandler.GetId(command, cancellationToken).NoContext();
         var (resolvedReader, resolvedWriter) = registeredHandler.ResolveEndpoints(command);
 
-        try {
-            var target = StreamResolver.ForId<TState, TId>(
-                    _catalog,
-                    resolvedReader,
-                    resolvedWriter,
-                    aggregateId,
-                    _streamNameMap,
-                    () => _streamNameMap.GetStreamName<TAggregate, TState, TId>(aggregateId)
-                )
-                .RequireEndpoints(resolvedReader, resolvedWriter);
+        var target = StreamResolver.ForId<TState, TId>(
+                _catalog,
+                resolvedReader,
+                resolvedWriter,
+                aggregateId,
+                _streamNameMap,
+                () => _streamNameMap.GetStreamName<TAggregate, TState, TId>(aggregateId)
+            )
+            .RequireEndpoints(resolvedReader, resolvedWriter);
 
-            var aggregate = registeredHandler.ExpectedState switch {
-                ExpectedState.Any      => await Load(resolvedReader, target, false).NoContext(),
-                ExpectedState.Existing => await Load(resolvedReader, target, true).NoContext(),
+        TAggregate? aggregate;
+
+        try {
+            aggregate = registeredHandler.ExpectedState switch {
+                ExpectedState.Any      => await Load(false).NoContext(),
+                ExpectedState.Existing => await Load(true).NoContext(),
                 ExpectedState.New      => _factoryRegistry.CreateInstance<TAggregate, TState>(),
                 ExpectedState.Unknown  => null,
                 _                      => throw new ArgumentOutOfRangeException(null, "Unknown expected state")
             };
+        } catch (Exception e) when (e.IsExpectedStoreOutcome()) {
+            return Error(e);
+        }
 
-            aggregate?.WithId<TAggregate, TState, TId>(aggregateId);
+        aggregate?.WithId<TAggregate, TState, TId>(aggregateId);
 
-            var result = await registeredHandler.Handler(aggregate!, command, cancellationToken).NoContext();
+        TAggregate result;
 
-            // Zero in the global position would mean nothing, so the receiver needs to check the Changes.Length
-            if (result.Changes.Count == 0) return Result<TState>.FromSuccess(result.State, [], 0);
+        try {
+            result = await registeredHandler.Handler(aggregate!, command, cancellationToken).NoContext();
+        } catch (Exception e) when (e is not OperationCanceledException) {
+            return Error(e);
+        }
 
-            var proposed    = new ProposedAppend(target.Stream, new(result.OriginalVersion), [.. result.Changes.Select(x => new ProposedEvent(x, new()))]);
-            var final       = registeredHandler.AmendAppend?.Invoke(proposed, command) ?? proposed;
-            var events      = final.Events.Select(ToStreamEvent).ToArray();
-            var changes     = result.Changes.Select(x => Change.FromEvent(x, _typeMap)).ToArray();
-            var storeResult = await TypedPersistence.Commit(
+        // Zero in the global position would mean nothing, so the receiver needs to check the Changes.Length
+        if (result.Changes.Count == 0) return Result<TState>.FromSuccess(result.State, [], 0);
+
+        var proposed = new ProposedAppend(target.Stream, new(result.OriginalVersion), [.. result.Changes.Select(x => new ProposedEvent(x, new()))]);
+        var final    = registeredHandler.AmendAppend?.Invoke(proposed, command) ?? proposed;
+        var events   = final.Events.Select(ToStreamEvent).ToArray();
+        var changes  = result.Changes.Select(x => Change.FromEvent(x, _typeMap)).ToArray();
+
+        AppendEventsResult storeResult;
+
+        try {
+            storeResult = await TypedPersistence.Commit(
                     resolvedWriter,
                     target,
                     final.StreamName,
@@ -121,17 +136,22 @@ public abstract partial class CommandService<[DynamicallyAccessedMembers(Dynamic
                     cancellationToken
                 )
                 .NoContext();
-            Log.CommandHandled<TCommand>();
+        } catch (Exception e) when (e.IsExpectedStoreOutcome()) {
+            return Error(e);
+        }
 
-            return Result<TState>.FromSuccess(result.State, changes, storeResult.GlobalPosition);
-        } catch (Exception e) when (e is not OperationCanceledException) {
+        Log.CommandHandled<TCommand>();
+
+        return Result<TState>.FromSuccess(result.State, changes, storeResult.GlobalPosition);
+
+        static Result<TState> Error(Exception e) {
             Log.ErrorHandlingCommand<TCommand>(e);
 
             return Result<TState>.FromError(e, $"Error handling command {typeof(TCommand).Name}");
         }
 
-        Task<TAggregate> Load(IEventReader eventReader, PersistenceTarget target, bool failIfNotFound)
-            => eventReader.Load<TAggregate, TState>(target, failIfNotFound, _factoryRegistry, cancellationToken);
+        Task<TAggregate> Load(bool failIfNotFound)
+            => resolvedReader.Load<TAggregate, TState>(target, failIfNotFound, _factoryRegistry, cancellationToken);
 
         NewStreamEvent ToStreamEvent(ProposedEvent proposedEvent) {
             var streamEvent = new NewStreamEvent(Guid.NewGuid(), proposedEvent.Data, proposedEvent.Metadata);
