@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Eventuous.Projections.MongoDB;
+using MongoDefaults = Eventuous.Projections.MongoDB.Tools.MongoDefaults;
 using Eventuous.Tests.Projections.MongoDB.Fixtures;
 using MongoDB.Driver;
 
@@ -31,6 +32,20 @@ public class MongoLeaseProviderTests(MongoLeaseFixture fixture) {
 
     [Test]
     public async Task Acquire_while_held_returns_null() {
+        var store = NewStore();
+        var id    = Guid.NewGuid().ToString("N");
+
+        var first  = await store.TryAcquire(id, TimeSpan.FromSeconds(15), CancellationToken.None);
+        var second = await store.TryAcquire(id, TimeSpan.FromSeconds(15), CancellationToken.None);
+
+        await Assert.That(first).IsNotNull();
+        await Assert.That(second).IsNull();
+    }
+
+    [Test]
+    public async Task Acquire_while_held_with_registered_conventions_returns_null() {
+        MongoDefaults.RegisterConventions();
+
         var store = NewStore();
         var id    = Guid.NewGuid().ToString("N");
 

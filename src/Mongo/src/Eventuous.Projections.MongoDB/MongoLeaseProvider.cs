@@ -4,6 +4,7 @@
 using Eventuous.Subscriptions.SingleActive;
 using Microsoft.Extensions.Options;
 using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
 using MongoDB.Bson.Serialization.Attributes;
 
 namespace Eventuous.Projections.MongoDB;
@@ -85,15 +86,27 @@ public class MongoLeaseProvider(IMongoDatabase database, MongoLeaseProviderOptio
     // Server-side expiry check: LastRenewedAt + DurationMillis <= $$NOW. A document missing either
     // field (old schema) evaluates to null, which sorts below any date — treated as expired, so old
     // documents are immediately takeover-able and self-heal on first acquire.
-    static FilterDefinition<LeaseDocument> Expired()
-        => new BsonDocumentFilterDefinition<LeaseDocument>(
+    FilterDefinition<LeaseDocument> Expired() {
+        var serializer     = (IBsonDocumentSerializer)Leases.DocumentSerializer;
+        var lastRenewedAt  = ElementName(serializer, nameof(LeaseDocument.LastRenewedAt));
+        var durationMillis = ElementName(serializer, nameof(LeaseDocument.DurationMillis));
+
+        return new BsonDocumentFilterDefinition<LeaseDocument>(
             new BsonDocument("$expr",
                 new BsonDocument("$lte", new BsonArray {
-                    new BsonDocument("$add", new BsonArray { "$LastRenewedAt", "$DurationMillis" }),
+                    new BsonDocument("$add", new BsonArray { $"${lastRenewedAt}", $"${durationMillis}" }),
                     "$$NOW"
                 })
             )
         );
+    }
+
+    static string ElementName(IBsonDocumentSerializer serializer, string memberName) {
+        if (!serializer.TryGetMemberSerializationInfo(memberName, out var info))
+            throw new InvalidOperationException($"No BSON element mapping for {nameof(LeaseDocument)}.{memberName}");
+
+        return info.ElementName;
+    }
 
     static FilterDefinitionBuilder<LeaseDocument> Filter => Builders<LeaseDocument>.Filter;
 
