@@ -4,7 +4,7 @@ Kubernetes lease provider for Eventuous single-active subscriptions, using `coor
 
 ```csharp
 services.AddLeaseProvider(sp => new KubernetesLeaseProvider(
-    new CoordinationV1Api(KubernetesClientConfiguration.BuildDefaultConfig()),
+    KubernetesClientConfiguration.BuildDefaultConfig(),
     namespaceParameter: "my-namespace"
 ));
 ```
