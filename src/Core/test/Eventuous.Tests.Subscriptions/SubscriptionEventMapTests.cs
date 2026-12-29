@@ -320,6 +320,49 @@ public class SubscriptionEventMapTests {
     }
 
     [Test]
+    [NotInParallel]
+    public async Task PartitionTagIsKeptInHandlerMetrics() {
+        var partitions = new ConcurrentQueue<object?>();
+
+        using var listener = new MeterListener();
+
+        listener.InstrumentPublished = (instrument, meterListener) => {
+            if (instrument.Name == SubscriptionMetrics.ProcessingRateName) meterListener.EnableMeasurementEvents(instrument);
+        };
+
+        listener.SetMeasurementEventCallback<double>((_, _, tags, _) => {
+                var all = tags.ToArray().ToDictionary(x => x.Key, x => x.Value);
+
+                if (all[SubscriptionMetrics.EventHandlerTag] is nameof(SecondHandler)) partitions.Enqueue(all.GetValueOrDefault(SubscriptionMetrics.PartitionIdTag));
+            }
+        );
+        listener.Start();
+
+        using var metrics = new SubscriptionMetrics([]);
+
+        await Measure(false);
+        await Measure(true);
+
+        var measured = partitions.ToArray();
+        await Assert.That(measured.Length).IsEqualTo(2);
+        await Assert.That(measured[0]).IsNotNull();
+        await Assert.That(measured[1]).IsEqualTo(measured[0]);
+
+        return;
+
+        static async Task Measure(bool useMap) {
+            await using var provider = Direct(builder => {
+                    builder.UseConsumer((_, _) => new HandlerConsumer(new TracedEventHandler(new SecondHandler()))).WithPartitioning(10, _ => "some-key");
+
+                    if (useMap) builder.UseEventMap(Map);
+                }
+            );
+
+            await HandleAsync(provider, new V1(1));
+        }
+    }
+
+    [Test]
     public async Task StartFailsWithoutNames(CancellationToken cancellationToken) {
         await using var provider     = WithMapper(new());
         var             subscription = provider.GetRequiredService<DirectSub>();
@@ -579,6 +622,16 @@ public class SubscriptionEventMapTests {
             context.Ack<RecordingConsumer>();
 
             return default;
+        }
+    }
+
+    /// <summary>
+    /// Passes the context to the handler as is, unlike the default consumer.
+    /// </summary>
+    sealed class HandlerConsumer(IEventHandler handler) : IMessageConsumer {
+        public async ValueTask Consume(IMessageConsumeContext context) {
+            await handler.HandleEvent(context);
+            context.Ack<HandlerConsumer>();
         }
     }
 

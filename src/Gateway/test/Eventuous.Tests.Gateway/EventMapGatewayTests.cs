@@ -100,9 +100,17 @@ public class EventMapGatewayTests {
                 )
                 .BuildServiceProvider();
 
-            await provider.GetRequiredService<TwoMessagesSub>().Subscribe(_ => { }, (_, _, e) => dropped.TrySetResult(e), cancellationToken);
+            var gateway = new Gateway(provider, store, dropped.Task);
 
-            return new(provider, store, dropped.Task);
+            try {
+                await provider.GetRequiredService<TwoMessagesSub>().Subscribe(_ => { }, (_, _, e) => dropped.TrySetResult(e), cancellationToken);
+            } catch {
+                await gateway.DisposeAsync();
+
+                throw;
+            }
+
+            return gateway;
         }
 
         /// <summary>

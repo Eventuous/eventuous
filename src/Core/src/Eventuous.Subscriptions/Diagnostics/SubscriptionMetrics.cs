@@ -153,7 +153,10 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
                 new(EventHandlerTag, ctx.EventHandler)
             };
 
-            if (ctx.Context is AsyncConsumeContext asyncConsumeContext) {
+            // An event map must not change the tags, so look at the context it got
+            var original = ctx.Context is MappedConsumeContext mapped ? mapped.InnerContext : ctx.Context;
+
+            if (original is AsyncConsumeContext asyncConsumeContext) {
                 tags.Add(PartitionIdTag, asyncConsumeContext.PartitionId);
             }
 
