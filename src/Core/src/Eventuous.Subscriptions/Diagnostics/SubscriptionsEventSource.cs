@@ -16,6 +16,7 @@ public class SubscriptionsEventSource : EventSource {
 
     const int MetricCollectionFailedId        = 1;
     const int MessageTypeNotRegisteredId      = 2;
+    const int HandledTypeIsConvertedId        = 3;
     const int CheckpointLastCommitGapId       = 101;
     const int CheckpointSequenceInvalidHeadId = 102;
     const int CheckpointAlreadyCommittedId    = 103;
@@ -27,6 +28,9 @@ public class SubscriptionsEventSource : EventSource {
 
     [NonEvent]
     public void MessageTypeNotRegistered<T>() => MessageTypeNotRegistered(typeof(T).Name);
+
+    [NonEvent]
+    public void HandledTypeIsConverted(Type handled, Type converted) => HandledTypeIsConverted(handled.FullName ?? handled.Name, converted.FullName ?? converted.Name);
 
     [NonEvent]
     public void CheckpointAlreadyCommitted(string id, CommitPosition checkpoint) {
@@ -59,6 +63,13 @@ public class SubscriptionsEventSource : EventSource {
 
     [Event(MessageTypeNotRegisteredId, Message = "Message type {0} is not registered", Level = EventLevel.Warning)]
     void MessageTypeNotRegistered(string messageType) => WriteEvent(MessageTypeNotRegisteredId, messageType);
+
+    [Event(
+        HandledTypeIsConvertedId,
+        Message = "Handler for {0} will never be called, because an event map converts it to {1}",
+        Level = EventLevel.Warning
+    )]
+    void HandledTypeIsConverted(string handledType, string convertedType) => WriteEvent(HandledTypeIsConvertedId, handledType, convertedType);
 
     [Event(CheckpointAlreadyCommittedId, Message = "Checkpoint already committed {0}:{1}", Level = EventLevel.Verbose, Keywords = Keywords.Checkpoints)]
     void CheckpointAlreadyCommitted(string id, ulong position) => WriteEvent(CheckpointAlreadyCommittedId, id, position);

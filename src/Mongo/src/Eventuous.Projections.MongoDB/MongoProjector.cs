@@ -4,7 +4,6 @@
 using System.Runtime.CompilerServices;
 using Eventuous.Subscriptions.Context;
 using Eventuous.Subscriptions.Logging;
-using static Eventuous.Subscriptions.Diagnostics.SubscriptionsEventSource;
 
 namespace Eventuous.Projections.MongoDB;
 
@@ -48,9 +47,7 @@ public abstract class MongoProjector<T>(IMongoDatabase database, MongoProjection
             throw new ArgumentException($"Type {typeof(TEvent).Name} already has a handler");
         }
 
-        if (!_map.TryGetTypeName<TEvent>(out _)) {
-            Log.MessageTypeNotRegistered<TEvent>();
-        }
+        CheckHandledType<TEvent>(_map);
     }
 
     /// <summary>

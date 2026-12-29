@@ -24,10 +24,17 @@ public abstract class SubscriptionBuilder(IServiceCollection services, string su
     readonly HashSet<Type>        _handlerTypes  = [];
     readonly List<object>         _ownedHandlers = [];
 
+    protected private EventMapSet? EventMaps { get; private set; }
+
     protected ConsumePipe     Pipe            { get; }      = new();
     protected ResolveConsumer ResolveConsumer { get; set; } = null!;
 
-    protected IEventHandler[] ResolveHandlers(IServiceProvider sp) => [.. _handlers.Select(x => x(sp))];
+    protected IEventHandler[] ResolveHandlers(IServiceProvider sp) {
+        // Also without maps, to hide the ones of an outer subscription
+        using var _ = VisibleEventMaps.Use(EventMaps);
+
+        return [.. _handlers.Select(x => x(sp))];
+    }
 
     /// <summary>
     /// Adds an event handler to the subscription. The handler is registered in the container, keyed by
@@ -212,6 +219,34 @@ public abstract class SubscriptionBuilder(IServiceCollection services, string su
     }
 
     /// <summary>
+    /// Converts stored contracts to domain events with the given event map before they get to event handlers or a custom
+    /// consumer. Can be called several times, once per map, before or after the handlers are added. An event that no map
+    /// converts is handled unchanged, and the result of a conversion is never converted again. A failed conversion counts
+    /// as a handling failure.
+    /// </summary>
+    /// <remarks>
+    /// <para>The names of the stored contracts must be registered in the type mapper of the subscription's serializer before
+    /// the subscription starts, otherwise it fails to start. Persistence registration does it for its maps, use
+    /// <see cref="EventMap.RegisterTypes(ITypeMapper)"/> for any other map. Names aren't checked if a custom serializer
+    /// doesn't expose its type mapper.</para>
+    /// <para>Custom consume filters and the partition key function get stored contracts.</para>
+    /// <para>The context of a converted event wraps the original one. A custom consumer that settles messages itself must use
+    /// <see cref="ContextExtensions.GetContext{T}"/> to get the <see cref="AsyncConsumeContext"/>, and not check the type of
+    /// the context it receives.</para>
+    /// </remarks>
+    /// <param name="eventMap">Event map</param>
+    /// <returns></returns>
+    /// <exception cref="ArgumentException">Another map of the subscription already reads the same stored contract, unless
+    /// neither of them converts it</exception>
+    [PublicAPI]
+    public SubscriptionBuilder UseEventMap(EventMap eventMap) {
+        Ensure.NotNull(eventMap);
+        (EventMaps ??= new()).Add(eventMap);
+
+        return this;
+    }
+
+    /// <summary>
     /// Allows using a custom consumer instead of the <see cref="DefaultConsumer"/> one.
     /// Can also be used to change the default consumer instantiation.
     /// </summary>
@@ -341,6 +376,9 @@ public class SubscriptionBuilder
     IMessageConsumer GetConsumer(IServiceProvider sp) {
         if (_resolvedConsumer != null) return _resolvedConsumer;
 
+        // A custom consumer function can create handlers too
+        using var _ = VisibleEventMaps.Use(EventMaps);
+
         _resolvedConsumer = ResolveConsumer(sp);
 
         return _resolvedConsumer;
@@ -371,6 +409,9 @@ public class SubscriptionBuilder
         if (EventuousDiagnostics.Enabled) {
             Pipe.AddFilterLast(new TracingFilter(consumer.GetType().Name));
         }
+
+        // After tracing, which needs the original context to get the partition
+        if (EventMaps != null) Pipe.AddFilterLast(new EventMapFilter(EventMaps));
 
         Pipe.AddFilterLast(new ConsumerFilter(consumer));
 
