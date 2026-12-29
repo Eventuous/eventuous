@@ -31,6 +31,7 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
     readonly string                               _activityNamePrefix;
     readonly ConcurrentDictionary<string, string> _activityNames = new();
 
+    [PublicAPI]
     public bool IsRunning => Volatile.Read(ref _session) is not null;
 
     public int MaxConsecutiveFailures {
@@ -117,9 +118,8 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
     }
 
     /// <summary>
-    /// Cancels the running session, if any, and waits for its supervisor to finish. The wait is bounded by
-    /// <paramref name="cancellationToken"/> and by the session's own teardown budget — an unbounded wait
-    /// here could outlast a deadline the caller is held to (a group lease, say).
+    /// Cancels the running session, if any, and waits for its supervisor to finish.
+    /// <paramref name="cancellationToken"/> bounds only this wait — teardown has its own budget.
     /// </summary>
     async ValueTask StopSession(CancellationToken cancellationToken) {
         if (Volatile.Read(ref _session) is not { } session) return;
@@ -135,10 +135,7 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
         }
 
         try {
-            using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            bounded.CancelAfter(session.Settings.TeardownTimeout);
-
-            await session.Finished.Task.WaitAsync(bounded.Token).NoContext();
+            await session.Finished.Task.WaitAsync(cancellationToken).NoContext();
         } catch (OperationCanceledException) {
             // Logged, not thrown: this runs on the host's shutdown token from IHostedService.StopAsync,
             // and throwing would abort every service queued behind it.
