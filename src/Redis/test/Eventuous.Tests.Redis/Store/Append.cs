@@ -1,5 +1,6 @@
 using Eventuous.Tests.Redis.Fixtures;
 using Shouldly;
+using StackExchange.Redis;
 using static Eventuous.Tests.Redis.Store.Helpers;
 
 namespace Eventuous.Tests.Redis.Store;
@@ -63,6 +64,16 @@ public class AppendEvents(IntegrationFixture fixture) {
         await task.ShouldThrowAsync<OptimisticConcurrencyException>();
 
         (await fixture.GetDatabase().KeyExistsAsync(stream.ToString())).ShouldBeFalse();
+    }
+
+    [Test]
+    public async Task ShouldNotReportConflictWhenKeyIsNotStream(CancellationToken cancellationToken) {
+        var stream = GetStreamName();
+        await fixture.GetDatabase().StringSetAsync(stream.ToString(), "not a stream");
+
+        var task      = () => fixture.AppendEvent(stream, CreateEvent(), new(3), cancellationToken);
+        var exception = await task.ShouldThrowAsync<RedisServerException>();
+        exception.Message.ShouldContain("WRONGTYPE");
     }
 
     [Test]
