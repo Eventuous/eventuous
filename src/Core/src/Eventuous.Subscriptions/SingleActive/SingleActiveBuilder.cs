@@ -28,9 +28,7 @@ public class SingleActiveBuilder(IServiceCollection services, string groupName) 
         return this;
     }
 
-    /// <summary>
-    /// Overrides the globally registered lease provider for this group with a factory.
-    /// </summary>
+    /// <summary>Overrides the globally registered lease provider for this group with a factory.</summary>
     public SingleActiveBuilder UseLeaseProvider<T>(Func<IServiceProvider, T> factory) where T : class, ILeaseProvider {
         Services.TryAddKeyedSingleton<ILeaseProvider>(GroupName, (sp, _) => factory(sp));
 

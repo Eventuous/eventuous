@@ -29,10 +29,8 @@ public class SingleActiveOptions {
     public static TimeSpan MaxRenewInterval(TimeSpan leaseDuration) => leaseDuration / 3;
 
     /// <summary>
-    /// The maximum accepted <see cref="RetryInterval"/>. Above it the poll is treated as a
-    /// configuration mistake and clamped. The ceiling is deliberately far below what
-    /// <see cref="Task.Delay(TimeSpan, CancellationToken)"/> can even accept (~49.7 days), so anything
-    /// that survives the clamp is guaranteed to be a supported delay.
+    /// The maximum accepted <see cref="RetryInterval"/>; larger values are treated as configuration
+    /// mistakes and replaced with <see cref="DefaultRetryInterval"/>.
     /// </summary>
     public static readonly TimeSpan MaxRetryInterval = TimeSpan.FromHours(1);
 
@@ -42,8 +40,8 @@ public class SingleActiveOptions {
     public static readonly TimeSpan DefaultRetryInterval = TimeSpan.FromSeconds(2);
 
     /// <summary>
-    /// The maximum accepted <see cref="StopTimeout"/>. Above it the value is treated as a configuration
-    /// mistake and clamped, mirroring <see cref="MaxRetryInterval"/>.
+    /// The maximum accepted <see cref="StopTimeout"/>; larger values are treated as configuration
+    /// mistakes and replaced with <see cref="DefaultStopTimeout"/>.
     /// </summary>
     public static readonly TimeSpan MaxStopTimeout = TimeSpan.FromHours(1);
 
@@ -57,51 +55,45 @@ public class SingleActiveOptions {
     public static readonly TimeSpan DefaultCircuitBreakerDelay = TimeSpan.FromMinutes(4);
 
     /// <summary>
-    /// The maximum accepted <see cref="CircuitBreakerDelay"/>. Above it the value is treated as a
-    /// configuration mistake and clamped, mirroring <see cref="MaxRetryInterval"/>.
+    /// The maximum accepted <see cref="CircuitBreakerDelay"/>; larger values are treated as configuration
+    /// mistakes and replaced with <see cref="DefaultCircuitBreakerDelay"/>.
     /// </summary>
     public static readonly TimeSpan MaxCircuitBreakerDelay = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// How long a lease stays valid without renewal. On crash, this is the failover detection latency.
-    /// Default is 15 seconds; values outside [<see cref="MinLeaseDuration"/>, <see cref="MaxLeaseDuration"/>]
-    /// are clamped with a warning.
+    /// Lease validity without renewal, and therefore the crash failover detection latency. Defaults to 15 seconds;
+    /// values outside [<see cref="MinLeaseDuration"/>, <see cref="MaxLeaseDuration"/>] are clamped with a warning.
     /// </summary>
     public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromSeconds(15);
 
     /// <summary>
-    /// How often the active instance renews its lease. Default is 5 seconds.
+    /// How often the active instance renews its lease. Defaults to 5 seconds; invalid values use the
+    /// <see cref="MaxRenewInterval(TimeSpan)"/> maximum for the lease duration with a warning.
     /// </summary>
     public TimeSpan RenewInterval { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// How often a holding instance retries acquiring the lease. Default is 2 seconds; values that
-    /// aren't positive or exceed <see cref="MaxRetryInterval"/> are clamped to
+    /// Delay between acquisition attempts while holding. Defaults to 2 seconds; invalid values use
     /// <see cref="DefaultRetryInterval"/> with a warning.
     /// </summary>
     public TimeSpan RetryInterval { get; set; } = DefaultRetryInterval;
 
     /// <summary>
-    /// How long a graceful stop may drain while renewing the lease before the wait is cut short and the
-    /// lease is left to lapse, so the fence holds until its natural expiry. Default is 30 seconds; values
-    /// that aren't positive or exceed <see cref="MaxStopTimeout"/> are clamped to
-    /// <see cref="DefaultStopTimeout"/> with a warning.
+    /// Maximum time a graceful stop may drain while renewing the lease. On timeout, the lease is left to lapse.
+    /// Defaults to 30 seconds; invalid values use <see cref="DefaultStopTimeout"/> with a warning.
     /// </summary>
     public TimeSpan StopTimeout { get; set; } = DefaultStopTimeout;
 
     /// <summary>
-    /// Maximum consecutive transient failures per subscription before it gives up and stops, causing
-    /// the group to yield the lease. Propagated to each subscription's
-    /// <see cref="SubscriptionOptions.MaxConsecutiveFailures"/> at startup unless the subscription
-    /// already has a non-default value. Default is <see cref="DefaultMaxConsecutiveFailures"/>;
-    /// set to 0 or negative for unlimited retries.
+    /// Maximum consecutive transient failures before a subscription stops and the group yields the lease.
+    /// Propagated to <see cref="SubscriptionOptions.MaxConsecutiveFailures"/> at startup unless already non-default.
+    /// Defaults to <see cref="DefaultMaxConsecutiveFailures"/>; zero or negative means unlimited retries.
     /// </summary>
     public int MaxConsecutiveFailures { get; set; } = DefaultMaxConsecutiveFailures;
 
     /// <summary>
-    /// How long to wait after the circuit breaker opens before rejoining the group as a holding instance.
-    /// Default is 4 minutes; values that aren't positive or exceed <see cref="MaxCircuitBreakerDelay"/>
-    /// are clamped to <see cref="DefaultCircuitBreakerDelay"/> with a warning.
+    /// Delay before rejoining as a holding instance after the circuit breaker opens. Defaults to 4 minutes;
+    /// invalid values use <see cref="DefaultCircuitBreakerDelay"/> with a warning.
     /// </summary>
     public TimeSpan CircuitBreakerDelay { get; set; } = DefaultCircuitBreakerDelay;
 }

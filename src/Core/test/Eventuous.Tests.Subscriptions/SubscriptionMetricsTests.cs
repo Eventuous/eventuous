@@ -39,13 +39,11 @@ public class SubscriptionMetricsTests {
 
         using var metrics = new SubscriptionMetrics([measure]);
 
-        // Active: the gap count populates the cache and both gauges emit.
         listener.RecordObservableInstruments();
 
         gapCounts.Count.ShouldBe(1);
         gapTimes.Count.ShouldBe(1);
 
-        // Demoted: neither gauge may emit — the cached reading must not leak out as a frozen value.
         active = false;
         gapCounts.Clear();
         gapTimes.Clear();
@@ -86,14 +84,12 @@ public class SubscriptionMetricsTests {
 
         using var metrics = new SubscriptionMetrics([measure]);
 
-        // Healthy: the gap count populates the cache and both gauges emit.
         listener.RecordObservableInstruments();
 
         gapCounts.Count.ShouldBe(1);
         gapTimes.Count.ShouldBe(1);
 
-        // Provider read failure (e.g. SQL returning Invalid): gap count skips this collection,
-        // but the cached tail is preserved so gap time keeps emitting the last-known value.
+        // The measure returns Invalid for a provider read failure; group inactivity uses default(EndOfStream).
         failing = true;
         gapCounts.Clear();
         gapTimes.Clear();

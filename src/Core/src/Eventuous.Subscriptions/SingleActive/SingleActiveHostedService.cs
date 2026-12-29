@@ -11,9 +11,9 @@ using Microsoft.Extensions.Options;
 namespace Eventuous.Subscriptions.SingleActive;
 
 /// <summary>
-/// Drives one single-active group: acquires the group lease, starts all embedded subscriptions while
-/// holding it, renews the lease, and on lease loss or shutdown unsubscribes everything and releases the
-/// lease. A holding instance never opens a transport connection for the group's subscriptions.
+/// Drives one single-active group: acquires the group lease, runs embedded subscriptions while holding and
+/// renewing it, and tears them down on lease loss or shutdown. A holding instance never opens a transport
+/// connection for the group's subscriptions.
 ///
 /// Transient retries are handled inside each subscription (bounded by
 /// <see cref="SubscriptionOptions.MaxConsecutiveFailures"/>, set from
@@ -120,7 +120,6 @@ public class SingleActiveHostedService : IHostedService {
                     }
                 }
             } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
-                // Host shutdown.
             } catch (Exception e) {
                 _log?.LogError(e, "Single-active group {Group} failed, will retry", _group.GroupName);
             }
@@ -131,12 +130,8 @@ public class SingleActiveHostedService : IHostedService {
 
     enum ActiveEnd { LeaseLost, CircuitBreakerOpen }
 
-    // The active phase. Owns the lease and the subscription list. Starts all subscriptions (propagating
-    // the group's MaxConsecutiveFailures to each), then holds the lease and renews while polling
-    // IsRunning. Transient retries happen inside each subscription's supervisor loop while the group
-    // holds the lease. When a subscription exhausts its retries and stops, or startup fails, the group
-    // yields the lease. Lease loss and host shutdown are always terminal. Whatever the exit, the finally
-    // tears down and releases the lease.
+    // Lease loss and host shutdown are terminal; the finally always tears down. Teardown determines whether
+    // the lease is released or left to lapse.
     async Task<ActiveEnd> RunActive(LeaseOwnership ownership, ILeaseProvider leaseProvider, SingleActiveIntervals intervals, CancellationToken ct) {
         var subscriptions = _group.Resolvers.Select(r => r(_services)).ToList();
 
@@ -161,7 +156,6 @@ public class SingleActiveHostedService : IHostedService {
             try {
                 end = await HoldGroup(startup, ownership, started, subscriptions, leaseProvider, intervals, ct).NoContext();
             } catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested) {
-                // Startup failure — the group yields, same as a subscription exhausting its retries.
                 _log?.LogWarning(e, "Group {Group} startup failed", _group.GroupName);
                 end = GroupEnd.SubscriptionStopped;
             }
@@ -181,7 +175,6 @@ public class SingleActiveHostedService : IHostedService {
                     return ActiveEnd.LeaseLost;
             }
         } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
-            // Host shutdown — propagates to RunLoop after the finally tears down.
             throw;
         } finally {
             _group.MarkInactive();
@@ -190,12 +183,9 @@ public class SingleActiveHostedService : IHostedService {
         }
     }
 
-    // Renews the lease from the moment it is acquired — including while the group is still coming up,
-    // so a slow connect can't let the lease expire mid-startup — until the lease is lost, the host stops,
-    // or a subscription stops on its own. During startup, polls IsRunning only on subscriptions whose
-    // Subscribe has returned (tracked in <paramref name="started"/>); after startup, polls all. The
-    // ownership context tracks the latest lease so teardown releases its current store token (e.g. a
-    // blob lease id), even when this exits by throwing.
+    // Renews from acquisition so a slow connect cannot expire the lease mid-startup. The ownership context
+    // tracks the latest lease so teardown releases its current store token (e.g. a blob lease id), even when
+    // this exits by throwing.
     async Task<GroupEnd> HoldGroup(
         Task                                startup,
         LeaseOwnership                      ownership,
@@ -215,13 +205,11 @@ public class SingleActiveHostedService : IHostedService {
                 return GroupEnd.LeaseLostDuringStartup;
         }
 
-        // A startup that failed must surface here — holding the lease with nothing running would strand
-        // the group until the lease expires. The caller classifies it as a reason to yield.
+        // Surface failed startup rather than holding the lease with nothing running.
         await startup.NoContext();
 
         if (ownership.IsExpired) return GroupEnd.LeaseLostDuringStartup;
 
-        // Poll IsRunning on all subscriptions until one stops or the lease is lost.
         while (true) {
             if (subscriptions.Any(s => !s.IsRunning)) return GroupEnd.SubscriptionStopped;
 
@@ -318,9 +306,7 @@ public class SingleActiveHostedService : IHostedService {
         }
     }
 
-    // Renews the lease while an operation runs, so a slow operation cannot let the lease expire mid-flight.
-    // True when the operation completed while the lease was held, false when the lease was lost first;
-    // renew exceptions propagate for the caller to classify.
+    // True only if the operation completed before lease loss; renew exceptions propagate.
     async Task<bool> RenewWhile(Task operation, LeaseOwnership ownership, ILeaseProvider leaseProvider, TimeSpan renewInterval, CancellationToken ct) {
         while (!operation.IsCompleted) {
             if (!await TryRenewWithinBudget(ownership, leaseProvider, renewInterval, ct, operation).NoContext()) return false;
@@ -329,8 +315,7 @@ public class SingleActiveHostedService : IHostedService {
         return !ownership.IsExpired;
     }
 
-    // Drains the subscriptions while renewing the lease, so a slow drain cannot let the lease expire
-    // mid-teardown. The renew loop is bounded by the stop timeout and the ownership deadline.
+    // Renew during the drain, bounded by StopTimeout and the ownership deadline.
     async Task<DrainEnd> StopWhileRenewing(List<IMessageSubscription> subscriptions, LeaseOwnership ownership, ILeaseProvider leaseProvider, SingleActiveIntervals intervals) {
         using var stopCts    = new CancellationTokenSource();
         using var timeoutCts = new CancellationTokenSource(intervals.StopTimeout);
@@ -362,8 +347,6 @@ public class SingleActiveHostedService : IHostedService {
     private async Task StartSubscriptions(List<IMessageSubscription> subscriptions, ConcurrentBag<IMessageSubscription> started, int maxConsecutiveFailures, CancellationToken ct) {
         foreach (var subscription in subscriptions) {
             try {
-                // Propagate the group's MaxConsecutiveFailures to each subscription unless it already
-                // has a non-default value (per-subscription override wins).
                 if (subscription.MaxConsecutiveFailures == SubscriptionOptions.DefaultMaxConsecutiveFailures)
                     subscription.MaxConsecutiveFailures = maxConsecutiveFailures;
 
@@ -404,8 +387,6 @@ public class SingleActiveHostedService : IHostedService {
         }
     }
 
-    // Keyed-first, same fallback shape KeyedServiceProvider gives subscriptions for checkpoint stores:
-    // a per-group UseLeaseProvider wins, then the global AddLeaseProvider default; StartAsync throws if neither.
     ILeaseProvider? ResolveLeaseProvider() {
         if (_services is IKeyedServiceProvider keyed && keyed.GetKeyedService<ILeaseProvider>(_group.GroupName) is { } keyedStore) {
             return keyedStore;
@@ -444,7 +425,6 @@ public class SingleActiveHostedService : IHostedService {
         try {
             await Task.Delay(delay, ct).NoContext();
         } catch (OperationCanceledException) {
-            // Shutdown raced the delay; the loop condition handles it.
         }
     }
 }

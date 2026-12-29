@@ -87,7 +87,6 @@ public class BlobLeaseProviderTests(IntegrationFixture fixture) {
         await Assert.That(renewed).IsNotNull();
         await Assert.That(renewed!.Token).IsEqualTo(lease!.Token);
 
-        // The native lease is still held: another acquire must fail.
         var contender = await store.TryAcquire("group", TimeSpan.FromSeconds(15), CancellationToken.None);
         await Assert.That(contender).IsNull();
     }

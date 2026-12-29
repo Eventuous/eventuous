@@ -8,16 +8,14 @@ namespace Eventuous.Azure.Storage.Blobs;
 
 /// <summary>
 /// The result of reading a blob: its raw content, the current ETag, its metadata, and the
-/// server time taken from the response, for clock-skew-free expiry checks. Content is left
-/// undeserialised so callers can inspect metadata (e.g. idempotency markers) before committing
-/// to deserialisation.
+/// server time taken from the response. Content is left undeserialised so callers can inspect
+/// metadata (e.g. idempotency markers) before committing to deserialisation.
 /// </summary>
 internal sealed record BlobReadResult(BinaryData Content, ETag ETag, IDictionary<string, string> Metadata, DateTimeOffset ServerTime);
 
 /// <summary>
 /// The result of a conditional write: whether it succeeded and the new ETag. All default when the
-/// write lost the race. Deliberately carries no server time — a write completes after any read, so
-/// its response timestamp must not be used to compute expiries that were stored in the same request.
+/// write lost the race.
 /// </summary>
 internal sealed record BlobWriteResult(bool Success, ETag ETag) {
     public static readonly BlobWriteResult Failed = new(false, default);
@@ -26,8 +24,8 @@ internal sealed record BlobWriteResult(bool Success, ETag ETag) {
 /// <summary>
 /// ETag-based conditional blob operations over one container, used by <see cref="BlobStorageProjector{T}"/>.
 /// Create-if-absent uses <c>IfNoneMatch = ETag.All</c>, updates use <c>IfMatch</c>; 409/412 responses
-/// mean the conditional write lost the race. The static error-classification and server-time helpers
-/// are shared with <see cref="BlobLeaseProvider"/>.
+/// mean the conditional write lost the race. The static error-classification helpers are shared
+/// with <see cref="BlobLeaseProvider"/>.
 /// </summary>
 internal sealed class BlobStore(BlobContainerClient container) {
     public BlobContainerClient Container { get; } = container;

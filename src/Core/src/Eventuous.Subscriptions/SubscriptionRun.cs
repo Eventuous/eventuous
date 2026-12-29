@@ -77,9 +77,7 @@ public class SubscriptionRun {
     /// <remarks>
     /// Returns once every release has been invoked and has finished within the <paramref name="graceful"/>
     /// budget; a release that ignores the budget is abandoned, not awaited — see <see cref="Disconnect"/>.
-    /// <see cref="CancellationToken.None"/> drops the budget entirely: every release is awaited to
-    /// completion, which is what an ordinary reconnect needs so the next run never overlaps a
-    /// still-releasing previous one. Never throws; runs once per run.
+    /// Never throws; runs once per run.
     /// </remarks>
     internal async ValueTask Stop(CancellationToken graceful, LogContext log) {
         // Also completes Ended (see ctor). Guarded because it also runs whatever the transport registered

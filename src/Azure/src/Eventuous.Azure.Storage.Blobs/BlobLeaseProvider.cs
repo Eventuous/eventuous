@@ -42,7 +42,6 @@ public class BlobLeaseProvider : ILeaseProvider {
         } catch (RequestFailedException ex) when (IsLeaseConflict(ex)) {
             return null;
         } catch (RequestFailedException ex) when (BlobStore.IsNotFound(ex)) {
-            // No blob yet: create it, then retry the acquire below.
             await CreateBlob(blob, cancellationToken).NoContext();
         }
 

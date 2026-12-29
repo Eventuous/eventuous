@@ -140,9 +140,6 @@ public static class LoggingExtensions {
         /// </summary>
         public void SubscriptionSuperviseFailed(Exception e) => log.ErrorLog?.Log(e, "Subscription supervisor failed");
 
-        /// <summary>
-        /// Bounded retries exhausted — the subscription gave up after too many consecutive failures.
-        /// </summary>
         public void SubscriptionRetriesExhausted(int failures, int max) => log.ErrorLog?.Log($"{failures} consecutive failures (max {max}), giving up");
 
         public void SubscriptionDisconnectFailed(Exception e) => log.WarnLog?.Log(e, "Failed to release the subscription");

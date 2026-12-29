@@ -91,8 +91,8 @@ public static class SingleActiveGatewayRegistrations {
         }
 
         /// <summary>
-        /// Registers a gateway inside a single-active group, expecting the router and transformer to be
-        /// registered in the service collection as <see cref="IGatewayTransform{TProduceOptions}"/>.
+        /// Registers a gateway inside a single-active group; <typeparamref name="TTransform"/> is registered
+        /// automatically if not already present.
         /// </summary>
         public SingleActiveBuilder AddGateway<TSubscription, TSubscriptionOptions, TProducer, TProduceOptions, TTransform>(
                 string                                                            subscriptionId,

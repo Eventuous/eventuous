@@ -47,7 +47,7 @@ public static class Registrations {
             );
 
             // With multiple replicas (see AppHost), only the instance holding the lease runs these
-            // subscriptions; the others hold. Failover resumes from the Mongo checkpoints.
+            // subscriptions; the others stay on standby. Failover resumes from the Mongo checkpoints.
             services.AddLeaseProvider<MongoLeaseProvider>();
 
             services.AddSingleActiveSubscriptions(ap => {

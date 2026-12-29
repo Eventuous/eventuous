@@ -128,7 +128,6 @@ public class SingleActiveHostedServiceTests {
         await WaitFor(() => health.Unhealthy.Contains("sub1"), "a Subscribe that throws is reported unhealthy even though OnDropped never fires");
         await WaitFor(() => store.ReleaseCalls >= 1, "a startup failure yields the lease");
 
-        // After the circuit breaker cooldown, the group rejoins and retries.
         await WaitFor(() => sub.SubscribeCalls >= 2, "the group rejoins after cooldown and retries", timeoutMs: 3000);
 
         await service.StopAsync(CancellationToken.None);
@@ -148,17 +147,15 @@ public class SingleActiveHostedServiceTests {
 
         await service.StartAsync(CancellationToken.None);
 
-        // Startup failure → group yields the lease immediately (no group-level retry loop).
+        // No immediate retry inside the active phase; rejoining follows the circuit-breaker cooldown.
         await WaitFor(() => store.ReleaseCalls >= 1, "a startup failure yields the lease");
         health.Unhealthy.ShouldContain("sub1", "a Subscribe that throws is reported unhealthy");
         await WaitFor(() => health.Removed.Contains("sub1"), "the circuit breaker clears health reports");
 
-        // During cooldown, no re-acquire.
         var acquiresBeforeCooldown = store.AcquireCalls;
         await Task.Delay(100);
         store.AcquireCalls.ShouldBe(acquiresBeforeCooldown, "no re-acquire during the circuit breaker cooldown");
 
-        // After cooldown, the group rejoins and tries again.
         await WaitFor(() => store.AcquireCalls > acquiresBeforeCooldown, "the group rejoins after cooldown", timeoutMs: 3000);
 
         await service.StopAsync(CancellationToken.None);
@@ -596,16 +593,14 @@ public class SingleActiveHostedServiceTests {
 
         sub.Stop();
 
-        // The group yields the lease when a subscription stops — no group-level retry.
+        // No immediate retry inside the active phase; rejoining follows the circuit-breaker cooldown.
         await WaitFor(() => sub.UnsubscribeCalls >= 1, "a subscription stop stops the group's subscriptions");
         await WaitFor(() => store.ReleaseCalls >= 1, "the group yields the lease");
 
-        // During cooldown, no re-acquire.
         var acquiresBeforeCooldown = store.AcquireCalls;
         await Task.Delay(100);
         store.AcquireCalls.ShouldBe(acquiresBeforeCooldown, "no re-acquire during cooldown");
 
-        // After cooldown, the group rejoins.
         await WaitFor(() => store.AcquireCalls > acquiresBeforeCooldown, "the group rejoins after cooldown", timeoutMs: 3000);
 
         await service.StopAsync(CancellationToken.None);
@@ -700,7 +695,6 @@ public class SingleActiveHostedServiceTests {
 
         subB.SubscribeCalls.ShouldBe(0, "second instance holds while the lease is taken");
 
-        // A stops gracefully and releases the lease; B takes over on its next poll.
         await serviceA.StopAsync(CancellationToken.None);
 
         await WaitFor(() => subB.SubscribeCalls == 1, "after release, the holding instance takes over and subscribes");
@@ -1033,7 +1027,7 @@ public class SingleActiveHostedServiceTests {
         }
     }
 
-    // Records every renew and release; renews extend the lease by a fixed period.
+    // Records renew timestamps and the release count.
     class RecordingLeaseProvider : ILeaseProvider {
         public int ReleaseCalls;
         public List<DateTimeOffset> RenewTimes { get; } = [];

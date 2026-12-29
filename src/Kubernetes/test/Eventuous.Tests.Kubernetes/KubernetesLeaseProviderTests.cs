@@ -79,7 +79,7 @@ public class KubernetesLeaseProviderTests(K3sFixture fixture) {
         var provider = NewProvider(time);
         var id       = Guid.NewGuid().ToString("N");
 
-        // Seed an expired lease directly: renewTime an hour in the past.
+        // Seed a held lease with an old RenewTime, bypassing the provider.
         var expired = new V1Lease {
             Metadata = new V1ObjectMeta { Name = id, NamespaceProperty = Namespace },
             Spec = new V1LeaseSpec {
@@ -160,7 +160,6 @@ public class KubernetesLeaseProviderTests(K3sFixture fixture) {
         await Assert.That(renewed).IsNotNull();
         await Assert.That(renewed!.Token).IsEqualTo(lease!.Token);
 
-        // The lease is still held: another acquire must fail.
         var contender = await provider.TryAcquire(id, TimeSpan.FromSeconds(15), CancellationToken.None);
         await Assert.That(contender).IsNull();
     }

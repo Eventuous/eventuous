@@ -43,11 +43,9 @@ public class KubernetesLeaseProvider : ILeaseProvider {
         try {
             var existing = await _client.CoordinationV1.ReadNamespacedLeaseAsync(leaseId, _namespace, cancellationToken: cancellationToken).NoContext();
 
-            // Held by someone else and not expired: can't take over.
             if (existing.Spec?.HolderIdentity is { } holder && !IsExpired(leaseId, existing))
                 return null;
 
-            // Expired or unheld: take over with a resourceVersion CAS.
             var transitions = existing.Spec?.LeaseTransitions ?? 0;
             existing.Spec = new V1LeaseSpec {
                 HolderIdentity       = token,

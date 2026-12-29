@@ -3,9 +3,7 @@
 
 namespace Eventuous.Azure.Storage.Blobs;
 
-/// <summary>
-/// Options for <see cref="BlobLeaseProvider"/>.
-/// </summary>
+/// <summary>Options for <see cref="BlobLeaseProvider"/>.</summary>
 public class BlobLeaseProviderOptions {
     /// <summary>
     /// The blob container holding the lease blobs. The container must exist; the provider doesn't create it.

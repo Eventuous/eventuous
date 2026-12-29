@@ -28,13 +28,12 @@ public class SingleActiveGatewayTests {
         var hosted = sp.GetServices<IHostedService>().ToArray();
 
         await Assert.That(hosted.Count(h => h is SingleActiveHostedService)).IsEqualTo(1);
-        await Assert.That(hosted.Count(h => h is SubscriptionHostedService)).IsEqualTo(1); // only the top-level "plain" one
+        await Assert.That(hosted.Count(h => h is SubscriptionHostedService)).IsEqualTo(1);
 
         // Producer is registered as an ungated singleton (BaseProducer is not an IHostedService,
         // so AddHostedServiceIfSupported registers no hosted service for it).
         await Assert.That(sp.GetService<TestProducer>()).IsNotNull();
 
-        // The gateway subscription is resolvable as a concrete singleton.
         await Assert.That(sp.GetServices<TestSub>().Count()).IsEqualTo(2);
     }
 

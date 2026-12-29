@@ -42,7 +42,6 @@ public class SingleActiveRegistrationTests {
         hosted.Count(h => h is SingleActiveHostedService).ShouldBe(1);
         hosted.Count(h => h is SubscriptionHostedService).ShouldBe(1);
 
-        // Both subscriptions are still resolvable as concrete singletons.
         sp.GetServices<TestSub>().Count().ShouldBe(2);
     }
 
@@ -122,10 +121,8 @@ public class SingleActiveRegistrationTests {
         ex.Message.ShouldContain("'group'");
         ex.Message.ShouldContain("AddSingleActiveSubscriptions(groupName, configure)");
 
-        // The duplicate registration left no trace: still only one group hosted service.
         services.Count(d => d.ServiceType == typeof(IHostedService)).ShouldBe(1);
 
-        // The default (entry-assembly) name feeds the same uniqueness check.
         var defaults = new ServiceCollection();
         defaults.AddSingleActiveSubscriptions(ap => ap.AddSubscription<TestSub, TestOptions>("sub1", _ => { }));
 

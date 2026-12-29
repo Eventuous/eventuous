@@ -96,7 +96,6 @@ public class SingleActiveIntervalsTests {
 
     [Test]
     public void Clamped_lease_duration_drives_the_renew_clamp() {
-        // 1s lease clamps to 15s, so the max renew interval becomes 5s, and a 6s renew clamps to that.
         var (lease, renew, _, _, _, _) = Effective(new SingleActiveOptions { LeaseDuration = TimeSpan.FromSeconds(1), RenewInterval = TimeSpan.FromSeconds(6) });
 
         lease.ShouldBe(TimeSpan.FromSeconds(15));

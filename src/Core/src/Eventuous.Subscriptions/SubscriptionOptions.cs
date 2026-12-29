@@ -35,8 +35,8 @@ public abstract record SubscriptionOptions {
     /// five seconds.
     /// </summary>
     /// <remarks>
-    /// Not a deadline: teardown waits for every release regardless. Once it elapses releases are asked to drop
-    /// what's optional, but essential work — the final checkpoint flush above all — still completes.
+    /// Bounds each release wait. Releases that ignore cancellation are abandoned after the timeout; ordinary
+    /// reconnects pass <see cref="CancellationToken.None"/> and await every release.
     /// </remarks>
     public TimeSpan TeardownTimeout { get; set; } = DefaultTeardownTimeout;
 

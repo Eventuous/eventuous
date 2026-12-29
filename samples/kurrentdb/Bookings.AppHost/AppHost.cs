@@ -26,7 +26,7 @@ var storage = builder.AddAzureStorage("storage").RunAsEmulator();
 var blobs   = storage.AddBlobs("blobs");
 storage.AddBlobContainer("bookings-container", blobContainerName: "bookings");
 
-// Two replicas each: only the lease holder runs the subscriptions, the other holds
+// Two replicas each: only the lease holder runs the subscriptions; the others stay on standby.
 var bookings = builder.AddProject<Projects.Bookings>("bookings")
     .WithReplicas(2)
     .WithHttpEndpoint()

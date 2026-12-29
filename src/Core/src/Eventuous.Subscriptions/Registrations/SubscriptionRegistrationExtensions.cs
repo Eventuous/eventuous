@@ -72,11 +72,6 @@ public static class SubscriptionRegistrationExtensions {
         }
     }
 
-    /// <summary>
-    /// Registers a subscription into a specific single-active group. The subscription gets no hosted
-    /// service of its own — it is started and stopped by the group hosted service, only while the
-    /// group lease is held.
-    /// </summary>
     internal static IServiceCollection AddSubscriptionToGroup<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TOptions>(
             IServiceCollection                     services,
             SingleActiveGroup                     group,
@@ -135,9 +130,7 @@ public static class SubscriptionRegistrationExtensions {
         static GetSubscriptionEndOfStream GateMeasureOnActiveGroup(IServiceProvider sp, GetSubscriptionEndOfStream measure, string groupName) {
             var group = sp.GetRequiredKeyedService<SingleActiveGroup>(groupName);
 
-            // default(EndOfStream) has a null subscription ID, which SubscriptionMetrics.ReadEndOfStream
-            // recognises as the inactivity signal. EndOfStream.Invalid is reserved for provider read
-            // failures so those preserve the last-known tail instead of evicting it.
+            // default(EndOfStream) signals group inactivity.
             return ct => group.IsActive ? measure(ct) : ValueTask.FromResult(default(EndOfStream));
         }
     }

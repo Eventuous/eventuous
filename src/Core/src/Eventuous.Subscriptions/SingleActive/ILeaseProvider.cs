@@ -5,9 +5,8 @@ namespace Eventuous.Subscriptions.SingleActive;
 
 /// <summary>
 /// A held lease. <see cref="Token"/> identifies the holder and must be presented on renew and release.
-/// The provider owns the expiry entirely — the holder never reads a deadline back, so client clock
-/// skew cannot affect it. Maps to duration-based lease systems (Kubernetes leaseDurationSeconds,
-/// Azure native blob leases) without impedance.
+/// The provider owns the expiry entirely — the holder never reads a deadline back, so client clock skew
+/// cannot affect it.
 /// </summary>
 [PublicAPI]
 public record Lease(string Id, string Token);

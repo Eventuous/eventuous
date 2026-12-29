@@ -189,9 +189,7 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
                     break;
                 }
 
-                // Ordinary reconnect: every release is awaited to completion so the next Connect never
-                // overlaps a still-releasing previous run. CancellationToken.None carries no budget —
-                // WaitAsync(None) never cancels and Disconnect's abandonment catch never fires.
+                // Ordinary reconnect: await every release so the next Connect never overlaps a still-releasing previous run.
                 await run.Stop(CancellationToken.None, Log).NoContext();
 
                 Log.SubscriptionWillResubscribe(settings.RetryDelay);

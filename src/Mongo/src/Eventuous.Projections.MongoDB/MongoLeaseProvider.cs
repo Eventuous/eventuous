@@ -31,8 +31,7 @@ public class MongoLeaseProvider(IMongoDatabase database, MongoLeaseProviderOptio
         var token          = Guid.NewGuid().ToString("N");
         var durationMillis = (long)ttl.TotalMilliseconds;
 
-        // Takeover: the $expr filter matches only an expired document, evaluated against the server
-        // clock. MongoDB re-checks the predicate under the write lock, so exactly one contender wins.
+        // MongoDB re-checks the predicate under the write lock, so exactly one contender wins.
         var taken = await Leases.UpdateOneAsync(
             Filter.And(Filter.Eq(x => x.Id, leaseId), Expired()),
             Update.Combine(
@@ -45,9 +44,8 @@ public class MongoLeaseProvider(IMongoDatabase database, MongoLeaseProviderOptio
 
         if (taken.MatchedCount == 1) return new Lease(leaseId, token);
 
-        // Insert: $expr is rejected in upsert filters, so the filter uses Token $exists: false — no
-        // real lease document lacks a token, so this never matches one. The upsert only ever inserts,
-        // stamped with server time via $currentDate. A duplicate _id means the lease is held.
+        // $expr is rejected in upsert filters, so the filter uses Token $exists: false — it can never match
+        // a real document.
         try {
             await Leases.UpdateOneAsync(
                 Filter.And(Filter.Eq(x => x.Id, leaseId), Filter.Exists(x => x.Token, false)),
@@ -116,9 +114,7 @@ public class MongoLeaseProvider(IMongoDatabase database, MongoLeaseProviderOptio
     public record LeaseDocument([property: BsonId] string Id, string Token, DateTime LastRenewedAt, long DurationMillis);
 }
 
-/// <summary>
-/// MongoDB lease provider options.
-/// </summary>
+/// <summary>MongoDB lease provider options.</summary>
 [PublicAPI]
 public record MongoLeaseProviderOptions {
     /// <summary>
