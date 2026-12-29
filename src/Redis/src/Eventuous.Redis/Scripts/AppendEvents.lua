@@ -28,6 +28,10 @@ local function append_events(keys, args)
       error("WrongExpectedVersion")
     end
   else
+    -- A missing stream only matches Any (-2) and NoStream (-1)
+    if expected_version ~= -2 and expected_version ~= -1 then
+      error("WrongExpectedVersion")
+    end
     stream_version = -1
   end
 
