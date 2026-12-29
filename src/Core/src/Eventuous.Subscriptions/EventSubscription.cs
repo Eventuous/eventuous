@@ -31,8 +31,12 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
     readonly string                               _activityNamePrefix;
     readonly ConcurrentDictionary<string, string> _activityNames = new();
 
-    [PublicAPI]
     public bool IsRunning => Volatile.Read(ref _session) is not null;
+
+    public int MaxConsecutiveFailures {
+        get => Options.MaxConsecutiveFailures;
+        set => Options.MaxConsecutiveFailures = value;
+    }
 
     protected EventSubscription(
             T                    options,
@@ -88,8 +92,9 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
             await Connect(run).NoContext();
         } catch {
             if (run is not null) {
-                using var graceful = GracefulStop(settings);
-                await run.Stop(graceful.Token, Log).NoContext();
+                // Unbounded, as a failed initial connect has no lease deadline to protect.
+                // Every release is awaited so a retry never overlaps a still-releasing previous run.
+                await run.Stop(CancellationToken.None, Log).NoContext();
             }
 
             // Retired before rethrowing so an immediate retry isn't refused.
@@ -153,6 +158,9 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
         var lifetime = session.Lifetime.Token;
         var settings = session.Settings;
 
+        var failures    = 0;
+        var connectedAt = DateTime.UtcNow;
+
         try {
             while (true) {
                 // Fires on a reported drop, a dying pump, or shutdown cancelling the run's token.
@@ -167,6 +175,20 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
                     // that ignore the budget are abandoned rather than awaited past it.
                     using var graceful = GracefulStop(settings);
                     await run.Stop(graceful.Token, Log).NoContext();
+                    break;
+                }
+
+                // A run that stayed up longer than the retry delay was stable; the next failure starts
+                // a new consecutive sequence rather than extending the previous one.
+                if (DateTime.UtcNow - connectedAt > settings.RetryDelay) failures = 0;
+                failures++;
+
+                if (settings.MaxConsecutiveFailures > 0 && failures >= settings.MaxConsecutiveFailures) {
+                    // Bounded retries exhausted: give up and report Terminal so a holder (e.g. a
+                    // single-active group) detects the stop via IsRunning and yields the lease.
+                    Log.SubscriptionRetriesExhausted(failures, settings.MaxConsecutiveFailures);
+                    ReportConnectionDropped(session, new(DropReason.Terminal,
+                        new InvalidOperationException($"{failures} consecutive failures, giving up")));
                     break;
                 }
 
@@ -191,9 +213,13 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
 
                 try {
                     await Connect(run).NoContext();
+                    connectedAt = DateTime.UtcNow;
                     Log.SubscriptionResubscribed();
                     ReportConnected(session);
                 } catch (Exception e) {
+                    // Stamp connectedAt even on failure: without this, the next iteration would see a
+                    // large gap since the last successful connect and incorrectly reset the counter.
+                    connectedAt = DateTime.UtcNow;
                     // Handled by the top of the loop, same path as a mid-run drop.
                     run.Fail(DropReason.ServerError, e);
                 }
@@ -389,7 +415,7 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
 /// than on every use, since options are mutable and an operator should hear about a bad setting once per
 /// subscribe, not once per reconnect.
 /// </summary>
-internal readonly record struct SupervisorSettings(TimeSpan RetryDelay, TimeSpan TeardownTimeout) {
+internal readonly record struct SupervisorSettings(TimeSpan RetryDelay, TimeSpan TeardownTimeout, int MaxConsecutiveFailures) {
     /// <summary>
     /// The longest finite wait <see cref="Task.Delay(TimeSpan, CancellationToken)"/> and
     /// <see cref="CancellationTokenSource(TimeSpan)"/> accept, about 49 days. Both throw above it, and a throw
@@ -412,7 +438,7 @@ internal readonly record struct SupervisorSettings(TimeSpan RetryDelay, TimeSpan
             teardownTimeout = SubscriptionOptions.DefaultTeardownTimeout;
         }
 
-        return new(retryDelay, teardownTimeout);
+        return new(retryDelay, teardownTimeout, Math.Max(0, options.MaxConsecutiveFailures));
     }
 
     // InfiniteTimeSpan is exempt: both Task.Delay and CancellationTokenSource accept it as "never". Every other

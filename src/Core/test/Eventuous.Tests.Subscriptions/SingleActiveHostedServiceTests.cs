@@ -12,10 +12,10 @@ namespace Eventuous.Tests.Subscriptions;
 public class SingleActiveHostedServiceTests {
     static readonly TimeSpan Fast = TimeSpan.FromMilliseconds(50);
 
-    static ServiceProvider BuildProvider(ILeaseProvider leaseProvider)
-        => BuildProvider(services => services.AddSingleton(leaseProvider));
+    static ServiceProvider BuildProvider(ILeaseProvider leaseProvider, TimeSpan? stopTimeout = null, int? maxFailures = null, TimeSpan? circuitBreakerDelay = null)
+        => BuildProvider(services => services.AddSingleton(leaseProvider), stopTimeout, maxFailures, circuitBreakerDelay);
 
-    static ServiceProvider BuildProvider(Action<IServiceCollection> configureServices, TimeSpan? stopTimeout = null) {
+    static ServiceProvider BuildProvider(Action<IServiceCollection> configureServices, TimeSpan? stopTimeout = null, int? maxFailures = null, TimeSpan? circuitBreakerDelay = null) {
         var services = new ServiceCollection();
         services.Configure<SingleActiveOptions>(o => {
             o.LeaseDuration = TimeSpan.FromSeconds(15);
@@ -23,6 +23,8 @@ public class SingleActiveHostedServiceTests {
             o.RetryInterval = Fast;
 
             if (stopTimeout is { } timeout) o.StopTimeout = timeout;
+            if (maxFailures is { } mf) o.MaxConsecutiveFailures = mf;
+            if (circuitBreakerDelay is { } cbd) o.CircuitBreakerDelay = cbd;
         });
         configureServices(services);
 
@@ -90,7 +92,7 @@ public class SingleActiveHostedServiceTests {
     }
 
     [Test]
-    public async Task Subscribe_failure_reports_unhealthy_tears_down_and_retries() {
+    public async Task Subscribe_failure_reports_unhealthy_and_yields_the_lease() {
         var group  = new SingleActiveGroup("test");
         var sub    = new FakeSubscription("sub1") { FailNextSubscribes = 1 };
         var store  = new FakeLeaseProvider();
@@ -98,20 +100,22 @@ public class SingleActiveHostedServiceTests {
 
         group.AddResolver(_ => sub);
 
-        using var sp = BuildProvider(store);
+        using var sp = BuildProvider(store, circuitBreakerDelay: TimeSpan.FromMilliseconds(200));
         var service = CreateService(group, sp, health);
 
         await service.StartAsync(CancellationToken.None);
 
         await WaitFor(() => health.Unhealthy.Contains("sub1"), "a Subscribe that throws is reported unhealthy even though OnDropped never fires");
-        await WaitFor(() => sub.UnsubscribeCalls >= 1, "the failed attempt is torn down");
-        await WaitFor(() => sub.SubscribeCalls >= 2, "after an initial connect failure the group retries acquisition and subscribes again");
+        await WaitFor(() => store.ReleaseCalls >= 1, "a startup failure yields the lease");
+
+        // After the circuit breaker cooldown, the group rejoins and retries.
+        await WaitFor(() => sub.SubscribeCalls >= 2, "the group rejoins after cooldown and retries", timeoutMs: 3000);
 
         await service.StopAsync(CancellationToken.None);
     }
 
     [Test]
-    public async Task Persistent_subscribe_failure_keeps_the_health_report_between_attempts() {
+    public async Task Persistent_subscribe_failure_yields_the_lease_and_cools_down() {
         var group  = new SingleActiveGroup("test");
         var sub    = new FakeSubscription("sub1") { AlwaysFail = true };
         var store  = new FakeLeaseProvider();
@@ -119,37 +123,23 @@ public class SingleActiveHostedServiceTests {
 
         group.AddResolver(_ => sub);
 
-        using var sp = BuildProvider(store);
+        using var sp = BuildProvider(store, circuitBreakerDelay: TimeSpan.FromMilliseconds(300));
         var service = CreateService(group, sp, health);
 
         await service.StartAsync(CancellationToken.None);
 
-        // Several acquire attempts cycle through failure and teardown; the report must survive them all.
-        await WaitFor(() => store.AcquireCalls >= 3, "the group retries acquisition after each failure");
-        await WaitFor(() => health.Unhealthy.Contains("sub1"), "a Subscribe that throws is reported unhealthy");
+        // Startup failure → group yields the lease immediately (no group-level retry loop).
+        await WaitFor(() => store.ReleaseCalls >= 1, "a startup failure yields the lease");
+        health.Unhealthy.ShouldContain("sub1", "a Subscribe that throws is reported unhealthy");
+        await WaitFor(() => health.Removed.Contains("sub1"), "the circuit breaker clears health reports");
 
-        health.Removed.ShouldNotContain("sub1");
+        // During cooldown, no re-acquire.
+        var acquiresBeforeCooldown = store.AcquireCalls;
+        await Task.Delay(100);
+        store.AcquireCalls.ShouldBe(acquiresBeforeCooldown, "no re-acquire during the circuit breaker cooldown");
 
-        await service.StopAsync(CancellationToken.None);
-    }
-
-    [Test]
-    public async Task Recovery_after_failure_overwrites_the_kept_health_report() {
-        var group  = new SingleActiveGroup("test");
-        var sub    = new FakeSubscription("sub1") { FailNextSubscribes = 2 };
-        var store  = new FakeLeaseProvider();
-        var health = new FakeHealth();
-
-        group.AddResolver(_ => sub);
-
-        using var sp = BuildProvider(store);
-        var service = CreateService(group, sp, health);
-
-        await service.StartAsync(CancellationToken.None);
-
-        await WaitFor(() => health.Healthy.Contains("sub1"), "a later successful attempt reports healthy again");
-
-        health.Removed.ShouldNotContain("sub1");
+        // After cooldown, the group rejoins and tries again.
+        await WaitFor(() => store.AcquireCalls > acquiresBeforeCooldown, "the group rejoins after cooldown", timeoutMs: 3000);
 
         await service.StopAsync(CancellationToken.None);
     }
@@ -403,30 +393,38 @@ public class SingleActiveHostedServiceTests {
     }
 
     [Test]
-    public async Task Terminal_subscription_failure_stops_the_group_releases_the_lease_and_retries() {
+    public async Task Subscription_stop_yields_the_lease_and_cools_down() {
         var group = new SingleActiveGroup("test");
         var sub   = new FakeSubscription("sub1");
         var store = new FakeLeaseProvider();
 
         group.AddResolver(_ => sub);
 
-        using var sp = BuildProvider(store);
+        using var sp = BuildProvider(store, circuitBreakerDelay: TimeSpan.FromMilliseconds(300));
         var service = CreateService(group, sp);
 
         await service.StartAsync(CancellationToken.None);
         await WaitFor(() => sub.Subscribed.Task.IsCompleted, "subscription started");
 
-        sub.Terminate();
+        sub.Stop();
 
-        await WaitFor(() => sub.UnsubscribeCalls >= 1, "a terminal failure stops the group's subscriptions");
-        await WaitFor(() => store.ReleaseCalls >= 1, "the lease is released after teardown");
-        await WaitFor(() => sub.SubscribeCalls >= 2, "the group retries acquisition and subscribes again");
+        // The group yields the lease when a subscription stops — no group-level retry.
+        await WaitFor(() => sub.UnsubscribeCalls >= 1, "a subscription stop stops the group's subscriptions");
+        await WaitFor(() => store.ReleaseCalls >= 1, "the group yields the lease");
+
+        // During cooldown, no re-acquire.
+        var acquiresBeforeCooldown = store.AcquireCalls;
+        await Task.Delay(100);
+        store.AcquireCalls.ShouldBe(acquiresBeforeCooldown, "no re-acquire during cooldown");
+
+        // After cooldown, the group rejoins.
+        await WaitFor(() => store.AcquireCalls > acquiresBeforeCooldown, "the group rejoins after cooldown", timeoutMs: 3000);
 
         await service.StopAsync(CancellationToken.None);
     }
 
     [Test]
-    public async Task Terminal_failure_during_startup_cancels_the_in_flight_connect() {
+    public async Task Subscription_stop_during_startup_cancels_the_in_flight_connect() {
         var group = new SingleActiveGroup("test");
         var subA  = new FakeSubscription("subA");
         var subB  = new GatedSubscription("subB");
@@ -443,11 +441,50 @@ public class SingleActiveHostedServiceTests {
         await WaitFor(() => subA.Subscribed.Task.IsCompleted, "first subscription started");
         await WaitFor(() => subB.SubscribeCalls == 1, "second subscription is connecting");
 
-        // subA drops terminally while subB is still inside its Subscribe call.
-        subA.Terminate();
+        // subA stops while subB is still inside its Subscribe call. HoldGroup polls IsRunning on
+        // started subscriptions during startup, detects subA stopped, and teardown cancels subB's connect.
+        subA.Stop();
 
-        await WaitFor(() => subB.SawCancellation, "a terminal failure mid-startup cancels the in-progress connect");
-        subB.Completed.ShouldBeFalse("the gated subscription must not complete after a terminal failure");
+        await WaitFor(() => subB.SawCancellation, "a subscription stop mid-startup cancels the in-progress connect");
+        subB.Completed.ShouldBeFalse("the gated subscription must not complete after a subscription stop");
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task Group_propagates_MaxConsecutiveFailures_to_subscriptions() {
+        var group = new SingleActiveGroup("test");
+        var sub   = new FakeSubscription("sub1");
+        var store = new FakeLeaseProvider();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider(store, maxFailures: 7);
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+        await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
+
+        sub.MaxConsecutiveFailures.ShouldBe(7, "the group's MaxConsecutiveFailures is propagated to the subscription");
+
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Test]
+    public async Task Per_subscription_MaxConsecutiveFailures_override_is_respected() {
+        var group = new SingleActiveGroup("test");
+        var sub   = new FakeSubscription("sub1") { MaxConsecutiveFailures = 3 };
+        var store = new FakeLeaseProvider();
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider(store, maxFailures: 7);
+        var service = CreateService(group, sp);
+
+        await service.StartAsync(CancellationToken.None);
+        await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
+
+        sub.MaxConsecutiveFailures.ShouldBe(3, "a non-default per-subscription value is not overridden by the group");
 
         await service.StopAsync(CancellationToken.None);
     }
@@ -551,6 +588,8 @@ public class SingleActiveHostedServiceTests {
         public int UnsubscribeCalls;
         public int FailNextSubscribes;
         public bool AlwaysFail;
+        public bool IsRunning { get; private set; }
+        public int MaxConsecutiveFailures { get; set; }
 
         // Completes after onSubscribed returns, so _onDropped is stored and the health report is in.
         // SubscribeCalls alone is not a readiness signal — it increments before either happens.
@@ -558,7 +597,12 @@ public class SingleActiveHostedServiceTests {
 
         OnDropped? _onDropped;
 
-        public void Terminate() => _onDropped?.Invoke(SubscriptionId, DropReason.Terminal, new InvalidOperationException("terminal failure"));
+        // Simulates the supervisor loop dying: IsRunning flips false (RetireSession) and OnDropped
+        // fires with Terminal for health reporting, matching EventSubscription's behaviour.
+        public void Stop() {
+            IsRunning = false;
+            _onDropped?.Invoke(SubscriptionId, DropReason.Terminal, new InvalidOperationException("supervisor loop died"));
+        }
 
         public ValueTask Subscribe(OnSubscribed onSubscribed, OnDropped onDropped, CancellationToken cancellationToken) {
             SubscribeCalls++;
@@ -570,6 +614,7 @@ public class SingleActiveHostedServiceTests {
 
             if (shouldFail) throw new InvalidOperationException("initial connect failed");
 
+            IsRunning = true;
             onSubscribed(SubscriptionId);
             Subscribed.TrySetResult();
 
@@ -578,6 +623,7 @@ public class SingleActiveHostedServiceTests {
 
         public ValueTask Unsubscribe(OnUnsubscribed onUnsubscribed, CancellationToken cancellationToken) {
             UnsubscribeCalls++;
+            IsRunning = false;
             onUnsubscribed(SubscriptionId);
 
             return default;
@@ -593,14 +639,18 @@ public class SingleActiveHostedServiceTests {
         public int  UnsubscribeCalls;
         public bool Completed;
         public bool SawCancellation;
+        public bool IsRunning { get; private set; }
+        public int  MaxConsecutiveFailures { get; set; }
 
         public async ValueTask Subscribe(OnSubscribed onSubscribed, OnDropped onDropped, CancellationToken cancellationToken) {
             SubscribeCalls++;
+            IsRunning = true;
 
             try {
                 await Gate.Task.WaitAsync(cancellationToken);
             } catch (OperationCanceledException) {
                 SawCancellation = true;
+                IsRunning = false;
                 throw;
             }
 
@@ -610,6 +660,7 @@ public class SingleActiveHostedServiceTests {
 
         public ValueTask Unsubscribe(OnUnsubscribed onUnsubscribed, CancellationToken cancellationToken) {
             UnsubscribeCalls++;
+            IsRunning = false;
             onUnsubscribed(SubscriptionId);
 
             return default;
@@ -626,9 +677,12 @@ public class SingleActiveHostedServiceTests {
         public bool TokenCanBeCanceled;
         public bool SawCancellation;
         public Action? OnUnsubscribeStart;
+        public bool IsRunning { get; private set; }
+        public int  MaxConsecutiveFailures { get; set; }
 
         public ValueTask Subscribe(OnSubscribed onSubscribed, OnDropped onDropped, CancellationToken cancellationToken) {
             SubscribeCalls++;
+            IsRunning = true;
             onSubscribed(SubscriptionId);
 
             return default;
@@ -644,10 +698,12 @@ public class SingleActiveHostedServiceTests {
                     await Task.Delay(Timeout.Infinite, cancellationToken);
                 } catch (OperationCanceledException) {
                     SawCancellation = true;
+                    IsRunning = false;
                     throw;
                 }
             }
 
+            IsRunning = false;
             onUnsubscribed(SubscriptionId);
         }
     }
@@ -712,9 +768,12 @@ public class SingleActiveHostedServiceTests {
         public bool SawCancellation;
         public DateTimeOffset DrainStartedAt;
         public DateTimeOffset DrainCompletedAt;
+        public bool IsRunning { get; private set; }
+        public int  MaxConsecutiveFailures { get; set; }
 
         public ValueTask Subscribe(OnSubscribed onSubscribed, OnDropped onDropped, CancellationToken cancellationToken) {
             SubscribeCalls++;
+            IsRunning = true;
             onSubscribed(SubscriptionId);
 
             return default;
@@ -728,10 +787,12 @@ public class SingleActiveHostedServiceTests {
                 Drained = true;
             } catch (OperationCanceledException) {
                 SawCancellation = true;
+                IsRunning = false;
                 throw;
             }
 
             DrainCompletedAt = DateTimeOffset.UtcNow;
+            IsRunning = false;
             onUnsubscribed(SubscriptionId);
         }
     }

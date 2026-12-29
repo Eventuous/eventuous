@@ -50,6 +50,18 @@ public class SingleActiveOptions {
     /// <summary>Default for <see cref="StopTimeout"/>, and the fallback when it is set to an unsupported value.</summary>
     public static readonly TimeSpan DefaultStopTimeout = TimeSpan.FromSeconds(30);
 
+    /// <summary>Default for <see cref="MaxConsecutiveFailures"/>.</summary>
+    public const int DefaultMaxConsecutiveFailures = 5;
+
+    /// <summary>Default for <see cref="CircuitBreakerDelay"/>, and the fallback when it is set to an unsupported value.</summary>
+    public static readonly TimeSpan DefaultCircuitBreakerDelay = TimeSpan.FromMinutes(4);
+
+    /// <summary>
+    /// The maximum accepted <see cref="CircuitBreakerDelay"/>. Above it the value is treated as a
+    /// configuration mistake and clamped, mirroring <see cref="MaxRetryInterval"/>.
+    /// </summary>
+    public static readonly TimeSpan MaxCircuitBreakerDelay = TimeSpan.FromHours(1);
+
     /// <summary>
     /// How long a lease stays valid without renewal. On crash, this is the failover detection latency.
     /// Default is 15 seconds; values outside [<see cref="MinLeaseDuration"/>, <see cref="MaxLeaseDuration"/>]
@@ -76,4 +88,20 @@ public class SingleActiveOptions {
     /// <see cref="DefaultStopTimeout"/> with a warning.
     /// </summary>
     public TimeSpan StopTimeout { get; set; } = DefaultStopTimeout;
+
+    /// <summary>
+    /// Maximum consecutive transient failures per subscription before it gives up and stops, causing
+    /// the group to yield the lease. Propagated to each subscription's
+    /// <see cref="SubscriptionOptions.MaxConsecutiveFailures"/> at startup unless the subscription
+    /// already has a non-default value. Default is <see cref="DefaultMaxConsecutiveFailures"/>;
+    /// set to 0 or negative for unlimited retries.
+    /// </summary>
+    public int MaxConsecutiveFailures { get; set; } = DefaultMaxConsecutiveFailures;
+
+    /// <summary>
+    /// How long to wait after the circuit breaker opens before rejoining the group as a holding instance.
+    /// Default is 4 minutes; values that aren't positive or exceed <see cref="MaxCircuitBreakerDelay"/>
+    /// are clamped to <see cref="DefaultCircuitBreakerDelay"/> with a warning.
+    /// </summary>
+    public TimeSpan CircuitBreakerDelay { get; set; } = DefaultCircuitBreakerDelay;
 }

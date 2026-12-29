@@ -1,6 +1,7 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
+using System.Collections.Concurrent;
 using Eventuous.Subscriptions.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -13,6 +14,14 @@ namespace Eventuous.Subscriptions.SingleActive;
 /// Drives one single-active group: acquires the group lease, starts all embedded subscriptions while
 /// holding it, renews the lease, and on lease loss or shutdown unsubscribes everything and releases the
 /// lease. A holding instance never opens a transport connection for the group's subscriptions.
+///
+/// Transient retries are handled inside each subscription (bounded by
+/// <see cref="SubscriptionOptions.MaxConsecutiveFailures"/>, set from
+/// <see cref="SingleActiveOptions.MaxConsecutiveFailures"/> unless overridden per subscription).
+/// The group holds and renews the lease throughout, so another replica can't start the same
+/// subscriptions mid-retry. When a subscription exhausts its retries and stops (detected by polling
+/// <see cref="IMessageSubscription.IsRunning"/>), the group yields the lease and rejoins as a holding
+/// instance after <see cref="SingleActiveOptions.CircuitBreakerDelay"/>.
 /// </summary>
 public class SingleActiveHostedService : IHostedService {
     readonly SingleActiveGroup  _group;
@@ -25,9 +34,6 @@ public class SingleActiveHostedService : IHostedService {
 
     CancellationTokenSource? _stop;
     Task?                    _loop;
-
-    // Set while a group is active, completed by OnDropped on a terminal subscription failure.
-    TaskCompletionSource? _terminalSignal;
 
     // The latest renewed lease of the current active phase. RunActive runs once at a time per service,
     // so a plain field is safe; teardown releases it, and its current store token (e.g. a blob lease id)
@@ -90,7 +96,15 @@ public class SingleActiveHostedService : IHostedService {
                     _log?.LogDebug("Holding: lease {Group} is held by another instance", _group.GroupName);
                 }
                 else {
-                    await RunActive(lease, leaseProvider, intervals, ct).NoContext();
+                    var end = await RunActive(lease, leaseProvider, intervals, ct).NoContext();
+
+                    if (end == ActiveEnd.CircuitBreakerOpen) {
+                        _log?.LogWarning(
+                            "Circuit breaker open for group {Group}; cooling down for {Delay} before rejoining",
+                            _group.GroupName, intervals.CircuitBreakerDelay
+                        );
+                        await DelayQuietly(intervals.CircuitBreakerDelay, ct).NoContext();
+                    }
                 }
             } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
                 // Host shutdown.
@@ -102,87 +116,104 @@ public class SingleActiveHostedService : IHostedService {
         }
     }
 
-    // The active phase. Owns the lease and the subscription list: starts the group's subscriptions while
-    // renewing the lease, and whatever ends the hold — lease loss, host stop, terminal subscription
-    // failure, startup failure — the finally tears down and releases the latest lease.
-    async Task RunActive(Lease lease, ILeaseProvider leaseProvider, SingleActiveIntervals intervals, CancellationToken ct) {
+    enum ActiveEnd { LeaseLost, CircuitBreakerOpen }
+
+    // The active phase. Owns the lease and the subscription list. Starts all subscriptions (propagating
+    // the group's MaxConsecutiveFailures to each), then holds the lease and renews while polling
+    // IsRunning. Transient retries happen inside each subscription's supervisor loop while the group
+    // holds the lease. When a subscription exhausts its retries and stops, or startup fails, the group
+    // yields the lease. Lease loss and host shutdown are always terminal. Whatever the exit, the finally
+    // tears down and releases the lease.
+    async Task<ActiveEnd> RunActive(Lease lease, ILeaseProvider leaseProvider, SingleActiveIntervals intervals, CancellationToken ct) {
         var subscriptions = _group.Resolvers.Select(r => r(_services)).ToList();
-
-        // Linked to the host token; the finally cancels it on lease loss or shutdown, so an in-progress
-        // Subscribe stops instead of connecting without the lease.
-        using var activeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-
-        var terminal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _terminalSignal = terminal;
 
         _currentLease = lease;
 
+        using var activeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+
+        // Tracks which subscriptions have finished their Subscribe call, so HoldGroup can poll
+        // IsRunning on only those during startup — a subscription still connecting hasn't
+        // flipped IsRunning yet and would false-positive.
+        var started = new ConcurrentBag<IMessageSubscription>();
+
         var startup   = Task.CompletedTask;
         var leaseLost = false;
-        var failed    = false;
 
         try {
-            _log?.LogInformation("Acquired lease {Group}, starting {Count} subscription(s)", _group.GroupName, subscriptions.Count);
+            _log?.LogInformation("Group {Group}: starting {Count} subscription(s)", _group.GroupName, subscriptions.Count);
 
-            startup = StartSubscriptions(subscriptions, activeCts.Token);
+            startup = StartSubscriptions(subscriptions, started, intervals.MaxConsecutiveFailures, activeCts.Token);
 
             _group.MarkActive();
 
-            var end = await HoldGroup(startup, terminal.Task, leaseProvider, intervals, ct).NoContext();
+            GroupEnd end;
+            try {
+                end = await HoldGroup(startup, started, subscriptions, leaseProvider, intervals, ct).NoContext();
+            } catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested) {
+                // Startup failure — the group yields, same as a subscription exhausting its retries.
+                _log?.LogWarning(e, "Group {Group} startup failed", _group.GroupName);
+                end = GroupEnd.SubscriptionStopped;
+            }
 
             switch (end) {
                 case GroupEnd.LeaseLostDuringStartup:
-                    leaseLost = true;
-                    _log?.LogWarning("Lost lease {Group} during startup, stopping subscriptions", _group.GroupName);
-                    break;
-                case GroupEnd.Terminated:
-                    failed = true;
-                    _log?.LogWarning("A subscription in group {Group} terminated, stopping the group", _group.GroupName);
-                    break;
-                default:
+                case GroupEnd.LeaseLost:
                     leaseLost = true;
                     _log?.LogWarning("Lost lease {Group}, stopping subscriptions", _group.GroupName);
-                    break;
+                    return ActiveEnd.LeaseLost;
+
+                case GroupEnd.SubscriptionStopped:
+                    _log?.LogWarning("A subscription in group {Group} stopped; yielding the lease", _group.GroupName);
+                    return ActiveEnd.CircuitBreakerOpen;
+
+                default:
+                    return ActiveEnd.LeaseLost;
             }
         } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
-            // Host shutdown — a clean end, so teardown removes the health reports.
-            throw;
-        } catch (Exception) {
-            // The phase ended in this instance's own failure — teardown keeps the health reports so
-            // the failure stays visible until a later attempt succeeds.
-            failed = true;
+            // Host shutdown — propagates to RunLoop after the finally tears down.
             throw;
         } finally {
             _group.MarkInactive();
 
-            await Teardown(subscriptions, startup, activeCts, leaseLost, leaseProvider, intervals, removeHealthReports: !failed).NoContext();
+            await Teardown(subscriptions, startup, activeCts, leaseLost, leaseProvider, intervals, removeHealthReports: true).NoContext();
         }
     }
 
     // Renews the lease from the moment it is acquired — including while the group is still coming up,
     // so a slow connect can't let the lease expire mid-startup — until the lease is lost, the host stops,
-    // or a subscription terminates on its own. Tracks the latest lease in _currentLease so teardown
-    // releases its current store token (e.g. a blob lease id), even when this exits by throwing.
-    async Task<GroupEnd> HoldGroup(Task startup, Task terminal, ILeaseProvider leaseProvider, SingleActiveIntervals intervals, CancellationToken ct) {
-        // Renew while the group is still coming up, watching for a terminal failure alongside startup:
-        // a subscription that drops terminally mid-startup must stop the rest from starting, so the
-        // in-flight Subscribe is cancelled via activeCts during teardown rather than left connecting.
+    // or a subscription stops on its own. During startup, polls IsRunning only on subscriptions whose
+    // Subscribe has returned (tracked in <paramref name="started"/>); after startup, polls all. Tracks
+    // the latest lease in _currentLease so teardown releases its current store token (e.g. a blob lease
+    // id), even when this exits by throwing.
+    async Task<GroupEnd> HoldGroup(
+        Task                                startup,
+        ConcurrentBag<IMessageSubscription> started,
+        List<IMessageSubscription>          subscriptions,
+        ILeaseProvider                      leaseProvider,
+        SingleActiveIntervals               intervals,
+        CancellationToken                   ct
+    ) {
+        // Renew while the group is still coming up, watching for a started subscription that stops:
+        // one that drops mid-startup must stop the rest from starting, so the in-flight Subscribe is
+        // cancelled via activeCts during teardown rather than left connecting.
         while (!startup.IsCompleted) {
-            if (terminal.IsCompleted) return GroupEnd.Terminated;
+            if (started.Any(s => !s.IsRunning)) return GroupEnd.SubscriptionStopped;
 
             if (!await RenewOnce(leaseProvider, intervals.RenewInterval, ct).NoContext())
                 return GroupEnd.LeaseLostDuringStartup;
         }
 
         // A startup that failed must surface here — holding the lease with nothing running would strand
-        // the group until the lease expires.
+        // the group until the lease expires. The caller classifies it as a reason to yield.
         await startup.NoContext();
 
-        // A terminal failure leaves nothing running, so the group stops and the loop retries — or another
-        // replica takes over.
-        return await RenewWhile(terminal, leaseProvider, intervals.RenewInterval, ct).NoContext()
-            ? GroupEnd.Terminated
-            : GroupEnd.LeaseLost;
+        // Poll IsRunning on all subscriptions until one stops or the lease is lost.
+        while (true) {
+            if (subscriptions.Any(s => !s.IsRunning)) return GroupEnd.SubscriptionStopped;
+
+            if (!await RenewOnce(leaseProvider, intervals.RenewInterval, ct).NoContext())
+                return GroupEnd.LeaseLost;
+        }
     }
 
     // Tears the active phase down: cancel startup and let it finish (so StopSubscriptions doesn't race an
@@ -191,8 +222,6 @@ public class SingleActiveHostedService : IHostedService {
     // lease loss leaves the lease to lapse, since releasing into a drain that may still be running would
     // let another instance start the same subscriptions mid-drain.
     async Task Teardown(List<IMessageSubscription> subscriptions, Task startup, CancellationTokenSource activeCts, bool leaseLost, ILeaseProvider leaseProvider, SingleActiveIntervals intervals, bool removeHealthReports) {
-        _terminalSignal = null;
-
         await activeCts.CancelAsync().NoContext();
 
         try {
@@ -227,7 +256,7 @@ public class SingleActiveHostedService : IHostedService {
         if (releaseLease) await ReleaseLease(leaseProvider).NoContext();
     }
 
-    enum GroupEnd { LeaseLostDuringStartup, LeaseLost, Terminated }
+    enum GroupEnd { LeaseLostDuringStartup, LeaseLost, SubscriptionStopped }
 
     enum DrainEnd { Drained, LeaseLost, TimedOut }
 
@@ -285,10 +314,16 @@ public class SingleActiveHostedService : IHostedService {
         return end;
     }
 
-    private async Task StartSubscriptions(List<IMessageSubscription> subscriptions, CancellationToken ct) {
+    private async Task StartSubscriptions(List<IMessageSubscription> subscriptions, ConcurrentBag<IMessageSubscription> started, int maxConsecutiveFailures, CancellationToken ct) {
         foreach (var subscription in subscriptions) {
             try {
+                // Propagate the group's MaxConsecutiveFailures to each subscription unless it already
+                // has a non-default value (per-subscription override wins).
+                if (subscription.MaxConsecutiveFailures == SubscriptionOptions.DefaultMaxConsecutiveFailures)
+                    subscription.MaxConsecutiveFailures = maxConsecutiveFailures;
+
                 await subscription.Subscribe(OnSubscribed, OnDropped, ct).NoContext();
+                started.Add(subscription);
             } catch (Exception e) {
                 // A Subscribe that throws never fires OnDropped, so without this the health endpoint
                 // keeps the previous state.
@@ -308,9 +343,8 @@ public class SingleActiveHostedService : IHostedService {
         }
     }
 
-    // Clean demotion (lease lost to a successor, host shutdown): drop the reports so the standby
-    // shows no stale state. After this instance's own failure the reports stay — they are the
-    // evidence that something is wrong, and a later successful attempt overwrites them.
+    // Every exit from the active phase clears health reports: the instance is either demoted cleanly
+    // (lease lost, shutdown) or yielding to other replicas (circuit breaker).
     private void RemoveHealthReports(List<IMessageSubscription> subscriptions) {
         foreach (var subscription in subscriptions) {
             _health?.Remove(subscription.SubscriptionId);
@@ -337,13 +371,8 @@ public class SingleActiveHostedService : IHostedService {
 
     void OnSubscribed(string subscriptionId) => _health?.ReportHealthy(subscriptionId);
 
-    void OnDropped(string subscriptionId, DropReason dropReason, Exception? exception) {
-        _health?.ReportUnhealthy(subscriptionId, exception);
-
-        // Terminal = the subscription is down for good, not a recoverable drop: the group must not
-        // keep holding its lease with nothing running.
-        if (dropReason == DropReason.Terminal) _terminalSignal?.TrySetResult();
-    }
+    void OnDropped(string subscriptionId, DropReason dropReason, Exception? exception)
+        => _health?.ReportUnhealthy(subscriptionId, exception);
 
     static async Task DelayQuietly(TimeSpan delay, CancellationToken ct) {
         try {

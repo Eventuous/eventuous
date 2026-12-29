@@ -512,6 +512,62 @@ public class SupervisorTests {
         await subscription.Unsubscribe(_ => { }, ct);
     }
 
+    /// <summary>
+    /// With MaxConsecutiveFailures set, the supervisor gives up after that many consecutive failures
+    /// and reports Terminal — instead of retrying forever.
+    /// </summary>
+    [Test]
+    [Timeout(10_000)]
+    public async Task Bounded_retries_give_up_after_MaxConsecutiveFailures(CancellationToken ct) {
+        var drops = new ConcurrentQueue<DropReason>();
+
+        var subscription = new FakeSubscription(retryDelay: TimeSpan.FromMilliseconds(20)) {
+            // First connect succeeds, every reconnect fails.
+            FailConnect = attempt => attempt == 0 ? null : new InvalidOperationException("still down")
+        };
+        subscription.MaxConsecutiveFailures = 3;
+
+        await subscription.Subscribe(_ => { }, (_, reason, _) => drops.Enqueue(reason), ct);
+
+        subscription.Run!.Fail(DropReason.ServerError, new InvalidOperationException("connection lost"));
+
+        (await Wait.Until(() => drops.Contains(DropReason.Terminal), TimeSpan.FromSeconds(5)))
+            .ShouldBeTrue("bounded retries exhausted reports Terminal");
+
+        (await Wait.Until(() => !subscription.IsRunning, TimeSpan.FromSeconds(5)))
+            .ShouldBeTrue("giving up retires the session");
+
+        // Initial connect + failed reconnects before giving up. Should stop well before retrying forever.
+        subscription.Connects.ShouldBeLessThanOrEqualTo(5, "gives up after MaxConsecutiveFailures instead of retrying forever");
+    }
+
+    /// <summary>
+    /// The default (0) means unlimited retries — the supervisor never gives up on transient failures.
+    /// </summary>
+    [Test]
+    [Timeout(10_000)]
+    public async Task Zero_MaxConsecutiveFailures_means_unlimited_retries(CancellationToken ct) {
+        var drops = new ConcurrentQueue<DropReason>();
+
+        var subscription = new FakeSubscription(retryDelay: TimeSpan.FromMilliseconds(20)) {
+            FailConnect = attempt => attempt == 0 ? null : new InvalidOperationException("still down")
+        };
+        // MaxConsecutiveFailures stays at default (0 = unlimited).
+
+        await subscription.Subscribe(_ => { }, (_, reason, _) => drops.Enqueue(reason), ct);
+
+        subscription.Run!.Fail(DropReason.ServerError, new InvalidOperationException("connection lost"));
+
+        // Should keep retrying well past any reasonable bound.
+        (await Wait.Until(() => subscription.Connects >= 5, TimeSpan.FromSeconds(5)))
+            .ShouldBeTrue("unlimited retries keep going");
+
+        drops.ShouldNotContain(DropReason.Terminal, "default (0) means unlimited, never gives up");
+        subscription.IsRunning.ShouldBeTrue("still running after many failures");
+
+        await subscription.Unsubscribe(_ => { }, ct);
+    }
+
     [Test]
     [Timeout(10_000)]
     public async Task Unsubscribe_reports_no_drop(CancellationToken ct) {

@@ -9,7 +9,7 @@ namespace Eventuous.Subscriptions.SingleActive;
 
 // The validated intervals one single-active run uses: clamped once in From, then reused for every
 // acquire, renew, and retry delay.
-internal readonly record struct SingleActiveIntervals(TimeSpan LeaseDuration, TimeSpan RenewInterval, TimeSpan RetryInterval, TimeSpan StopTimeout) {
+internal readonly record struct SingleActiveIntervals(TimeSpan LeaseDuration, TimeSpan RenewInterval, TimeSpan RetryInterval, TimeSpan StopTimeout, int MaxConsecutiveFailures, TimeSpan CircuitBreakerDelay) {
     // Clamps the lease duration into the supported range, the renew interval to a third of it (and
     // positive), and the retry interval to a positive, supported delay, warning on each clamp.
     // Validated once per run; internal for direct unit testing of the clamping.
@@ -57,6 +57,16 @@ internal readonly record struct SingleActiveIntervals(TimeSpan LeaseDuration, Ti
             stopTimeout = DefaultStopTimeout;
         }
 
-        return new(leaseDuration, renewInterval, retryInterval, stopTimeout);
+        var circuitBreakerDelay = options.CircuitBreakerDelay;
+
+        if (circuitBreakerDelay <= TimeSpan.Zero || circuitBreakerDelay > MaxCircuitBreakerDelay) {
+            log?.LogWarning(
+                "Circuit breaker delay {Configured} for group {Group} must be positive and at most {Maximum}; clamping to {Default}",
+                circuitBreakerDelay, groupName, MaxCircuitBreakerDelay, DefaultCircuitBreakerDelay
+            );
+            circuitBreakerDelay = DefaultCircuitBreakerDelay;
+        }
+
+        return new(leaseDuration, renewInterval, retryInterval, stopTimeout, options.MaxConsecutiveFailures, circuitBreakerDelay);
     }
 }

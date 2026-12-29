@@ -44,6 +44,20 @@ public abstract record SubscriptionOptions {
     /// Default for <see cref="TeardownTimeout"/>, and its fallback when set to a value that can't be waited on.
     /// </summary>
     public static readonly TimeSpan DefaultTeardownTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Maximum number of consecutive transient failures (drops with failed reconnects) before the
+    /// subscription gives up, reports <see cref="DropReason.Terminal"/>, and stops. A period of stable
+    /// connection longer than <see cref="RetryDelay"/> resets the counter. Default is 0 (unlimited retries).
+    /// Single-active groups set this from <see cref="SingleActive.SingleActiveOptions.MaxConsecutiveFailures"/>
+    /// unless already set to a non-default value.
+    /// </summary>
+    public int MaxConsecutiveFailures { get; set; } = DefaultMaxConsecutiveFailures;
+
+    /// <summary>
+    /// Default for <see cref="MaxConsecutiveFailures"/>: unlimited retries.
+    /// </summary>
+    public static readonly int DefaultMaxConsecutiveFailures = 0;
 }
 
 public abstract record SubscriptionWithCheckpointOptions : SubscriptionOptions {
