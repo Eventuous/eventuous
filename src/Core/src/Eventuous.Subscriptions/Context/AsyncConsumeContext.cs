@@ -48,6 +48,49 @@ public class AsyncConsumeContext : WrappedConsumeContext {
     /// <returns></returns>
     public ValueTask Fail(Exception exception) => _fail(this, exception);
 
+    // Several async filters can queue the same message, such as the default one and a partition, and their workers finish in
+    // any order. The message is settled once: by the first worker that knows about a failure, or by the last one.
+    int           _workers;
+    int           _lastTicket;
+    int           _settled;
+    LinkedSource? _linkedSources;
+
+    /// <returns>True for the first caller only, which decides what happens to the message.</returns>
+    internal bool TrySettle() => Interlocked.Exchange(ref _settled, 1) == 0;
+
+    /// <returns>Ticket of the worker</returns>
+    internal int AddWorker() {
+        Interlocked.Increment(ref _workers);
+
+        return Interlocked.Increment(ref _lastTicket);
+    }
+
+    /// <summary>
+    /// The message wasn't queued again after this worker got it, so no other worker is changing the handling results.
+    /// </summary>
+    internal bool IsLastQueued(int ticket) => Volatile.Read(ref _lastTicket) == ticket;
+
+    /// <returns>True if no other worker has the message, so its handling results are final.</returns>
+    internal bool RemoveWorker() => Interlocked.Decrement(ref _workers) == 0;
+
+    /// <summary>
+    /// Also cancels the message with the given token, until <see cref="ReleaseCancellation"/>. A worker can't undo that when
+    /// it's done, as the workers after it link to the same token.
+    /// </summary>
+    internal void LinkCancellation(CancellationToken cancellationToken) {
+        var source = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken, cancellationToken);
+        _linkedSources    = new(source, _linkedSources);
+        CancellationToken = source.Token;
+    }
+
+    internal void ReleaseCancellation() {
+        for (var linked = _linkedSources; linked != null; linked = linked.Previous) linked.Source.Dispose();
+
+        _linkedSources = null;
+    }
+
+    sealed record LinkedSource(CancellationTokenSource Source, LinkedSource? Previous);
+
     public string? PartitionKey { [PublicAPI] get; internal set; }
     public long    PartitionId  { get;             internal set; }
 }

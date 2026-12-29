@@ -62,6 +62,23 @@ public class HandlerFailureSpec {
         await AssertRecovery(cancellationToken);
     }
 
+    /// <summary>
+    /// The first handler is done when the partition returns the control, and the second one fails later. Acknowledging
+    /// the delivery at that point would lose the event.
+    /// </summary>
+    [Test]
+    public async Task Redelivers_the_event_failed_in_a_partition(CancellationToken cancellationToken) {
+        var pipe = new ConsumePipe()
+            .AddDefaultConsumer(new SucceedingHandler(), _handler)
+            .AddFilterFirst(new PartitioningFilter(1))
+            .AddFilterFirst(new ReleaseHandlerOnReturn(_handler));
+
+        _handler.WaitBeforeFailing = true;
+        await StartSubscription(pipe: pipe);
+
+        await AssertRecovery(cancellationToken);
+    }
+
     async Task AssertRecovery(CancellationToken cancellationToken) {
         var testEvents = TestEvent.CreateMany(EventCount).ToArray();
         await _producer.Produce(_exchange, testEvents, new(), cancellationToken: cancellationToken);
@@ -103,7 +120,7 @@ public class HandlerFailureSpec {
     /// Subscribed before anything is produced: the subscription is what declares the queue and binds it, so a
     /// publish that beats it goes nowhere.
     /// </summary>
-    async Task StartSubscription(RabbitMqSubscription.HandleEventProcessingFailure? failureHandler = null) {
+    async Task StartSubscription(RabbitMqSubscription.HandleEventProcessingFailure? failureHandler = null, ConsumePipe? pipe = null) {
         var queue = Guid.NewGuid().ToString();
 
         _subscription = new(
@@ -116,7 +133,7 @@ public class HandlerFailureSpec {
                 RetryDelay       = TimeSpan.FromSeconds(1),
                 FailureHandler   = failureHandler
             },
-            new ConsumePipe().AddDefaultConsumer(_handler),
+            pipe ?? new ConsumePipe().AddDefaultConsumer(_handler),
             _loggerFactory
         );
 
@@ -141,6 +158,22 @@ public class HandlerFailureSpec {
         await _subscription.DisposeAsync();
     }
 
+    sealed class SucceedingHandler : BaseEventHandler {
+        public override ValueTask<EventHandlingStatus> HandleEvent(IMessageConsumeContext context) => new(EventHandlingStatus.Success);
+    }
+
+    /// <summary>
+    /// Lets the filters before the partitions finish with the first event while its second handler is still running.
+    /// </summary>
+    sealed class ReleaseHandlerOnReturn(FailFirstHandler handler) : ConsumeFilter<AsyncConsumeContext> {
+        protected override async ValueTask Send(AsyncConsumeContext context, LinkedListNode<IConsumeFilter>? next) {
+            await next!.Value.Send(context, next.Next);
+            await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            // The control returns to the filters before this one first
+            _ = Task.Delay(TimeSpan.FromMilliseconds(500)).ContinueWith(_ => handler.Fail.TrySetResult(), TaskScheduler.Default);
+        }
+    }
+
     /// <summary>
     /// Throws on the first event it sees and records every event it handles, so a test can tell a redelivery
     /// of the failed event from the events that merely followed it.
@@ -150,18 +183,27 @@ public class HandlerFailureSpec {
 
         int _failed;
 
+        public bool WaitBeforeFailing { get; set; }
+
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Fail { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public bool HasFailed => Volatile.Read(ref _failed) > 0;
 
         public IReadOnlyCollection<int> Handled => _handled.Keys.ToArray();
 
-        public override ValueTask<EventHandlingStatus> HandleEvent(IMessageConsumeContext context) {
+        public override async ValueTask<EventHandlingStatus> HandleEvent(IMessageConsumeContext context) {
             if (Interlocked.CompareExchange(ref _failed, 1, 0) == 0) {
+                Started.TrySetResult();
+                if (WaitBeforeFailing) await Fail.Task;
+
                 throw new InvalidOperationException("Simulated handler failure on the first event");
             }
 
             if (context.Message is TestEvent evt) _handled.TryAdd(evt.Number, 0);
 
-            return new(EventHandlingStatus.Success);
+            return EventHandlingStatus.Success;
         }
     }
 }
