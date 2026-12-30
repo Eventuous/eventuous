@@ -79,7 +79,7 @@ public abstract partial class SqliteStoreFixtureBase(LogLevel logLevel = LogLeve
 
     bool _disposed;
 
-    protected static string GetSchemaName() => NormaliseRegex().Replace(new Faker().Internet.UserName(), "").ToLower();
+    protected static string GetSchemaName() => NormaliseRegex().Replace(new Faker().Internet.UserName(), "").ToLowerInvariant();
 
     [GeneratedRegex(@"[\.\-\s]")]
     private static partial Regex NormaliseRegex();

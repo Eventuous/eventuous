@@ -8,6 +8,7 @@ namespace Eventuous.Azure.Storage.Blobs;
 /// <summary>
 /// Options for configuring the storage blob projector.
 /// </summary>
+[PublicAPI]
 public class BlobStorageProjectorOptions {
     /// <summary>
     /// Gets or sets the JSON serializer options to use when serializing or deserializing projection state.

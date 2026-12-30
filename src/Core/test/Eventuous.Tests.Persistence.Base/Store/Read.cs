@@ -148,6 +148,18 @@ public abstract class StoreReadTests<T> where T : StoreFixtureBase {
 
     [Test]
     [Category("Store")]
+    public async Task ShouldReadAllBackwardsFromEnd(CancellationToken cancellationToken) {
+        object[] events     = [.. _fixture.CreateEvents(10)];
+        var      streamName = Helpers.GetStreamName();
+        await _fixture.AppendEvents(streamName, events, ExpectedStreamVersion.NoStream);
+
+        var result = await _fixture.EventStore.ReadEventsBackwards(streamName, StreamReadPosition.End, 100, true, cancellationToken);
+
+        await Assert.That(result.Select(x => x.Revision).SequenceEqual([9, 8, 7, 6, 5, 4, 3, 2, 1, 0])).IsTrue();
+    }
+
+    [Test]
+    [Category("Store")]
     public async Task ShouldThrowWhenReadingMissingStream(CancellationToken cancellationToken) {
         var streamName = Helpers.GetStreamName();
 

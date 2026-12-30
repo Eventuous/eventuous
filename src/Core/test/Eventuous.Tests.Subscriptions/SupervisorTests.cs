@@ -132,7 +132,7 @@ public class SupervisorTests {
     }
 
     /// <summary>
-    /// A stop that outlasts the caller's token is logged, not thrown — this is <see cref="IHostedService.StopAsync"/>
+    /// A stop that outlasts the caller's token is logged, not thrown — this is <see cref="Microsoft.Extensions.Hosting.IHostedService.StopAsync"/>
     /// on the host's shutdown token, where a throw would abort every service queued behind it. The session is
     /// discarded either way, so the warning is the only signal that teardown was still running.
     /// </summary>

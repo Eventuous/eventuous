@@ -25,7 +25,8 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: "Events are stored under a type name. Annotate the type with [EventType], add it to a type mapper, or declare it in an event map. "
-      + "A domain event that a map only reads can be handled by a state, but it can't be stored, and subscriptions get the stored contract. "
+      + "A domain event that a map only reads can be handled by a state, but it can't be stored. "
+      + "Subscriptions get the stored contract, unless they convert it to the domain event with UseEventMap. "
       + "If another project declares the event maps, set " + DeferDomainChecksOption + " = true in the global analyzer config "
       + "to leave checking domain events to the application startup.",
         // The reporting action needs all the registrations of the compilation
@@ -78,6 +79,7 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
         public INamedTypeSymbol? ICommandHandlerBuilder   { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.ICommandHandlerBuilder);
         public INamedTypeSymbol? IDefineStoreOrExecution  { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.IDefineStoreOrExecution);
         public INamedTypeSymbol? BaseEventHandler         { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.BaseEventHandler);
+        public INamedTypeSymbol? SubscriptionBuilder      { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.SubscriptionBuilder);
         public INamedTypeSymbol? EventMap                 { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.EventMap);
         public INamedTypeSymbol? EventMapBuilder          { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.EventMapBuilder);
         public INamedTypeSymbol? FunctionalCommandService { get; } = GetBestTypeByMetadataName(compilation, WellKnownTypeNames.FunctionalCommandService);
@@ -110,7 +112,7 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
         Write,
         /// <summary>A domain event handled by a state</summary>
         Replay,
-        /// <summary>A stored contract handled by a subscription</summary>
+        /// <summary>A stored contract handled by a subscription, or a domain event if the subscription uses event maps</summary>
         Subscription,
     }
 
@@ -133,7 +135,7 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
 
     /// <summary>
     /// Registrations and usages of event types in one compilation. Collected concurrently, and matched when the compilation ends.
-    /// It isn't known which event map a host selects, so any of them counts.
+    /// It isn't known which event map a host selects, so any of them counts. The same goes for maps used by subscriptions.
     /// </summary>
     sealed class EventTypes(KnownTypeSymbols knownTypes, bool deferDomainChecks) {
         readonly ConcurrentDictionary<ITypeSymbol, bool> _named   = new(SymbolEqualityComparer.Default);
@@ -142,6 +144,8 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
         readonly ConcurrentDictionary<ITypeSymbol, bool> _read    = new(SymbolEqualityComparer.Default);
         readonly ConcurrentBag<Usage>                    _usages  = [];
 
+        volatile bool _subscriptionsUseMaps;
+
         public void AddNamedType(ITypeSymbol type) => _named.TryAdd(type, true);
 
         public void AddRule(EventMapRule rule) {
@@ -149,6 +153,8 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
             _stored.TryAdd(rule.StoredType, true);
             (rule.IsWritten ? _written : _read).TryAdd(rule.DomainType, true);
         }
+
+        public void AddMapInSubscription() => _subscriptionsUseMaps = true;
 
         public void AddUsage(ITypeSymbol? type, UsageKind kind, SyntaxNode syntax) {
             if (deferDomainChecks && kind != UsageKind.Subscription) return;
@@ -171,9 +177,11 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
         bool IsCovered(Usage usage)
             => _named.ContainsKey(usage.Type)
             || usage.Kind switch {
-                UsageKind.Write  => _written.ContainsKey(usage.Type) || _stored.ContainsKey(usage.Type),
-                UsageKind.Replay => _written.ContainsKey(usage.Type) || _stored.ContainsKey(usage.Type) || _read.ContainsKey(usage.Type),
-                _                => false,
+                UsageKind.Write        => _written.ContainsKey(usage.Type) || _stored.ContainsKey(usage.Type),
+                UsageKind.Replay       => _written.ContainsKey(usage.Type) || _stored.ContainsKey(usage.Type) || _read.ContainsKey(usage.Type),
+                // Any map of the project counts, as it isn't checked which one the subscription uses
+                UsageKind.Subscription => _subscriptionsUseMaps && (_written.ContainsKey(usage.Type) || _read.ContainsKey(usage.Type)),
+                _                      => false,
             };
     }
 
@@ -196,6 +204,12 @@ public sealed partial class EventUsageAnalyzer : DiagnosticAnalyzer {
 
         if (IsEventMapCreate(method, knownTypes)) {
             ReportNameConflicts(ctx, inv, knownTypes);
+
+            return;
+        }
+
+        if (method.Name == "UseEventMap" && DerivesFrom(method.ContainingType, knownTypes.SubscriptionBuilder)) {
+            events.AddMapInSubscription();
 
             return;
         }

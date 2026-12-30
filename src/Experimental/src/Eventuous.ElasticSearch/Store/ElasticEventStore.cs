@@ -46,6 +46,7 @@ public class ElasticEventStore(IElasticClient client, ElasticEventStoreOptions? 
                 )
             ),
             count,
+            SortOrder.Ascending,
             cancellationToken
         );
 
@@ -65,6 +66,7 @@ public class ElasticEventStore(IElasticClient client, ElasticEventStoreOptions? 
                 )
             ),
             count,
+            SortOrder.Descending,
             cancellationToken
         );
 
@@ -72,21 +74,26 @@ public class ElasticEventStore(IElasticClient client, ElasticEventStoreOptions? 
             throw new StreamNotFound(stream);
         }
 
-        foreach (var evt in response.OrderByDescending(x => x.Revision)) yield return evt;
+        foreach (var evt in response) yield return evt;
     }
 
     public async Task<bool> StreamExists(StreamName stream, CancellationToken cancellationToken) {
         var response = await ReadEventsInternal(
             q => q.Bool(b => b.Must(mu => mu.Term(x => x.Stream, stream.ToString()))),
             1,
+            SortOrder.Ascending,
             cancellationToken
         );
 
         return response.Length == 1;
     }
 
-    async Task<StreamEvent[]> ReadEventsInternal(Func<QueryContainerDescriptor<PersistedEvent>, QueryContainer> query, int count, CancellationToken cancellationToken) {
-        var response = await client.SearchAsync<PersistedEvent>(d => d.Index(_options.IndexName).Query(query).Take(count), cancellationToken);
+    async Task<StreamEvent[]> ReadEventsInternal(Func<QueryContainerDescriptor<PersistedEvent>, QueryContainer> query, int count, SortOrder order, CancellationToken cancellationToken) {
+        // Without sorting, a page could have any of the matching events
+        var response = await client.SearchAsync<PersistedEvent>(
+            d => d.Index(_options.IndexName).Query(query).Sort(s => s.Field(f => f.Field(x => x.StreamPosition).Order(order))).Take(count),
+            cancellationToken
+        );
 
         if (!response.IsValid) throw new ApplicationException($"Unable to read events: {response.DebugInformation}");
 
@@ -115,6 +122,7 @@ public class ElasticEventStore(IElasticClient client, ElasticEventStoreOptions? 
         => throw new NotImplementedException();
 }
 
+[PublicAPI]
 public record ElasticEventStoreOptions {
     public string IndexName { get; init; } = "eventlog";
 }

@@ -44,7 +44,11 @@ public abstract partial class ServiceTestBase {
 
     readonly TestEventListener _listener;
 
-    protected abstract ICommandService<BookingState> CreateService(AmendEvent<ImportBooking>? amendEvent = null, AmendEvent? amendAll = null);
+    protected abstract ICommandService<BookingState> CreateService(
+            AmendEvent<ImportBooking>? amendEvent = null,
+            IEventStore?               store      = null,
+            AmendEvent?                amendAll   = null
+        );
 
     protected record ImportBooking(
             string    BookingId,

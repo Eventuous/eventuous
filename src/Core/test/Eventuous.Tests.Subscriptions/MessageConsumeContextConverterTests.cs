@@ -34,7 +34,7 @@ public class MessageConsumeContextConverterTests {
     static async Task RunConcurrently(Type[] messageTypes, int workers, Barrier start) {
         var conversions = Enumerable.Range(0, workers)
             .Select(
-                worker => Task.Run(
+                worker => RunOnOwnThread(
                     () => {
                         start.SignalAndWait();
 
@@ -56,7 +56,7 @@ public class MessageConsumeContextConverterTests {
             )
             .ToArray();
 
-        var registrations = Task.Run(
+        var registrations = RunOnOwnThread(
             () => {
                 start.SignalAndWait();
 
@@ -70,6 +70,11 @@ public class MessageConsumeContextConverterTests {
 
         await Task.WhenAll([..conversions, registrations]);
     }
+
+    // The barrier holds every worker until all of them have started. On thread pool threads, that starves the tests running
+    // in parallel for seconds when the machine has fewer cores than there are workers, because the pool grows slowly.
+    static Task RunOnOwnThread(Action action)
+        => Task.Factory.StartNew(action, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     static MessageConsumeContext CreateContext(object message)
         => new(

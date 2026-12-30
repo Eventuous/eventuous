@@ -71,10 +71,15 @@ public static class Registrations {
                 );
 
                 ap.AddSubscription<StreamPersistentSubscription, StreamPersistentSubscriptionOptions>(
-                    "PaymentIntegration",
-                    builder => builder
-                        .Configure(x => x.StreamName = PaymentsIntegrationHandler.Stream)
-                        .AddEventHandler<PaymentsIntegrationHandler>()
+                "PaymentIntegration",
+                builder => builder
+                    .Configure(x => {
+                            x.StreamName = PaymentsIntegrationHandler.Stream;
+                            // Without it, a failed event is acknowledged. With it, the event is retried, and parked when retries run out.
+                            x.ThrowOnError = true;
+                        }
+                    )
+                    .AddEventHandler<PaymentsIntegrationHandler>()
                 );
             });
             services.AddSingleton<BookingsQueryService>();
@@ -107,10 +112,7 @@ public static class Registrations {
                             .SetResourceBuilder(ResourceBuilder.CreateDefault().AddService("bookings"))
                             .SetSampler(new AlwaysOnSampler());
 
-                        if (otelEnabled)
-                            builder.AddOtlpExporter();
-                        else
-                            builder.AddZipkinExporter();
+                        builder.AddOtlpExporter();
                     }
                 );
         }

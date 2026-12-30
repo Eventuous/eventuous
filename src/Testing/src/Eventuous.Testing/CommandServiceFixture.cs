@@ -18,6 +18,7 @@ public static class CommandServiceFixture {
         => new CommandServiceFixture<TState>(serviceFactory, store);
 }
 
+[PublicAPI]
 public interface IServiceFixtureGiven<TState> where TState : State<TState>, new() {
     /// <summary>
     /// Specify pre-existing events in the stream
@@ -62,6 +63,7 @@ public interface IServiceFixtureThen<TState> where TState : State<TState>, new()
     Task ThenAsync(Func<CommandServiceFixture<TState>.FixtureResult, Task> assert);
 }
 
+[PublicAPI]
 public class CommandServiceFixture<TState> : IServiceFixtureGiven<TState>, IServiceFixtureWhen<TState>, IServiceFixtureThen<TState>
     where TState : State<TState>, new() {
     readonly IEventStore             _store;
@@ -124,11 +126,8 @@ public class CommandServiceFixture<TState> : IServiceFixtureGiven<TState>, IServ
             throw new InvalidOperationException("You need to call Given() before calling Then()");
         }
 
-        if (_result.IsFaulted) {
-            throw _result.Exception!;
-        }
-
-        var result = _result.IsCompletedSuccessfully ? _result.Result : await _result;
+        // Throws the original exception if the service failed with something other than an error result
+        var result = await _result;
         var stream = await _store.ReadStream(_streamName, StreamReadPosition.Start, false);
 
         await assert(new(result, stream, _nextExpectedVersion + 1));
@@ -143,6 +142,7 @@ public class CommandServiceFixture<TState> : IServiceFixtureGiven<TState>, IServ
         return await _service.Handle(command, default);
     }
 
+    [PublicAPI]
     public class FixtureResult {
         readonly StreamEvent[] _streamEvents;
         readonly long          _version;
@@ -217,7 +217,7 @@ public class CommandServiceFixture<TState> : IServiceFixtureGiven<TState>, IServ
         }
 
         /// <summary>
-        /// Asserts if the result is Error and the exception is of type T and executes the provided assertions
+        /// Asserts if the result is Error and the exception is of type T, or derived from it, and executes the provided assertions
         /// </summary>
         /// <param name="assert">Assertion function for error result</param>
         /// <typeparam name="T">Type of exception that is expected</typeparam>
@@ -229,9 +229,9 @@ public class CommandServiceFixture<TState> : IServiceFixtureGiven<TState>, IServ
                 throw new ShouldAssertException("Expected the result to be Error, but it was Ok");
             }
 
-            error.Exception.ShouldBeOfType<T>();
+            var exception = error.Exception.ShouldBeAssignableTo<T>().ShouldNotBeNull();
 
-            assert?.Invoke((T)error.Exception);
+            assert?.Invoke(exception);
 
             return this;
         }

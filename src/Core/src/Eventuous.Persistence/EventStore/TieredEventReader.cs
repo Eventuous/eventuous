@@ -54,40 +54,22 @@ public class TieredEventReader(IEventReader hotReader, IEventReader archiveReade
     public async IAsyncEnumerable<StreamEvent> ReadEventsBackwards(StreamName streamName, StreamReadPosition start, int count, [EnumeratorCancellation] CancellationToken cancellationToken) {
         var (hotEvents, hotNotFound) = await LoadStreamEvents(hotReader, streamName, start, count, cancellationToken, backwards: true).NoContext();
 
-        IEnumerable<StreamEvent> archivedEvents;
-        var                      archiveNotFound = false;
+        foreach (var evt in hotEvents) yield return evt;
 
-        switch (hotEvents.Length) {
-            // When the hot store read reached revision 0, no events can precede it
-            case > 0 when hotEvents.Length < count && hotEvents[^1].Revision > 0: {
-                // Hot store returned fewer events than requested, fill the gap from archive
-                var lastHotRevision = hotEvents[^1].Revision;
+        // When the hot store read reached revision 0, no events can precede it.
+        // If the hot store has no such stream, only the archive can tell if it exists.
+        if ((hotEvents.Length >= count && !hotNotFound) || (hotEvents.Length > 0 && hotEvents[^1].Revision == 0)) yield break;
 
-                (var events, archiveNotFound) = await LoadStreamEvents(archiveReader, streamName, new(lastHotRevision - 1), count - hotEvents.Length, cancellationToken, backwards: true).NoContext();
-                archivedEvents                = events.Select(x => x with { FromArchive = true });
+        // The archive is only read when the caller needs more than the hot store returned, so most reads work without it
+        var archiveStart = hotEvents.Length > 0 ? new(hotEvents[^1].Revision - 1) : start;
 
-                break;
-            }
-            case 0:
-                // Hot store has no events, try archive for the full range
-                (var archived, archiveNotFound) = await LoadStreamEvents(archiveReader, streamName, start, count, cancellationToken, backwards: true).NoContext();
-                archivedEvents                  = archived.Select(x => x with { FromArchive = true }); break;
-            default:
-                archivedEvents = []; break;
-        }
-
-        var combined = hotEvents.Concat(archivedEvents).Distinct(Comparer);
-        var any      = false;
-
-        foreach (var evt in combined) {
-            any = true;
-
-            yield return evt;
-        }
+        var (archivedEvents, archiveNotFound) = await LoadStreamEvents(archiveReader, streamName, archiveStart, count - hotEvents.Length, cancellationToken, backwards: true).NoContext();
 
         // No events with both tiers reporting a missing stream means the stream doesn't exist;
         // otherwise an empty result can mean the read window is past the stream end
-        if (!any && hotNotFound && archiveNotFound) throw new StreamNotFound(streamName);
+        if (hotNotFound && archiveNotFound) throw new StreamNotFound(streamName);
+
+        foreach (var evt in archivedEvents) yield return evt with { FromArchive = true };
     }
 
     static async Task<(StreamEvent[] Events, bool NotFound)> LoadStreamEvents(

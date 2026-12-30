@@ -45,7 +45,7 @@ public class TieredEventStoreTests {
     [Arguments(true)]
     public async Task Archive_read_failure_is_not_reported_as_a_missing_stream(bool cancelled) {
         using var cancellation = new CancellationTokenSource();
-        if (cancelled) cancellation.Cancel();
+        if (cancelled) await cancellation.CancelAsync();
         Exception failure = cancelled ? new OperationCanceledException(cancellation.Token) : new IOException("Archive unavailable");
         var archive = new FailingReader(failure);
         var store = new TieredEventStore(new InMemoryEventStore(), archive);
@@ -82,6 +82,33 @@ public class TieredEventStoreTests {
         backward.Select(x => x.Payload).ShouldBe(new object[] { 5, 4, 3, 2 });
         forward.Select(x => x.FromArchive).ShouldBe(new[] { true, true, false, false });
         backward.Select(x => x.FromArchive).ShouldBe(new[] { false, false, false, true });
+    }
+
+    [Test]
+    [Arguments(0)]
+    [Arguments(10)]
+    public async Task Reading_missing_stream_backwards_fails(int count) {
+        var store = new TieredEventStore(new InMemoryEventStore(), new InMemoryEventStore());
+
+        await Should.ThrowAsync<StreamNotFound>(async () => {
+            await foreach (var _ in store.ReadEventsBackwards(Stream, StreamReadPosition.End, count, default)) { }
+        });
+    }
+
+    [Test]
+    public async Task Archive_is_not_read_before_hot_events_are_consumed() {
+        var events = Enumerable.Range(3, 3)
+            .Select(i => new StreamEvent(Guid.NewGuid(), i, new(), "application/json", i, DateTime.UtcNow)).ToArray();
+        var failure = new IOException("Archive unavailable");
+        var store   = new TieredEventStore(new ReadWindow(events), new FailingReader(failure));
+        var read    = new List<long>();
+
+        var thrown = await Should.ThrowAsync<IOException>(async () => {
+            await foreach (var evt in store.ReadEventsBackwards(Stream, StreamReadPosition.End, 10, default)) read.Add(evt.Revision);
+        });
+
+        thrown.ShouldBeSameAs(failure);
+        read.ShouldBe(new long[] { 5, 4, 3 });
     }
 
     [Test]
@@ -149,7 +176,7 @@ public class TieredEventStoreTests {
         }
 
         public IAsyncEnumerable<StreamEvent> ReadEventsBackwards(StreamName stream, StreamReadPosition start, int count, CancellationToken cancellationToken)
-            => throw new NotSupportedException();
+            => ReadEvents(stream, start, count, cancellationToken);
     }
 
     // Controlled read windows retain original revisions after truncation, just like provider stores.

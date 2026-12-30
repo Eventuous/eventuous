@@ -7,23 +7,38 @@ namespace Eventuous;
 /// Events to fold, with the version of the stream they were read from.
 /// Without a state profile, the payload of an event that could not be deserialized is null.
 /// </summary>
-readonly record struct LoadedEvents(ExpectedStreamVersion Version, object[] Events);
+/// <param name="Version">Version of the stream</param>
+/// <param name="FromReplayPoint">True if the first event is a replay point of the state, so there can be older events in the stream</param>
+/// <param name="Events">Events in the order of the stream</param>
+readonly record struct LoadedEvents(ExpectedStreamVersion Version, bool FromReplayPoint, object[] Events);
 
 /// <summary>
 /// Loads and appends events of a resolved target. With a state profile, events are converted using its event map.
 /// </summary>
 static class TypedPersistence {
+    const int PageSize = 500;
+
     /// <summary>
-    /// Reads the whole stream. The result has no events and the <see cref="ExpectedStreamVersion.NoStream"/> version
+    /// Reads the stream from the newest replay point of the state, or the whole stream if there's none. The result has no events and the <see cref="ExpectedStreamVersion.NoStream"/> version
     /// if there's no stream and <paramref name="failIfNotFound"/> is false.
     /// </summary>
     /// <exception cref="StreamNotFound">Thrown if there's no stream and <paramref name="failIfNotFound"/> is true</exception>
     /// <exception cref="EventMappingException">Thrown if a stored event cannot be converted</exception>
-    /// <exception cref="InvalidOperationException">Thrown if the target has a profile and an event has no payload</exception>
-    public static async Task<LoadedEvents> Load(IEventReader reader, PersistenceTarget target, bool failIfNotFound, CancellationToken cancellationToken) {
+    /// <exception cref="InvalidOperationException">Thrown if the target has a profile and an event has no payload,
+    /// or if the stream cannot be read backwards consistently</exception>
+    public static Task<LoadedEvents> Load(IEventReader reader, PersistenceTarget target, bool failIfNotFound, CancellationToken cancellationToken)
+        => target.Profile is { ReplayFrom.Count: > 0 } profile
+            ? LoadFromReplayPoint(reader, target.Stream, profile, failIfNotFound, cancellationToken)
+            : LoadAll(reader, target, failIfNotFound, cancellationToken);
+
+    /// <summary>
+    /// Reads the whole stream, even if the state has replay points
+    /// </summary>
+    /// <inheritdoc cref="Load"/>
+    public static async Task<LoadedEvents> LoadAll(IEventReader reader, PersistenceTarget target, bool failIfNotFound, CancellationToken cancellationToken) {
         var streamEvents = await reader.ReadStream(target.Stream, StreamReadPosition.Start, failIfNotFound, cancellationToken).NoContext();
 
-        if (streamEvents.Length == 0) return new(ExpectedStreamVersion.NoStream, []);
+        if (streamEvents.Length == 0) return new(ExpectedStreamVersion.NoStream, false, []);
 
         var events = new object[streamEvents.Length];
 
@@ -31,7 +46,62 @@ static class TypedPersistence {
             events[i] = GetPayload(streamEvents[i], target)!;
         }
 
-        return new(new(streamEvents[^1].Revision), events);
+        return new(new(streamEvents[^1].Revision), false, events);
+    }
+
+    static async Task<LoadedEvents> LoadFromReplayPoint(
+            IEventReader      reader,
+            StreamName        stream,
+            StateProfile      profile,
+            bool              failIfNotFound,
+            CancellationToken cancellationToken
+        ) {
+        var   events   = new List<object>();
+        var   position = StreamReadPosition.End;
+        var   found    = false;
+        long? version  = null;
+        long? oldest   = null;
+
+        while (true) {
+            var received = 0;
+
+            try {
+                // Enumerated directly, as the reader doesn't need to get anything older than the replay point
+                await foreach (var streamEvent in reader.ReadEventsBackwards(stream, position, PageSize, cancellationToken).NoContext(cancellationToken)) {
+                    // Without this check, a reader that ignores the position would make the loop endless
+                    if (streamEvent.Revision >= oldest) {
+                        throw new InvalidOperationException(
+                            $"Cannot load {profile.StateType.FullName} from stream {stream}, reading backwards returned revision {streamEvent.Revision} after {oldest}"
+                        );
+                    }
+
+                    version ??= streamEvent.Revision;
+                    oldest  =   streamEvent.Revision;
+                    received++;
+
+                    var evt = ToDomain(streamEvent, stream, profile);
+                    events.Add(evt);
+                    found = profile.ReplayFrom.Contains(evt.GetType());
+
+                    if (found) break;
+                }
+            } catch (StreamNotFound) when (version == null && !failIfNotFound) {
+                break;
+            } catch (StreamNotFound e) when (version != null) {
+                // Callers can take a missing stream for a new one, but this one had events
+                throw new InvalidOperationException($"Cannot load {profile.StateType.FullName}, stream {stream} disappeared while it was being read", e);
+            }
+
+            if (found || received == 0 || oldest == 0) break;
+
+            position = new(oldest!.Value - 1);
+        }
+
+        if (version == null) return new(ExpectedStreamVersion.NoStream, false, []);
+
+        events.Reverse();
+
+        return new(new(version.Value), found, [.. events]);
     }
 
     /// <summary>
@@ -65,11 +135,7 @@ static class TypedPersistence {
 
         var stored = target.Profile == null ? events : [.. events.Zip(facts, (evt, fact) => evt with { Payload = target.Profile.Events.ToStored(fact) })];
 
-        try {
-            return await writer.AppendEvents(stream, expectedVersion, stored, cancellationToken).NoContext();
-        } catch (Exception e) when (e.InnerException?.Message.Contains("WrongExpectedVersion") == true) {
-            throw new OptimisticConcurrencyException(stream, e);
-        }
+        return await writer.AppendEvents(stream, expectedVersion, stored, cancellationToken).NoContext();
     }
 
     /// <summary>

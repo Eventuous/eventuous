@@ -6,6 +6,7 @@ namespace Eventuous.SignalR;
 /// <summary>
 /// Error notification sent to the client when a server-side subscription fails.
 /// </summary>
+[PublicAPI]
 public record StreamSubscriptionError {
     /// <summary>The stream that experienced the error.</summary>
     public required string Stream { get; init; }

@@ -59,13 +59,37 @@ public class DeclaredPersistenceTests {
     [Test]
     [Arguments(ServiceType.Aggregate)]
     [Arguments(ServiceType.Functional)]
+    public async Task ShouldHandleCommandFromReplayPoint(ServiceType type, CancellationToken cancellationToken) {
+        var catalog = PersistenceCatalog.Create(
+            c => c.Store().Stream<AccountId>("Account", AccountEventMap.Create(), s => s.For<AccountState>(state => state.ReplayFrom<PeriodOpened>())),
+            _typeMapper
+        );
+        object[] seed = [new DepositV2(10), new DepositV2(15), new PeriodOpened(25), new DepositV2(5)];
+        await Seed(_raw, Stream, cancellationToken, seed);
+
+        object[]? history = null;
+
+        var result = await HandleOk(CreateService(type, _raw.WithPersistence(catalog), new() { OnHistory = x => history = x }), 7, cancellationToken);
+
+        await Assert.That(result.State.Balance).IsEqualTo(new Money(37));
+        await Assert.That(result.Changes.Select(x => x.Event).SequenceEqual([new Deposited(new(7))])).IsTrue();
+        await Assert.That(history!.SequenceEqual([new PeriodOpened(25), new Deposited(new(5))])).IsTrue();
+        await AssertStored(_raw, Stream, cancellationToken, [.. seed, new DepositV2(7)]);
+
+        var stored = await _raw.ReadStream(Stream, StreamReadPosition.Start, cancellationToken: cancellationToken);
+        await Assert.That(stored[^1].Revision).IsEqualTo(4);
+    }
+
+    [Test]
+    [Arguments(ServiceType.Aggregate)]
+    [Arguments(ServiceType.Functional)]
     public async Task ShouldReturnDomainEvents(ServiceType type, CancellationToken cancellationToken) {
         var result = await HandleOk(CreateService(type, _store), 10, cancellationToken);
 
         // A deferred lookup would find this name
         _typeMapper.AddType<Deposited>("late-name");
 
-        await Assert.That(result.Changes.ToArray()).IsEquivalentTo(new[] { new Change(new Deposited(new(10)), "Deposited") });
+        await Assert.That(result.Changes.ToArray()).IsEquivalentTo([new Change(new Deposited(new(10)), "Deposited")]);
     }
 
     [Test]
@@ -176,11 +200,11 @@ public class DeclaredPersistenceTests {
     [Arguments(ServiceType.Aggregate)]
     [Arguments(ServiceType.Functional)]
     public async Task ShouldReturnConcurrencyError(ServiceType type, CancellationToken cancellationToken) {
-        _raw.AppendFailure = new("Append failed", new("WrongExpectedVersion"));
+        _raw.AppendFailure = new OptimisticConcurrencyException(new StreamName("test"), null);
 
         var exception = await HandleError<OptimisticConcurrencyException>(CreateService(type, _store), cancellationToken);
 
-        await Assert.That(exception.InnerException).IsSameReferenceAs(_raw.AppendFailure);
+        await Assert.That(exception).IsSameReferenceAs(_raw.AppendFailure);
     }
 
     // Rejections
@@ -238,7 +262,7 @@ public class DeclaredPersistenceTests {
 
         // The service has no catalog
         var service   = CreateService(type, null, new() { ResolveStore = _ => wrapper });
-        var exception = await HandleError<PersistenceConfigurationException>(service, cancellationToken);
+        var exception = await HandleThrows<PersistenceConfigurationException>(service, cancellationToken);
         await Assert.That(exception.Message).Contains(reason);
         await AssertNotAccessed();
     }
@@ -272,7 +296,7 @@ public class DeclaredPersistenceTests {
     public async Task ShouldRequireCatalogForFunctionalId(CancellationToken cancellationToken) {
         foreach (var expectedState in AllStates) {
             var service   = new FunctionalAccountService(_raw, _raw, new() { ExpectedState = expectedState });
-            var exception = await HandleError<PersistenceConfigurationException>(service, cancellationToken);
+            var exception = await HandleThrows<PersistenceConfigurationException>(service, cancellationToken);
 
             await Assert.That(exception.Message).Contains("there is no persistence catalog");
             await AssertNotAccessed();
@@ -300,7 +324,7 @@ public class DeclaredPersistenceTests {
         return;
 
         async Task AssertRejected(ServiceOptions options, string reason) {
-            var exception = await HandleError<InvalidOperationException>(CreateService(type, _store, options), cancellationToken);
+            var exception = await HandleThrows<InvalidOperationException>(CreateService(type, _store, options), cancellationToken);
 
             await Assert.That(exception.Message).Contains(reason);
             await Assert.That(_raw.Writes).IsEqualTo(0);
@@ -315,7 +339,7 @@ public class DeclaredPersistenceTests {
         var writes = _raw.Writes;
 
         foreach (var contract in new object[] { new DepositV2(10), new DepositV1(1000) }) {
-            var exception = await HandleError<EventMappingException>(CreateService(type, _store, new() { Event = contract }), cancellationToken);
+            var exception = await HandleThrows<EventMappingException>(CreateService(type, _store, new() { Event = contract }), cancellationToken);
 
             await Assert.That(exception.Message).Contains($"emit {typeof(Deposited).FullName} instead");
         }
@@ -367,7 +391,7 @@ public class DeclaredPersistenceTests {
         var bound   = CreateService(type, null, new() { Catalog = _catalog, ResolveStore = _ => _store });
         var unbound = CreateService(type, null, new() { Catalog = _catalog, ResolveStore = _ => _raw });
 
-        var exception = await HandleError<PersistenceConfigurationException>(unbound, cancellationToken);
+        var exception = await HandleThrows<PersistenceConfigurationException>(unbound, cancellationToken);
         await Assert.That(exception.Message).Contains("Event reader RecordingStore is not bound");
         await AssertNotAccessed();
 
@@ -450,10 +474,14 @@ public class DeclaredPersistenceTests {
         return (await Assert.That(result.Exception).IsTypeOf<TException>())!;
     }
 
+    static async Task<TException> HandleThrows<TException>(ICommandService<AccountState> service, CancellationToken cancellationToken)
+        where TException : Exception
+        => (await Assert.That(() => service.Handle(new Deposit("42", 10), cancellationToken)!).ThrowsExactly<TException>())!;
+
     async Task AssertRejectedBeforeAccess(ServiceType type, ServiceOptions options, string reason, CancellationToken cancellationToken) {
         foreach (var expectedState in AllStates) {
             var service   = CreateService(type, _store, options with { ExpectedState = expectedState });
-            var exception = await HandleError<PersistenceConfigurationException>(service, cancellationToken);
+            var exception = await HandleThrows<PersistenceConfigurationException>(service, cancellationToken);
 
             await Assert.That(exception.Message).Contains(reason);
             await AssertNotAccessed();
@@ -496,6 +524,7 @@ public class DeclaredPersistenceTests {
         public AmendEvent?                  ServiceAmendEvent { get; init; }
         public PersistenceCatalog?          Catalog           { get; init; }
         public StreamNameMap?               StreamNameMap     { get; init; }
+        public Action<object[]>?            OnHistory         { get; init; }
         public ITypeMapper?                 TypeMapper        { get; init; }
     }
 
@@ -522,6 +551,8 @@ public class DeclaredPersistenceTests {
             if (options.ResolveWriter != null) builder.ResolveWriter(options.ResolveWriter);
 
             var handler = builder.Act((account, cmd) => {
+                    options.OnHistory?.Invoke([.. account.Original]);
+
                     if (options.Event != null) account.Emit(options.Event);
                     else account.Deposit(cmd.Amount);
                 }
@@ -549,7 +580,12 @@ public class DeclaredPersistenceTests {
             if (options.ResolveReader != null) builder.ResolveReader(options.ResolveReader);
             if (options.ResolveWriter != null) builder.ResolveWriter(options.ResolveWriter);
 
-            var handler = builder.Act((_, _, cmd) => [options.Event ?? new Deposited(new(cmd.Amount))]);
+            var handler = builder.Act((_, history, cmd) => {
+                    options.OnHistory?.Invoke([.. history]);
+
+                    return [options.Event ?? new Deposited(new(cmd.Amount))];
+                }
+            );
 
             if (options.AmendAppend != null) handler.AmendAppend(options.AmendAppend);
         }
@@ -560,6 +596,7 @@ public class DeclaredPersistenceTests {
     record LimitChanged(decimal Limit);
 
     record AccountLimitsState : State<AccountLimitsState, AccountLimitsId> {
+        // ReSharper disable once UnusedAutoPropertyAccessor.Local
         public decimal Limit { get; init; }
 
         public AccountLimitsState() => On<LimitChanged>((s, e) => s with { Limit = e.Limit });

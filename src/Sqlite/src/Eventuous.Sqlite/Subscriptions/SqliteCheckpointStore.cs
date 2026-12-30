@@ -14,6 +14,7 @@ using Extensions;
 /// Checkpoint store for SQLite, which stores checkpoints in a table.
 /// Use it when you create read models in SQLite too.
 /// </summary>
+[PublicAPI]
 public class SqliteCheckpointStore : ICheckpointStore {
     readonly ILoggerFactory? _loggerFactory;
     readonly string          _getCheckpointSql;

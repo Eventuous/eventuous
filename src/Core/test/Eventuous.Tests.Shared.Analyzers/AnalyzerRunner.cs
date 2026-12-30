@@ -61,7 +61,7 @@ static class AnalyzerRunner {
 
         // Add runtime assemblies to resolve core types (DateTime, ValueTask, etc.)
         var runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
-        refs.AddRange(Directory.GetFiles(runtimeDir, "System.*.dll").Select(dll => MetadataReference.CreateFromFile(dll)).Cast<MetadataReference>());
+        refs.AddRange(Directory.GetFiles(runtimeDir, "System.*.dll").Select(dll => MetadataReference.CreateFromFile(dll)));
 
         refs.Add(MetadataReference.CreateFromFile(Path.Combine(runtimeDir, "netstandard.dll")));
 
@@ -90,7 +90,10 @@ static class AnalyzerRunner {
     public static Finding ToFinding(Diagnostic diagnostic)
         => new(diagnostic.Id, diagnostic.GetMessage().Split('\'')[1], diagnostic.Location.SourceTree!.GetText().ToString(diagnostic.Location.SourceSpan));
 
+    // The properties are only compared
+    // ReSharper disable NotAccessedPositionalProperty.Global
     public record Finding(string Id, string Type, string Code);
+    // ReSharper restore NotAccessedPositionalProperty.Global
 
     sealed class GlobalOptionsProvider(Dictionary<string, string> globalOptions) : AnalyzerConfigOptionsProvider {
         public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(globalOptions);

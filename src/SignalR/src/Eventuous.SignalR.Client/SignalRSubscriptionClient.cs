@@ -12,6 +12,7 @@ namespace Eventuous.SignalR.Client;
 /// <summary>
 /// Client that subscribes to event streams over a SignalR connection and yields events as <see cref="StreamEventEnvelope"/> instances.
 /// </summary>
+[PublicAPI]
 public class SignalRSubscriptionClient : IAsyncDisposable {
     readonly SignalRSubscriptionClientOptions                _options;
     readonly ConcurrentDictionary<string, SubscriptionState> _subscriptions = new();

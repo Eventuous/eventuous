@@ -35,7 +35,7 @@ public class Schema(string schema = Schema.DefaultSchema) {
 
     public async Task CreateSchema(NpgsqlDataSource dataSource, ILogger<Schema>? log, CancellationToken cancellationToken = default) {
         log?.LogInformation("Creating schema {Schema}", schema);
-        var names = Assembly.GetManifestResourceNames().Where(x => x.EndsWith(".sql")).OrderBy(x => x);
+        var names = Assembly.GetManifestResourceNames().Where(x => x.EndsWith(".sql")).OrderBy(x => x, StringComparer.Ordinal);
 
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).NoContext();
 

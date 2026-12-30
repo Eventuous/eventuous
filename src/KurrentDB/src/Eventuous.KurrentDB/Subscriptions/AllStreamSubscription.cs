@@ -257,7 +257,7 @@ public class AllStreamSubscription : KurrentDBCatchUpSubscriptionBase<AllStreamS
     /// everything since then, and consumers comparing the checkpoint to the $all head see a phantom,
     /// never-closing lag.
     /// </summary>
-    Task HandleCheckpointReached(SubscriptionRun run, global::KurrentDB.Client.Position position, CancellationToken cancellationToken) {
+    Task HandleCheckpointReached(SubscriptionRun run, Position position, CancellationToken cancellationToken) {
         var context = new MessageConsumeContext(
             position.CommitPosition.ToString(),
             CheckpointReachedMessageType,

@@ -9,6 +9,7 @@ namespace Eventuous.Sqlite.Projections;
 /// <summary>
 /// Base class for projectors that store read models in SQLite.
 /// </summary>
+[PublicAPI]
 public abstract class SqliteProjector(SqliteConnectionOptions options, ITypeMapper? mapper = null) : EventHandler(mapper) {
     readonly string _connectionString = Ensure.NotEmptyString(options.ConnectionString);
 

@@ -65,10 +65,7 @@ public static class Registrations {
                             .SetResourceBuilder(ResourceBuilder.CreateDefault().AddService("payments"))
                             .SetSampler(new AlwaysOnSampler());
 
-                        if (otelEnabled)
-                            builder.AddOtlpExporter();
-                        else
-                            builder.AddZipkinExporter();
+                        builder.AddOtlpExporter();
                     }
                 );
         }

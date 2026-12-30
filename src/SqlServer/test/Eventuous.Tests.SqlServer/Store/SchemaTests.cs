@@ -139,16 +139,16 @@ public class SchemaTests(StoreFixture fixture) {
 
         var error = await Assert.ThrowsAsync<SqlException>(() => Execute(script));
         await Assert.That(error!.Message).Contains("Index creation failed");
-        await Assert.That(await IsConstraint()).IsEqualTo(true);
+        await Assert.That(await IsConstraint()).IsTrue();
 
         await Execute("DROP TRIGGER FailCreateIndex ON DATABASE;");
         await Execute(script);
-        await Assert.That(await IsConstraint()).IsEqualTo(false);
+        await Assert.That(await IsConstraint()).IsFalse();
 
         // The index is restored if an earlier upgrade removed the constraint and failed to create the index
         await Execute($"DROP INDEX UQ_StreamName ON {schema.SchemaName}.Streams;");
         await Execute(script);
-        await Assert.That(await IsConstraint()).IsEqualTo(false);
+        await Assert.That(await IsConstraint()).IsFalse();
 
         return;
 

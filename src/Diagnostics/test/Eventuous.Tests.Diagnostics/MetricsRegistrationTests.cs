@@ -46,7 +46,7 @@ public class MetricsRegistrationTests : IDisposable {
         GetSubscriptionEndOfStream measure = _ => ValueTask.FromResult(new EndOfStream("test-subscription", 42, DateTime.UtcNow));
         services.AddSingleton(measure);
         services.AddOpenTelemetry().WithMetrics(builder => builder.AddEventuousSubscriptions(new TagList { { "tenant", "test" } }));
-        using var provider = services.BuildServiceProvider();
+        await using var provider = services.BuildServiceProvider();
         _ = provider.GetRequiredService<MeterProvider>();
 
         listener.RecordObservableInstruments();

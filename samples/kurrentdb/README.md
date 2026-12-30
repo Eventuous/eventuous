@@ -37,7 +37,7 @@ dotnet run --project Bookings.Payments
 ```
 
 On Apple Silicon, edit `docker-compose.yml` to use the arm64 KurrentDB image (see the comment there).
-The compose file also starts Zipkin, Prometheus, Grafana, and Seq for the observability tooling the
+The compose file also starts Jaeger (http://localhost:16686), Prometheus, Grafana, and Seq for the observability tooling the
 services use when no OTLP endpoint is configured.
 
 ## Try it

@@ -48,8 +48,7 @@ public abstract class StoreTruncateTests<T> where T : StoreFixtureBase {
     public async Task ShouldNotTruncateOnWrongVersion(int position, CancellationToken cancellationToken) {
         var stream = await CreateStream();
 
-        // The exception type differs between stores
-        await Assert.That(() => _fixture.EventStore.TruncateStream(stream, new(position), new(1), cancellationToken)).Throws<Exception>();
+        await Assert.That(() => _fixture.EventStore.TruncateStream(stream, new(position), new(1), cancellationToken)).Throws<OptimisticConcurrencyException>();
         await Assert.That(await ReadRevisions(stream, cancellationToken)).IsEquivalentTo([0L, 1L, 2L, 3L, 4L]);
     }
 
@@ -84,8 +83,30 @@ public abstract class StoreTruncateTests<T> where T : StoreFixtureBase {
         await _fixture.EventStore.TruncateStream(stream, new(EventCount), ExpectedStreamVersion.Any, cancellationToken);
         await _fixture.EventStore.TruncateStream(stream, new(EventCount), new(EventCount - 1), cancellationToken);
 
-        // The exception type differs between stores
-        await Assert.That(() => _fixture.EventStore.TruncateStream(stream, new(EventCount), new(1), cancellationToken)).Throws<Exception>();
+        await Assert.That(() => _fixture.EventStore.TruncateStream(stream, new(EventCount), new(1), cancellationToken)).Throws<OptimisticConcurrencyException>();
+    }
+
+    [Test]
+    [Category("Store")]
+    public async Task ShouldReportMissingStreamOnTruncate(CancellationToken cancellationToken) {
+        var stream = Helpers.GetStreamName();
+
+        await Assert.That(() => _fixture.EventStore.TruncateStream(stream, new(1), new(0), cancellationToken)).Throws<StreamNotFound>();
+        await Assert.That(await _fixture.EventStore.StreamExists(stream, cancellationToken)).IsFalse();
+    }
+
+    [Test]
+    [Category("Store")]
+    public async Task ShouldReadTruncatedStreamBackwards(CancellationToken cancellationToken) {
+        var stream = await CreateStream();
+
+        await _fixture.EventStore.TruncateStream(stream, new(2), ExpectedStreamVersion.Any, cancellationToken);
+
+        var remaining = await _fixture.EventStore.ReadEventsBackwards(stream, StreamReadPosition.End, 100, true, cancellationToken);
+        var truncated = await _fixture.EventStore.ReadEventsBackwards(stream, new(1), 100, true, cancellationToken);
+
+        await Assert.That(remaining.Select(x => x.Revision).SequenceEqual([4, 3, 2])).IsTrue();
+        await Assert.That(truncated).IsEmpty();
     }
 
     const int EventCount = 5;

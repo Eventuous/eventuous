@@ -4,16 +4,17 @@
 using System.Runtime.CompilerServices;
 using Eventuous.Subscriptions.Context;
 using Eventuous.Subscriptions.Logging;
-using static Eventuous.Subscriptions.Diagnostics.SubscriptionsEventSource;
 
 namespace Eventuous.Projections.MongoDB;
 
 using Tools;
 
 [Obsolete("Use MongoProjector instead")]
+[PublicAPI]
 public abstract class MongoProjection<T>(IMongoDatabase database, ITypeMapper? typeMap = null) : MongoProjector<T>(database, null, typeMap)
     where T : ProjectedDocument;
 
+[PublicAPI]
 public record MongoProjectionOptions<T> where T : Document {
     public string CollectionName { get; set; } = MongoCollectionName.For<T>();
 }
@@ -46,9 +47,7 @@ public abstract class MongoProjector<T>(IMongoDatabase database, MongoProjection
             throw new ArgumentException($"Type {typeof(TEvent).Name} already has a handler");
         }
 
-        if (!_map.TryGetTypeName<TEvent>(out _)) {
-            Log.MessageTypeNotRegistered<TEvent>();
-        }
+        CheckHandledType<TEvent>(_map);
     }
 
     /// <summary>

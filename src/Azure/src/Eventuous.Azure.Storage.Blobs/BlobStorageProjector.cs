@@ -7,8 +7,6 @@ using Eventuous.Subscriptions.Context;
 using Eventuous.Subscriptions.Logging;
 using System.Text.Json;
 
-using static Eventuous.Subscriptions.Diagnostics.SubscriptionsEventSource;
-
 namespace Eventuous.Azure.Storage.Blobs;
 
 /// <summary>
@@ -26,6 +24,7 @@ namespace Eventuous.Azure.Storage.Blobs;
 /// The blob container must exist; the projector doesn't create it.
 /// </para>
 /// </remarks>
+[PublicAPI]
 public class BlobStorageProjector<T> : BaseEventHandler where T : class, new() {
     /// <summary>Azure Blob Storage container client.</summary>
     protected readonly BlobContainerClient ContainerClient;
@@ -43,6 +42,7 @@ public class BlobStorageProjector<T> : BaseEventHandler where T : class, new() {
     /// <typeparam name="TEvent">Event type being consumed.</typeparam>
     /// <param name="context">Event consume context.</param>
     /// <returns>Blob ID as string.</returns>
+    [PublicAPI]
     public delegate ValueTask<string> GetBlobId<TEvent>(IMessageConsumeContext<TEvent> context) where TEvent : class;
 
     /// <summary>
@@ -104,9 +104,7 @@ public class BlobStorageProjector<T> : BaseEventHandler where T : class, new() {
             throw new ArgumentException($"Type {typeof(TEvent).Name} already has a handler");
         }
 
-        if (!_map.TryGetTypeName<TEvent>(out _)) {
-            Log.MessageTypeNotRegistered<TEvent>();
-        }
+        CheckHandledType<TEvent>(_map);
     }
 
     /// <summary>Handles incoming event by dispatching to registered handler.</summary>
@@ -140,6 +138,7 @@ public class BlobStorageProjector<T> : BaseEventHandler where T : class, new() {
             if (projector._idempotencyMode == IdempotencyMode.ByGlobalPosition && context.GlobalPosition == 0 && !_warnedZeroGlobalPosition) {
                 _warnedZeroGlobalPosition = true;
 
+                // ReSharper disable once ConditionalAccessQualifierIsNonNullableAccordingToAPIContract
                 Logger.Current?.WarnLog?.Log(
                     "ByGlobalPosition idempotency requires events with real global positions, but an event arrived with global position 0. Subsequent events may be treated as duplicates and ignored. Use ByMessageId for message broker subscriptions."
                 );

@@ -24,6 +24,7 @@ public delegate Task HandleEventProcessingFailure(
 /// Base class for EventStoreDB persistent subscriptions
 /// </summary>
 /// <typeparam name="T"></typeparam>
+[PublicAPI]
 public abstract class PersistentSubscriptionBase<T> : EventSubscription<T> where T : PersistentSubscriptionOptions {
     /// <summary>
     /// EventStoreDB persistent subscription client instance.
@@ -142,16 +143,32 @@ public abstract class PersistentSubscriptionBase<T> : EventSubscription<T> where
         async Task HandleEvent(PersistentSubscription subscription, ResolvedEvent re, int? retryCount, CancellationToken ct) {
             Logger.Configure(Options.SubscriptionId, LoggerFactory);
 
-            var context = CreateContext(run, re, ct)
-                .WithItem(ResolvedEventKey, re)
-                .WithItem(SubscriptionKey, subscription);
+            MessageConsumeContext context;
+
+            try {
+                context = CreateContext(run, re, ct)
+                    .WithItem(ResolvedEventKey, re)
+                    .WithItem(SubscriptionKey, subscription);
+            } catch (Exception e) {
+                // The event can't be deserialized, and the error is already logged. Without handling it here, the client
+                // drops the subscription, and the same event comes back when it reconnects.
+                if (!ct.IsCancellationRequested) await _handleEventProcessingFailure(Client, subscription, re, e).NoContext();
+
+                return;
+            }
 
             try {
                 await Handler(context).NoContext();
+
+                // The token is cancelled when the connection closes. The event can't be acknowledged or rejected then,
+                // and the server delivers it again.
+                if (ct.IsCancellationRequested) return;
+
                 LastProcessed = EventPosition.FromContext(context);
                 await Ack(context).NoContext();
-            } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
-                // Its own token was cancelled: the supervisor already knows the run is over.
+            } catch (Exception e) when (ct.IsCancellationRequested) {
+                // Same as above: the supervisor already knows the run is over, and it isn't a failure to process the event.
+                Log.MessageIgnoredWhenStopping(e);
             } catch (Exception e) {
                 await Nack(context, e).NoContext();
             }
@@ -186,10 +203,6 @@ public abstract class PersistentSubscriptionBase<T> : EventSubscription<T> where
     }
 
     async ValueTask Nack(MessageConsumeContext ctx, Exception exception) {
-        if (exception is OperationCanceledException && ctx.CancellationToken.IsCancellationRequested) {
-            return;
-        }
-
         // Handler-pipeline failures are already logged via context.Nack inside EventSubscription.Handler.
         // Anything else reaching here (e.g. an Ack failure after the handler returned) needs its own log entry.
         if (!ctx.HasFailed()) {

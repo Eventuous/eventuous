@@ -12,6 +12,7 @@ using Http;
 
 public delegate TCommand ConvertAndEnrichCommand<in TContract, out TCommand>(TContract command, HttpContext httpContext);
 
+[PublicAPI]
 public static partial class RouteBuilderExtensions {
     /// <param name="builder">Endpoint route builder instance</param>
     extension(IEndpointRouteBuilder builder) {

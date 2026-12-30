@@ -68,7 +68,7 @@ public class TracedEventHandlerTests {
     public async Task ShouldNameHandlerActivitiesAfterHandlerAndMessageType() {
         var names = new List<string>();
 
-        using var listener = StartActivityListener(names, "handler.");
+        using var listener = StartActivityListener(names, "handler.TracedFirstHandler/");
 
         var handler = new TracedEventHandler(new TracedFirstHandler());
 
@@ -87,7 +87,7 @@ public class TracedEventHandlerTests {
     public async Task ShouldNameSubscriptionActivitiesAfterSubscriptionAndMessageType() {
         var names = new List<string>();
 
-        using var listener = StartActivityListener(names, "sub.");
+        using var listener = StartActivityListener(names, "sub.traced-sub/");
 
         await using var subscription = new TestSubscription(new ConsumePipe().AddDefaultConsumer(new TracedFirstHandler()));
 
@@ -101,6 +101,8 @@ public class TracedEventHandlerTests {
         );
     }
 
+    // The listener sees activities of the whole process, including subscriptions that a failed test left running,
+    // so the prefix must be specific to the test
     static ActivityListener StartActivityListener(List<string> names, string prefix) {
         var listener = new ActivityListener {
             ShouldListenTo = source => source.Name == EventuousDiagnostics.InstrumentationName,

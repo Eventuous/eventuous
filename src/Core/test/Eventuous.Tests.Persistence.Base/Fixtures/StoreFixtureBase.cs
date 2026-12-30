@@ -78,6 +78,10 @@ public abstract partial class StoreFixtureBase<TContainer>(LogLevel logLevel) : 
         Provider  = null!;
         Container = null!;
 
+        await Release(provider, container);
+    }
+
+    static async ValueTask Release(ServiceProvider? provider, TContainer? container) {
         try {
             if (provider is not null) {
                 foreach (var hostedService in provider.GetServices<IHostedService>()) {
@@ -104,7 +108,7 @@ public abstract partial class StoreFixtureBase<TContainer>(LogLevel logLevel) : 
     bool _disposed;
     bool _initialized;
 
-    protected static string GetSchemaName() => NormaliseRegex().Replace(new Faker().Internet.UserName(), "").ToLower();
+    protected static string GetSchemaName() => NormaliseRegex().Replace(new Faker().Internet.UserName(), "").ToLowerInvariant();
 
     [GeneratedRegex(@"[\.\-\s]")]
     private static partial Regex NormaliseRegex();

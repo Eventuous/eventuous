@@ -56,9 +56,8 @@ public sealed class TypeMappingsGenerator : IIncrementalGenerator {
         public string EventTypeName      { get; set; } = null!;
     }
 
-    readonly struct TransformInput(GeneratorSyntaxContext context, INamedTypeSymbol? symbol) {
-        public GeneratorSyntaxContext Context { get; } = context;
-        public INamedTypeSymbol?      Symbol  { get; } = symbol;
+    readonly struct TransformInput(INamedTypeSymbol? symbol) {
+        public INamedTypeSymbol? Symbol { get; } = symbol;
     }
 
     static TransformInput? Transform(GeneratorSyntaxContext ctx, CancellationToken _) {
@@ -70,7 +69,7 @@ public sealed class TypeMappingsGenerator : IIncrementalGenerator {
         // Only concrete classes/records
         if (symbol?.TypeKind is not (TypeKind.Class or TypeKind.Struct)) return null;
 
-        return new TransformInput(ctx, symbol);
+        return new TransformInput(symbol);
     }
 
     static Mapping? TransformWithSymbol(TransformInput input, INamedTypeSymbol? eventTypeAttributeSymbol) {

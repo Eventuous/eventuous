@@ -6,6 +6,7 @@ namespace Eventuous.Subscriptions.Context;
 /// <summary>
 /// A bag to transmit the necessary arbitrary baggage through the context pipe
 /// </summary>
+[PublicAPI]
 public class ContextItems {
     Dictionary<string, object?>? _items; // Lazy initialization - only allocate when first item is added
 

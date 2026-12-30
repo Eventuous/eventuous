@@ -40,7 +40,7 @@ public class ConcurrentTruncateTests {
         await WaitUntilBlockedOrCompleted(truncate, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
-        await Assert.That(() => truncate).Throws<PostgresException>().WithMessageContaining("WrongExpectedVersion");
+        await Assert.That(() => truncate).Throws<OptimisticConcurrencyException>();
 
         var events = await _fixture.EventStore.ReadEvents(stream, StreamReadPosition.Start, 100, true, cancellationToken);
         await Assert.That(events.Length).IsEqualTo(3);

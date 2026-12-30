@@ -6,6 +6,7 @@ namespace Eventuous;
 /// <summary>
 /// Base class for mapping message contracts
 /// </summary>
+[PublicAPI]
 public abstract class MessageMap<T, TContext> where T : MessageMap<T, TContext> {
     readonly TypeMap<Func<object, TContext, object>> _typeMap = new();
 

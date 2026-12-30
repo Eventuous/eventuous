@@ -3,6 +3,7 @@
 
 namespace Eventuous;
 
+[PublicAPI]
 public static class AggregateStoreExtensions {
     /// <param name="store">Aggregate store instance</param>
     extension(IAggregateStore store) {

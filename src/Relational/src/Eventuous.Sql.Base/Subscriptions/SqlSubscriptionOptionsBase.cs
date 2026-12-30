@@ -8,6 +8,7 @@ namespace Eventuous.Sql.Base.Subscriptions;
 /// <summary>
 /// Options for SQL-based subscriptions.
 /// </summary>
+[PublicAPI]
 public abstract record SqlSubscriptionOptionsBase : SubscriptionWithCheckpointOptions {
     /// <summary>
     /// Database schema name. Default is "eventuous".
@@ -60,6 +61,7 @@ public abstract record SqlSubscriptionOptionsBase : SubscriptionWithCheckpointOp
     /// <summary>
     /// Options for polling.
     /// </summary>
+    [PublicAPI]
     public record PollingOptions {
         /// <summary>
         /// Minimum interval between polling attempts in milliseconds. Default is 5.
@@ -79,6 +81,7 @@ public abstract record SqlSubscriptionOptionsBase : SubscriptionWithCheckpointOp
     /// <summary>
     /// Retry options.
     /// </summary>
+    [PublicAPI]
     public record RetryOptions {
         /// <summary>
         /// Initial delay between retries in milliseconds. Default is 50.

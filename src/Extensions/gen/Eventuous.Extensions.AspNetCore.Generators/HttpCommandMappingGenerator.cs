@@ -165,7 +165,9 @@ public class HttpCommandMappingGenerator : IIncrementalGenerator {
                 );
             }
             else {
-                // No explicit state: defer binding to runtime generic MapDiscoveredCommands<TState>
+                // No state type: MapDiscoveredCommands can't map the command
+                context.ReportDiagnostic(Diagnostic.Create(Diagnostics.MissingStateDiagnostic, cmdType.Locations[0], cmdType.Name));
+
                 sb.AppendLine(
                     $"""
                              CommandMappingRegistry.RegisterWithoutState(

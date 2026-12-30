@@ -9,4 +9,5 @@ namespace Eventuous.SignalR.Client;
 /// <param name="Stream">The stream name the event belongs to.</param>
 /// <param name="Position">The event's position within the stream.</param>
 /// <param name="Timestamp">The time the event was originally created.</param>
+[PublicAPI]
 public record StreamMeta(string Stream, ulong Position, DateTime Timestamp);

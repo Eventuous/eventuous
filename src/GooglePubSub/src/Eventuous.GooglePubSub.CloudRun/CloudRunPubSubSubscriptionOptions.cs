@@ -8,6 +8,7 @@ namespace Eventuous.GooglePubSub.CloudRun;
 /// <summary>
 /// Cloud Run Pub/Sub subscription options
 /// </summary>
+[PublicAPI]
 public record CloudRunPubSubSubscriptionOptions : SubscriptionOptions {
     /// <summary>
     /// Pub/Sub topic ID, it will only be used for informational purposes

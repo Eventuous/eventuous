@@ -24,11 +24,12 @@ services:
       MONGO_INITDB_ROOT_USERNAME: mongoadmin
       MONGO_INITDB_ROOT_PASSWORD: secret
 
-  zipkin:
-    image: openzipkin/zipkin
-    container_name: esdemo-zipkin
+  jaeger:
+    image: jaegertracing/jaeger
+    container_name: esdemo-jaeger
     ports:
-      - "9411:9411"
+      - "16686:16686"
+      - "4317:4317"
 
   prometheus:
     container_name: esdemo-prometheus

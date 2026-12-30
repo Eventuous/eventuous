@@ -5,6 +5,7 @@ using System.Collections;
 
 namespace Eventuous.Subscriptions;
 
+[PublicAPI]
 public class DeserializationException : Exception {
     public DeserializationException(string stream, string eventType, ulong position, Exception e)
         : base($"Error deserializing event {stream} {position} {eventType}", e) { }

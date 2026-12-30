@@ -7,6 +7,7 @@ namespace Eventuous.Projections.MongoDB;
 
 using Tools;
 
+[PublicAPI]
 public partial class MongoOperationBuilder<TEvent, T>
     where T : ProjectedDocument where TEvent : class {
     public UpdateOneBuilder  UpdateOne  => new();
@@ -17,6 +18,7 @@ public partial class MongoOperationBuilder<TEvent, T>
     public DeleteManyBuilder DeleteMany => new();
     public BulkWriteBuilder  Bulk       => new();
 
+    [PublicAPI]
     public class MongoBulkOperationBuilders {
         MongoBulkOperationBuilders() { }
         internal static MongoBulkOperationBuilders Instance { get; } = new();

@@ -6,6 +6,7 @@ using Eventuous.Diagnostics;
 
 namespace Eventuous.Subscriptions.Checkpoints;
 
+[PublicAPI]
 public class MeasuredCheckpointStore(ICheckpointStore checkpointStore) : ICheckpointStore {
     public const string OperationPrefix    = "checkpoint";
     public const string ReadOperationName  = $"{OperationPrefix}.read";

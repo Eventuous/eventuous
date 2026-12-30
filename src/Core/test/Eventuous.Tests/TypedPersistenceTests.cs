@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Eventuous.Sut.Domain.Accounts;
-using Eventuous.Testing;
+using Eventuous.Tests.Fixtures;
 
 namespace Eventuous.Tests;
 
@@ -283,8 +283,9 @@ public class TypedPersistenceTests {
     }
 
     [Test]
-    public async Task ShouldTranslateWrongVersion(CancellationToken cancellationToken) {
-        _raw.AppendFailure = new AppendToStreamException(Stream, new("WrongExpectedVersion"));
+    public async Task ShouldReportWrongVersion(CancellationToken cancellationToken) {
+        var cause = new InvalidOperationException("Version conflict");
+        _raw.AppendFailure = new OptimisticConcurrencyException(Stream, cause);
 
         var byId = await AssertThrows<OptimisticConcurrencyException>(
             () => _store.StoreAggregate<BankAccount, AccountState, AccountId>(Deposit(10), Id, cancellationToken: cancellationToken)
@@ -293,8 +294,8 @@ public class TypedPersistenceTests {
             () => _store.StoreAggregate<BankAccount, AccountState>(Stream, Deposit(10), cancellationToken: cancellationToken)
         );
 
-        await Assert.That(byId.InnerException).IsSameReferenceAs(_raw.AppendFailure);
-        await Assert.That(byName.InnerException).IsSameReferenceAs(_raw.AppendFailure);
+        await Assert.That(byId.InnerException).IsSameReferenceAs(cause);
+        await Assert.That(byName.InnerException).IsSameReferenceAs(cause);
     }
 
     [Test]
@@ -462,59 +463,8 @@ public class TypedPersistenceTests {
     record LimitChanged(decimal Limit);
 
     record AccountLimitsState : State<AccountLimitsState, AccountLimitsId> {
-        public decimal Limit { get; init; }
+        public decimal Limit { get; private init; }
 
         public AccountLimitsState() => On<LimitChanged>((s, e) => s with { Limit = e.Limit });
-    }
-
-    class RecordingStore : IEventStore {
-        public InMemoryEventStore Inner         { get; } = new();
-        public int                Reads         { get; private set; }
-        public int                Writes        { get; private set; }
-        public Exception?         AppendFailure { get; set; }
-
-        public IAsyncEnumerable<StreamEvent> ReadEvents(StreamName stream, StreamReadPosition start, int count, CancellationToken cancellationToken) {
-            Reads++;
-
-            return Inner.ReadEvents(stream, start, count, cancellationToken);
-        }
-
-        public IAsyncEnumerable<StreamEvent> ReadEventsBackwards(StreamName stream, StreamReadPosition start, int count, CancellationToken cancellationToken) {
-            Reads++;
-
-            return Inner.ReadEventsBackwards(stream, start, count, cancellationToken);
-        }
-
-        public Task<AppendEventsResult> AppendEvents(
-                StreamName                          stream,
-                ExpectedStreamVersion               expectedVersion,
-                IReadOnlyCollection<NewStreamEvent> events,
-                CancellationToken                   cancellationToken
-            ) {
-            Writes++;
-
-            return AppendFailure == null
-                ? Inner.AppendEvents(stream, expectedVersion, events, cancellationToken)
-                : Task.FromException<AppendEventsResult>(AppendFailure);
-        }
-
-        public Task<AppendEventsResult[]> AppendEvents(IReadOnlyCollection<NewStreamAppend> appends, CancellationToken cancellationToken) {
-            Writes++;
-
-            return Inner.AppendEvents(appends, cancellationToken);
-        }
-
-        public Task<bool> StreamExists(StreamName stream, CancellationToken cancellationToken) => Inner.StreamExists(stream, cancellationToken);
-
-        public Task TruncateStream(
-                StreamName             stream,
-                StreamTruncatePosition truncatePosition,
-                ExpectedStreamVersion  expectedVersion,
-                CancellationToken      cancellationToken
-            )
-            => Inner.TruncateStream(stream, truncatePosition, expectedVersion, cancellationToken);
-
-        public Task DeleteStream(StreamName stream, ExpectedStreamVersion expectedVersion, CancellationToken cancellationToken)
-            => Inner.DeleteStream(stream, expectedVersion, cancellationToken);
     }
 }

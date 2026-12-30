@@ -34,6 +34,10 @@ public class Analyzer_StreamHelper_Tests {
         => await AssertFindings([Service($".GetStream(cmd => {HelperCall})"), Stream(DeclareAccount)], Account);
 
     [Test]
+    public async Task Should_warn_when_state_is_declared_with_rules()
+        => await AssertFindings([Service($".GetStream(cmd => {HelperCall})"), Stream("stream => { stream.For<AccountState>(state => { }); }")], Account);
+
+    [Test]
     public async Task Should_find_declaration_in_file_before_the_call()
         => await AssertFindings([Domain + StreamClass(DeclareAccount), ServiceClass($".GetStream(cmd => {HelperCall})", "Eventuous.")], Account);
 

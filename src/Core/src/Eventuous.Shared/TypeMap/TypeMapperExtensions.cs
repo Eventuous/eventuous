@@ -5,6 +5,7 @@ namespace Eventuous;
 
 using static TypeMapEventSource;
 
+[PublicAPI]
 public static class TypeMapperExtensions {
     /// <param name="typeMapper">Type mapper instance</param>
     extension(ITypeMapper typeMapper) {
