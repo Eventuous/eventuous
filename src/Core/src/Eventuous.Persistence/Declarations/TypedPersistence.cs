@@ -6,6 +6,7 @@ namespace Eventuous;
 /// <summary>
 /// Events to fold, with the version of the stream they were read from.
 /// Without a state profile, the payload of an event that could not be deserialized is null.
+/// There can be no events in an existing stream, if it only has generated snapshots that aren't used.
 /// </summary>
 /// <param name="Version">Version of the stream</param>
 /// <param name="FromReplayPoint">True if the first event is a replay point of the state, so there can be older events in the stream</param>
@@ -40,13 +41,14 @@ static class TypedPersistence {
 
         if (streamEvents.Length == 0) return new(ExpectedStreamVersion.NoStream, false, []);
 
-        var events = new object[streamEvents.Length];
+        var events = new List<object>(streamEvents.Length);
 
-        for (var i = 0; i < events.Length; i++) {
-            events[i] = GetPayload(streamEvents[i], target)!;
+        foreach (var streamEvent in streamEvents) {
+            if (!SnapshotMark.IsSnapshot(streamEvent)) events.Add(GetPayload(streamEvent, target)!);
         }
 
-        return new(new(streamEvents[^1].Revision), false, events);
+        // Snapshots are left out, but they still count for the version
+        return new(new(streamEvents[^1].Revision), false, [.. events]);
     }
 
     static async Task<LoadedEvents> LoadFromReplayPoint(
@@ -78,6 +80,8 @@ static class TypedPersistence {
                     version ??= streamEvent.Revision;
                     oldest  =   streamEvent.Revision;
                     received++;
+
+                    if (SnapshotMark.IsSnapshot(streamEvent)) continue;
 
                     var evt = ToDomain(streamEvent, stream, profile);
                     events.Add(evt);

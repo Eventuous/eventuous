@@ -229,7 +229,7 @@ public static class AggregatePersistenceExtensions {
 
         try {
             var (version, _, events) = await TypedPersistence.Load(eventReader, target, failIfNotFound, cancellationToken).NoContext();
-            if (events.Length == 0) return aggregate;
+            if (version == ExpectedStreamVersion.NoStream) return aggregate;
             aggregate.Load(version.Value, events);
         } catch (StreamNotFound) when (!failIfNotFound) {
             return aggregate;
