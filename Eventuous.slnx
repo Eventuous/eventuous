@@ -82,19 +82,13 @@
         <Project Path="src/Diagnostics/test/Eventuous.Tests.OpenTelemetry/Eventuous.Tests.OpenTelemetry.csproj" />
     </Folder>
     <Folder Name="/Experimental/" />
-    <Folder Name="/Experimental/gen/">
-        <Project Path="src/Experimental/gen/Eventuous.Spyglass.Generators/Eventuous.Spyglass.Generators.csproj" />
-    </Folder>
     <Folder Name="/Experimental/src/">
         <Project Path="src/Experimental/src/ElasticPlayground/ElasticPlayground.csproj" />
         <Project Path="src/Experimental/src/Eventuous.ElasticSearch/Eventuous.ElasticSearch.csproj" />
-        <Project Path="src/Experimental/src/Eventuous.Spyglass/Eventuous.Spyglass.csproj" />
         <Project Path="src/Redis/src/Eventuous.Redis/Eventuous.Redis.csproj" />
     </Folder>
     <Folder Name="/Experimental/test/">
         <Project Path="src/Redis/test/Eventuous.Tests.Redis/Eventuous.Tests.Redis.csproj" />
-        <Project Path="src/Experimental/test/Eventuous.Tests.Spyglass.Generators/Eventuous.Tests.Spyglass.Generators.csproj" />
-        <Project Path="src/Experimental/test/Eventuous.Tests.Spyglass/Eventuous.Tests.Spyglass.csproj" />
     </Folder>
     <Folder Name="/Extensions/" />
     <Folder Name="/Extensions/gen/">
@@ -180,6 +174,17 @@
     <Folder Name="/SignalR/test/">
         <Project Path="src/SignalR/test/Eventuous.Tests.SignalR/Eventuous.Tests.SignalR.csproj" />
         <Project Path="src/SignalR/test/Eventuous.Tests.SignalR.Integration/Eventuous.Tests.SignalR.Integration.csproj" />
+    </Folder>
+    <Folder Name="/Spyglass/" />
+    <Folder Name="/Spyglass/gen/">
+        <Project Path="src/Spyglass/gen/Eventuous.Spyglass.Generators/Eventuous.Spyglass.Generators.csproj" />
+    </Folder>
+    <Folder Name="/Spyglass/src/">
+        <Project Path="src/Spyglass/src/Eventuous.Spyglass/Eventuous.Spyglass.csproj" />
+    </Folder>
+    <Folder Name="/Spyglass/test/">
+        <Project Path="src/Spyglass/test/Eventuous.Tests.Spyglass.Generators/Eventuous.Tests.Spyglass.Generators.csproj" />
+        <Project Path="src/Spyglass/test/Eventuous.Tests.Spyglass/Eventuous.Tests.Spyglass.csproj" />
     </Folder>
     <Folder Name="/Testing/" />
     <Folder Name="/Testing/src/">
