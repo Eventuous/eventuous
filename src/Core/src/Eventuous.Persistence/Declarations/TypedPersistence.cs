@@ -31,7 +31,11 @@ static class TypedPersistence {
             ? LoadFromReplayPoint(reader, target.Stream, profile, failIfNotFound, cancellationToken)
             : LoadAll(reader, target, failIfNotFound, cancellationToken);
 
-    static async Task<LoadedEvents> LoadAll(IEventReader reader, PersistenceTarget target, bool failIfNotFound, CancellationToken cancellationToken) {
+    /// <summary>
+    /// Reads the whole stream, even if the state has replay points
+    /// </summary>
+    /// <inheritdoc cref="Load"/>
+    public static async Task<LoadedEvents> LoadAll(IEventReader reader, PersistenceTarget target, bool failIfNotFound, CancellationToken cancellationToken) {
         var streamEvents = await reader.ReadStream(target.Stream, StreamReadPosition.Start, failIfNotFound, cancellationToken).NoContext();
 
         if (streamEvents.Length == 0) return new(ExpectedStreamVersion.NoStream, false, []);
