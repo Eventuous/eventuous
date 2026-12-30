@@ -1,0 +1,51 @@
+/* Copyright (C) Eventuous HQ OÜ. All rights reserved
+   Licensed under the Apache License, Version 2.0. */
+
+:root {
+    color-scheme: light dark;
+    --paper: light-dark(#fff, #19212b);
+    --line: light-dark(#dce3eb, #334151);
+    --accent: light-dark(#006d65, #69dece);
+    font: 1rem/1.5 system-ui, sans-serif;
+    background: light-dark(#f6f8fa, #141b23);
+    color: light-dark(#182535, #edf3fa);
+}
+
+body, h1, h2 { margin: 0; }
+.masthead { background: var(--paper); border-bottom: 1px solid var(--line); }
+.bar, main { max-width: 92rem; margin: auto; padding: 1.5rem clamp(1rem, 3vw, 3rem); }
+.bar, h1, .connections, .connections button { display: flex; align-items: center; gap: 0.6rem; }
+.bar { padding-block: 1rem; justify-content: space-between; flex-wrap: wrap; gap: 1rem; }
+h1 { font-size: 1.375rem; letter-spacing: -0.04em; gap: 0.35rem; }
+h1 span { font-weight: 400; color: var(--accent); }
+.masthead svg { width: 2rem; fill: none; stroke: var(--accent); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.connections { font-size: 0.875rem; font-weight: 600; min-width: 0; }
+.connections button, .connections select {
+    background: var(--paper);
+    font: inherit;
+    color: inherit;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    height: 2.5rem;
+    padding: 0 0.75rem;
+    min-width: 0;
+    cursor: pointer;
+}
+
+.connections select { font-weight: 400; width: min(15rem, 28vw); }
+.connections button { color: var(--accent); white-space: nowrap; }
+.connections button:hover, .connections select:hover { border-color: var(--accent); }
+.connections button:disabled { opacity: 0.6; cursor: wait; }
+.connections svg { width: 1rem; stroke-width: 2; }
+.message { padding: 1.5rem; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
+.message h2 { font-size: 1.125rem; }
+.message code { color: var(--accent); }
+.message p:last-child { margin-bottom: 0; }
+#blazor-error-ui { position: fixed; inset: auto 0 0; padding: 1rem; background: var(--paper); border-top: 1px solid var(--line); }
+#blazor-error-ui a { color: var(--accent); }
+
+@media (max-width: 44rem) {
+    .connections { width: 100%; flex-wrap: wrap; }
+    .connections label { width: 100%; }
+    .connections select { flex: 1; }
+}

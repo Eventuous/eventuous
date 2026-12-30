@@ -44,7 +44,7 @@ app.UseSwagger(c => c.RouteTemplate = "openapi/{documentName}.json");
 app.UseSwaggerUI(c => c.SwaggerEndpoint("/openapi/v1.json", "Bookings v1"));
 app.MapControllers();
 app.UseOpenTelemetryPrometheusScrapingEndpoint();
-app.MapEventuousSpyglass();
+if (app.Environment.IsDevelopment()) app.MapEventuousSpyglass();
 app.MapHealthChecks("/health");
 
 app.MapGet(
@@ -76,7 +76,7 @@ var factory  = app.Services.GetRequiredService<ILoggerFactory>();
 var listener = new LoggingEventListener(factory, "OpenTelemetry");
 
 // The Aspire AppHost assigns URLs via ASPNETCORE_URLS; keep the fixed port for standalone runs
-if (Environment.GetEnvironmentVariable("ASPNETCORE_URLS") == null) app.Urls.Add("http://*:5051");
+if (Environment.GetEnvironmentVariable("ASPNETCORE_URLS") == null) app.Urls.Add("http://localhost:5051");
 
 try {
     app.Run();

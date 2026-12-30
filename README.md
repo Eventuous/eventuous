@@ -31,6 +31,8 @@ Documentation is available on [eventuous.dev](https://eventuous.dev).
 It might be not up to date as we are currently solidifying the codebase. 
 This work leads to many breaking changes, and the documentation will get updated when the codebase stabilises.
 
+[Spyglass Local](docs/spyglass-local.md) lets you inspect events, reconstructed state and changes in a development service. Try the [Bookings walkthrough](samples/kurrentdb/README.md#inspect-a-full-payment) with Aspire or the standalone .NET tool.
+
 ## Packages
 
 Stable versions, release candidates, and preview builds from the `dev` branch are all published to [NuGet](https://www.nuget.org/profiles/Eventuous).

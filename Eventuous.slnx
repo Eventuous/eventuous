@@ -181,10 +181,18 @@
     </Folder>
     <Folder Name="/Spyglass/src/">
         <Project Path="src/Spyglass/src/Eventuous.Spyglass/Eventuous.Spyglass.csproj" />
+        <Project Path="src/Spyglass/src/Eventuous.Spyglass.Aspire/Eventuous.Spyglass.Aspire.csproj" />
+        <Project Path="src/Spyglass/src/Eventuous.Spyglass.Client/Eventuous.Spyglass.Client.csproj" />
+        <Project Path="src/Spyglass/src/Eventuous.Spyglass.Components/Eventuous.Spyglass.Components.csproj" />
+        <Project Path="src/Spyglass/src/Eventuous.Spyglass.Local/Eventuous.Spyglass.Local.csproj" />
     </Folder>
     <Folder Name="/Spyglass/test/">
         <Project Path="src/Spyglass/test/Eventuous.Tests.Spyglass.Generators/Eventuous.Tests.Spyglass.Generators.csproj" />
         <Project Path="src/Spyglass/test/Eventuous.Tests.Spyglass/Eventuous.Tests.Spyglass.csproj" />
+        <Project Path="src/Spyglass/test/Eventuous.Tests.Spyglass.Aspire/Eventuous.Tests.Spyglass.Aspire.csproj" />
+        <Project Path="src/Spyglass/test/Eventuous.Tests.Spyglass.Client/Eventuous.Tests.Spyglass.Client.csproj" />
+        <Project Path="src/Spyglass/test/Eventuous.Tests.Spyglass.Components/Eventuous.Tests.Spyglass.Components.csproj" />
+        <Project Path="src/Spyglass/test/Eventuous.Tests.Spyglass.Local/Eventuous.Tests.Spyglass.Local.csproj" />
     </Folder>
     <Folder Name="/Testing/" />
     <Folder Name="/Testing/src/">

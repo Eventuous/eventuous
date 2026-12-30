@@ -42,6 +42,9 @@ jobs:
             src/Extensions/test/Eventuous.Tests.Extensions.AspNetCore/Eventuous.Tests.Extensions.AspNetCore.csproj
             src/Extensions/test/Eventuous.Tests.Extensions.AspNetCore.Analyzers/Eventuous.Tests.Extensions.AspNetCore.Analyzers.csproj
             src/Gateway/test/Eventuous.Tests.Gateway/Eventuous.Tests.Gateway.csproj
+            src/Spyglass/test/Eventuous.Tests.Spyglass.Aspire/Eventuous.Tests.Spyglass.Aspire.csproj
+            src/Spyglass/test/Eventuous.Tests.Spyglass.Client/Eventuous.Tests.Spyglass.Client.csproj
+            src/Spyglass/test/Eventuous.Tests.Spyglass.Components/Eventuous.Tests.Spyglass.Components.csproj
             src/Spyglass/test/Eventuous.Tests.Spyglass.Generators/Eventuous.Tests.Spyglass.Generators.csproj
             src/Sqlite/test/Eventuous.Tests.Sqlite/Eventuous.Tests.Sqlite.csproj
             src/SignalR/test/Eventuous.Tests.SignalR/Eventuous.Tests.SignalR.csproj
@@ -52,10 +55,12 @@ jobs:
             echo "::endgroup::"
           done
       -
-        # Uses the sample apps as fixtures, which are pinned to net10.0 for the Aspire AppHost
-        name: Run Spyglass tests
+        # The API fixture suite and the Local tool target net10.0 only
+        name: Run Spyglass API and Local tests
         if: matrix.dotnet-version == '10.0'
-        run: dotnet test src/Spyglass/test/Eventuous.Tests.Spyglass/Eventuous.Tests.Spyglass.csproj -c "Debug CI" -f net10.0
+        run: |
+          dotnet test src/Spyglass/test/Eventuous.Tests.Spyglass/Eventuous.Tests.Spyglass.csproj -c "Debug CI" -f net10.0
+          dotnet test src/Spyglass/test/Eventuous.Tests.Spyglass.Local/Eventuous.Tests.Spyglass.Local.csproj -c "Debug CI" -f net10.0
       -
         name: Upload Test Results
         if: always()

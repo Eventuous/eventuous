@@ -30,7 +30,7 @@ app.MapDiscoveredCommands<PaymentState>();
 
 app.UseSwaggerUI(c => c.SwaggerEndpoint("/openapi/v1.json", "Payments v1"));
 
-app.MapEventuousSpyglass();
+if (app.Environment.IsDevelopment()) app.MapEventuousSpyglass();
 app.MapHealthChecks("/health");
 
 app.Run();

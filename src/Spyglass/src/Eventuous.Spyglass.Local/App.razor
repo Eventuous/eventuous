@@ -1,0 +1,24 @@
+@* Copyright (C) Eventuous HQ OÜ. All rights reserved
+   Licensed under the Apache License, Version 2.0. *@
+@page "/"
+@using Microsoft.AspNetCore.Components.Web
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <base href="/" />
+    <title>Spyglass Local · Eventuous</title>
+    <link rel="stylesheet" href="@Assets["app.css"]" />
+    <link rel="stylesheet" href="@Assets["Eventuous.Spyglass.Local.styles.css"]" />
+    <ImportMap />
+</head>
+<body>
+    <Dashboard @rendermode="new InteractiveServerRenderMode(prerender: false)" />
+    <div id="blazor-error-ui" role="alert" hidden>
+        The inspector lost its connection. <a href="/">Reconnect</a>
+    </div>
+    <script src="@Assets["_framework/blazor.web.js"]"></script>
+</body>
+</html>

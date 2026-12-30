@@ -40,7 +40,7 @@ jobs:
           username: ${{ secrets.DOCKER_USER }}
           password: ${{ secrets.DOCKER_TOKEN }}
       -
-        # The Spyglass tests and KurrentDB sample only target net10.0, so it's the only framework all tests share
+        # Spyglass Local, the API tests and the KurrentDB sample only target net10.0, so it's the only framework all tests share
         name: Run tests
         run: dotnet test --framework net10.0
       -

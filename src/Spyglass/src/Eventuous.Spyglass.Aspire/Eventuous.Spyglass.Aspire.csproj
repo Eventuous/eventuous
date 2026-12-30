@@ -1,8 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup>
         <Description>Aspire hosting integration for the Spyglass Local event sourcing inspector.</Description>
+        <PackageReadmeFile>README.md</PackageReadmeFile>
     </PropertyGroup>
     <ItemGroup>
+        <None Include="README.md" Pack="true" PackagePath="\"/>
         <PackageReference Include="Aspire.Hosting"/>
         <!-- Pin the patched version used by the Bookings AppHost (GHSA-r5w3-c3gf-w53h) -->
         <PackageReference Include="YamlDotNet"/>
