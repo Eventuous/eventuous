@@ -1,6 +1,8 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
+using System.Collections.Frozen;
+
 namespace Eventuous;
 
 /// <summary>
@@ -151,16 +153,28 @@ public sealed class LogicalStoreBuilder {
     /// <typeparam name="TState">State type</typeparam>
     /// <exception cref="PersistenceConfigurationException">Thrown if the state is already declared in the same store,
     /// or if the catalog is already created</exception>
-    public LogicalStoreBuilder State<TState>(EventMap events) where TState : State<TState>, new() {
-        ArgumentNullException.ThrowIfNull(events);
+    public LogicalStoreBuilder State<TState>(EventMap events) where TState : State<TState>, new() => State<TState>(events, _ => { });
 
-        AddState<TState>(null, events);
+    /// <summary>
+    /// Declares the event map of a state that keeps its existing stream names, and how the state is loaded.
+    /// </summary>
+    /// <param name="events">Event map</param>
+    /// <param name="configure">Function that declares the rules of the state</param>
+    /// <typeparam name="TState">State type</typeparam>
+    /// <exception cref="PersistenceConfigurationException">Thrown if the state is already declared in the same store, if a rule is invalid,
+    /// or if the catalog is already created</exception>
+    public LogicalStoreBuilder State<TState>(EventMap events, Action<StateBuilder<TState>> configure) where TState : State<TState>, new() {
+        ArgumentNullException.ThrowIfNull(events);
+        ArgumentNullException.ThrowIfNull(configure);
+
+        var state = AddState<TState>(null, events);
         _maps.Add(events);
+        configure(state);
 
         return this;
     }
 
-    internal void AddState<TState>(Type? idType, EventMap events) where TState : State<TState>, new() {
+    internal StateBuilder<TState> AddState<TState>(Type? idType, EventMap events) where TState : State<TState>, new() {
         _catalog.EnsureNotFrozen();
 
         var stateType = typeof(TState);
@@ -171,11 +185,13 @@ public sealed class LogicalStoreBuilder {
             );
         }
 
-        var state = new DeclaredState(new(stateType, idType, events), new TState().GetRegisteredEventTypes());
+        var state = new DeclaredState(new(stateType, idType, [], events), [], new TState().GetRegisteredEventTypes());
 
         if (!_states.TryAdd(stateType, state)) {
             throw new PersistenceConfigurationException($"{stateType.FullName} is already declared in {DisplayName}");
         }
+
+        return new(_catalog, state.ReplayFrom, state.HandledEventTypes);
     }
 
     /// <summary>
@@ -197,11 +213,11 @@ public sealed class LogicalStoreBuilder {
     }
 
     internal StoreEntry Build(ITypeMapper typeMapper) {
-        foreach (var (profile, handledEventTypes) in _states.Values) {
+        foreach (var (profile, _, handledEventTypes) in _states.Values) {
             foreach (var eventType in handledEventTypes) EnsureCanHandle(profile, eventType, typeMapper);
         }
 
-        return new(Key, _streams.Values, _states.Values.Select(x => x.Profile));
+        return new(Key, _streams.Values, _states.Values.Select(x => x.Profile with { ReplayFrom = x.ReplayFrom.ToFrozenSet() }));
     }
 
     static void EnsureCanHandle(StateProfile profile, Type eventType, ITypeMapper typeMapper) {
@@ -235,7 +251,8 @@ public sealed class LogicalStoreBuilder {
         return null;
     }
 
-    readonly record struct DeclaredState(StateProfile Profile, ICollection<Type> HandledEventTypes);
+    // The rules can be added until the catalog is created, so the profile gets them only then
+    readonly record struct DeclaredState(StateProfile Profile, HashSet<Type> ReplayFrom, ICollection<Type> HandledEventTypes);
 }
 
 /// <summary>
@@ -258,8 +275,19 @@ public sealed class StreamBuilder<TId> where TId : Id {
     /// <typeparam name="TState">State type</typeparam>
     /// <exception cref="PersistenceConfigurationException">Thrown if the state has another ID type, if it is already declared
     /// in the same store, or if the catalog is already created</exception>
-    public StreamBuilder<TId> For<TState>() where TState : State<TState>, new() {
-        _store.AddState<TState>(typeof(TId), _events);
+    public StreamBuilder<TId> For<TState>() where TState : State<TState>, new() => For<TState>(_ => { });
+
+    /// <summary>
+    /// Declares a state and how it's loaded from the stream.
+    /// </summary>
+    /// <param name="configure">Function that declares the rules of the state</param>
+    /// <typeparam name="TState">State type</typeparam>
+    /// <exception cref="PersistenceConfigurationException">Thrown if the state has another ID type, if it is already declared
+    /// in the same store, if a rule is invalid, or if the catalog is already created</exception>
+    public StreamBuilder<TId> For<TState>(Action<StateBuilder<TState>> configure) where TState : State<TState>, new() {
+        ArgumentNullException.ThrowIfNull(configure);
+
+        configure(_store.AddState<TState>(typeof(TId), _events));
 
         return this;
     }

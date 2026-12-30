@@ -34,6 +34,15 @@ public class ReadEvents(IntegrationFixture fixture) {
     }
 
     [Test]
+    public async Task ShouldNotSupportReadingBackwards(CancellationToken cancellationToken) {
+        var exception = await Should.ThrowAsync<NotSupportedException>(
+            () => fixture.EventReader.ReadEventsBackwards(GetStreamName(), StreamReadPosition.End, 100, true, cancellationToken)
+        );
+
+        exception.Message.ShouldContain("backwards");
+    }
+
+    [Test]
     public async Task ShouldReadTail(CancellationToken cancellationToken) {
         // ReSharper disable once CoVariantArrayConversion
         var streamName = GetStreamName();

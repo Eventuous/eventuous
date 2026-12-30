@@ -116,6 +116,10 @@ public static class AggregatePersistenceExtensions {
         /// <summary>
         /// Loads aggregate from event store
         /// </summary>
+        /// <remarks>
+        /// If the state is declared with replay points, reading stops at the newest one. <see cref="Aggregate{T}.Original"/> events then start with that event,
+        /// so use the state to find out what happened earlier, or <c>LoadFullHistory</c> to get all the events.
+        /// </remarks>
         /// <param name="streamName">Name of the aggregate stream</param>
         /// <param name="failIfNotFound">Either fail if the stream is not found, default is false</param>
         /// <param name="factoryRegistry">Optional: aggregate factory registry. Default instance will be used if the argument isn't provided.</param>
@@ -142,6 +146,10 @@ public static class AggregatePersistenceExtensions {
         /// <summary>
         /// Loads aggregate from event store
         /// </summary>
+        /// <remarks>
+        /// If the state is declared with replay points, reading stops at the newest one. <see cref="Aggregate{T}.Original"/> events then start with that event,
+        /// so use the state to find out what happened earlier, or <c>LoadFullHistory</c> to get all the events.
+        /// </remarks>
         /// <param name="aggregateId">Aggregate identity</param>
         /// <param name="streamNameMap">Optional: stream name map. Default instance is used when argument isn't provided.</param>
         /// <param name="failIfNotFound">Either fail if the stream is not found, default is false</param>
@@ -220,7 +228,7 @@ public static class AggregatePersistenceExtensions {
         var aggregate = (factoryRegistry ?? AggregateFactoryRegistry.Instance).CreateInstance<TAggregate, TState>();
 
         try {
-            var (version, events) = await TypedPersistence.Load(eventReader, target, failIfNotFound, cancellationToken).NoContext();
+            var (version, _, events) = await TypedPersistence.Load(eventReader, target, failIfNotFound, cancellationToken).NoContext();
             if (events.Length == 0) return aggregate;
             aggregate.Load(version.Value, events);
         } catch (StreamNotFound) when (!failIfNotFound) {

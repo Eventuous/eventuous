@@ -18,6 +18,11 @@ public record FoldedEventStream<T> where T : State<T>, new() {
 
     public StreamName            StreamName    { get; }
     public ExpectedStreamVersion StreamVersion { get; }
-    public object[]              Events        { get; }
-    public T                     State         { get; init; }
+
+    /// <summary>
+    /// Events the state was built from. If the state is declared with replay points, these can be only the events from the newest one on.
+    /// </summary>
+    public object[] Events { get; }
+
+    public T State { get; init; }
 }

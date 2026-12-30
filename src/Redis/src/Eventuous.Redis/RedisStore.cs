@@ -92,8 +92,12 @@ public class RedisStore : IEventReader, IEventWriter {
         foreach (var evt in events) yield return evt;
     }
 
+    /// <summary>
+    /// Not supported by this store.
+    /// </summary>
+    /// <exception cref="NotSupportedException">Always thrown</exception>
     public IAsyncEnumerable<StreamEvent> ReadEventsBackwards(StreamName stream, StreamReadPosition start, int count, CancellationToken cancellationToken)
-        => throw new NotImplementedException();
+        => throw new NotSupportedException("Redis store cannot read streams backwards, so it cannot load states declared with replay rules");
 
     const int ValidationPageSize = 1000;
 

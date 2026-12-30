@@ -232,7 +232,7 @@ public partial class KurrentDBEventStore : IEventStore {
     /// <inheritdoc/>
     public IAsyncEnumerable<StreamEvent> ReadEventsBackwards(StreamName stream, StreamReadPosition start, int count, CancellationToken cancellationToken = default)
         => EnumerateStream(
-            (from, remaining) => _client.ReadStreamAsync(Direction.Backwards, stream, from ?? start.AsStreamPosition(), remaining, resolveLinkTos: true, cancellationToken: cancellationToken),
+            (from, remaining) => _client.ReadStreamAsync(Direction.Backwards, stream, from ?? start.AsStreamPosition(), remaining, cancellationToken: cancellationToken),
             forwards: false,
             stream,
             count,

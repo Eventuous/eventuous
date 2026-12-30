@@ -6,7 +6,8 @@ namespace Eventuous;
 [PublicAPI]
 public abstract class Aggregate<T> where T : State<T>, new() {
     /// <summary>
-    /// The collection of previously persisted events
+    /// The collection of previously persisted events. If the state is declared with replay points,
+    /// these can be only the events from the newest one on, so business rules should use the state instead.
     /// </summary>
     public object[] Original { get; protected set; } = [];
 
@@ -16,7 +17,7 @@ public abstract class Aggregate<T> where T : State<T>, new() {
     public IReadOnlyCollection<object> Changes => _changesView ??= _changes.AsReadOnly();
 
     /// <summary>
-    /// A collection with all the aggregate events, previously persisted and new
+    /// A collection with all the loaded and new events of the aggregate, see <see cref="Original"/>
     /// </summary>
     public IEnumerable<object> Current => Original.Concat(_changes);
 

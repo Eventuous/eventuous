@@ -30,12 +30,12 @@ public sealed partial class EventUsageAnalyzer {
     static void RegisterStreamHelperCheck(CompilationStartAnalysisContext context, KnownTypeSymbols knownTypes) {
         // StreamName CommandService<TState>.GetStream(string)
         var helper = FindMethod(knownTypes.FunctionalCommandService, "GetStream", 1);
-        // StreamBuilder<TId> StreamBuilder<TId>.For<TState>()
-        var declaration = FindMethod(knownTypes.StreamBuilder, "For", 0);
+        // All overloads of StreamBuilder<TId> StreamBuilder<TId>.For<TState>(...)
+        IMethodSymbol[] declarations = [.. knownTypes.StreamBuilder?.GetMembers("For").OfType<IMethodSymbol>() ?? []];
 
-        if (helper == null || declaration == null) return;
+        if (helper == null || declarations.Length == 0) return;
 
-        var calls = new StreamHelperCalls(helper, declaration);
+        var calls = new StreamHelperCalls(helper, declarations);
 
         context.RegisterOperationAction(calls.Analyze, OperationKind.Invocation);
         context.RegisterCompilationEndAction(calls.Report);
@@ -48,7 +48,7 @@ public sealed partial class EventUsageAnalyzer {
     /// Calls of the stream name helper and states declared in streams in one compilation.
     /// Collected concurrently, and matched when the compilation ends.
     /// </summary>
-    sealed class StreamHelperCalls(IMethodSymbol helper, IMethodSymbol declaration) {
+    sealed class StreamHelperCalls(IMethodSymbol helper, IMethodSymbol[] declarations) {
         readonly ConcurrentDictionary<ITypeSymbol, bool>               _declaredStates = new(SymbolEqualityComparer.Default);
         readonly ConcurrentBag<(ITypeSymbol State, Location Location)> _calls          = [];
 
@@ -56,7 +56,7 @@ public sealed partial class EventUsageAnalyzer {
             var call   = (IInvocationOperation)ctx.Operation;
             var method = call.TargetMethod;
 
-            if (Is(method, declaration)) {
+            if (declarations.Any(x => Is(method, x))) {
                 _declaredStates.TryAdd(method.TypeArguments[0], true);
             }
             else if (Is(method, helper) && !IsPartOfExplicitName(call)) {

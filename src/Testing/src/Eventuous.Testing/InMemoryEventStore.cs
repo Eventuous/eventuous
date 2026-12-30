@@ -123,10 +123,10 @@ class InMemoryStream(StreamName name) {
     }
 
     public IEnumerable<StreamEvent> GetEventsBackwards(StreamReadPosition from, int count) {
-        var position = (int)from.Value;
+        var last = _events.FindLastIndex(x => x.Position <= from.Value);
 
-        while (count-- > 0) {
-            yield return _events[position--].Event;
+        for (var i = last; i >= 0 && last - i < count; i--) {
+            yield return _events[i].Event;
         }
     }
 

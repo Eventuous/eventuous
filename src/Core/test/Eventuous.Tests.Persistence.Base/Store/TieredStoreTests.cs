@@ -6,7 +6,9 @@ using JetBrains.Annotations;
 namespace Eventuous.Tests.Persistence.Base.Store;
 
 public abstract class TieredStoreTestsBase<TContainer> where TContainer : DockerContainer {
-    protected async Task Should_load_hot_and_archive() {
+    [Test]
+    [Category("Store")]
+    public async Task Should_load_hot_and_archive() {
         const int count = 100;
 
         var (combined, stream, testEvents) = await SeedTieredStream(count, truncateHotAt: 50);
@@ -20,7 +22,9 @@ public abstract class TieredStoreTestsBase<TContainer> where TContainer : Docker
         await Assert.That(loaded.Skip(50).Select(x => x.FromArchive)).DoesNotContain(true);
     }
 
-    protected async Task Should_read_bounded_count_across_tier_boundary() {
+    [Test]
+    [Category("Store")]
+    public async Task Should_read_bounded_count_across_tier_boundary() {
         const int count = 100;
 
         var (combined, stream, testEvents) = await SeedTieredStream(count, truncateHotAt: 50);
@@ -40,7 +44,9 @@ public abstract class TieredStoreTestsBase<TContainer> where TContainer : Docker
         await Assert.That(loaded.Select(x => (TestEventForTiers)x.Payload!)).IsEquivalentTo(testEvents);
     }
 
-    protected async Task Should_return_empty_reading_past_end() {
+    [Test]
+    [Category("Store")]
+    public async Task Should_return_empty_reading_past_end() {
         const int count = 10;
 
         var (tieredReader, stream, _) = await SeedTieredStream(count);
@@ -50,7 +56,9 @@ public abstract class TieredStoreTestsBase<TContainer> where TContainer : Docker
         await Assert.That(loaded).IsEmpty();
     }
 
-    protected async Task Should_read_stream_to_end_with_exact_page_multiple() {
+    [Test]
+    [Category("Store")]
+    public async Task Should_read_stream_to_end_with_exact_page_multiple() {
         const int count = 100;
 
         var (tieredReader, stream, testEvents) = await SeedTieredStream(count);
@@ -66,7 +74,9 @@ public abstract class TieredStoreTestsBase<TContainer> where TContainer : Docker
         await Assert.That(actual).IsEquivalentTo(testEvents);
     }
 
-    protected async Task Should_read_backwards_more_than_available() {
+    [Test]
+    [Category("Store")]
+    public async Task Should_read_backwards_more_than_available() {
         const int count = 10;
 
         var (combined, stream, testEvents) = await SeedTieredStream(count);
