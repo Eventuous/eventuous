@@ -136,13 +136,15 @@ public class KubernetesLeaseProvider : ILeaseProvider {
         if (lease.Spec is not { HolderIdentity: { } holder, RenewTime: { } renewTime, LeaseDurationSeconds: { } durationSeconds })
             return false;
 
-        var observation = new LeaseObservation(lease.Metadata?.ResourceVersion, holder, renewTime, _timeProvider.GetTimestamp());
+        var observation = new LeaseObservation(holder, renewTime, durationSeconds, _timeProvider.GetTimestamp());
         var current = _observations.AddOrUpdate(
             leaseName,
             observation,
-            (_, existing) => existing.ResourceVersion == observation.ResourceVersion &&
-                             existing.HolderIdentity == observation.HolderIdentity &&
-                             existing.RenewTime == observation.RenewTime
+            // Metadata-only ResourceVersion changes are not renewals. The V1Lease resource version
+            // still protects the replacement CAS.
+            (_, existing) => existing.HolderIdentity == observation.HolderIdentity &&
+                             existing.RenewTime == observation.RenewTime &&
+                             existing.LeaseDurationSeconds == observation.LeaseDurationSeconds
                 ? existing
                 : observation
         );
@@ -152,5 +154,5 @@ public class KubernetesLeaseProvider : ILeaseProvider {
                _timeProvider.GetElapsedTime(current.FirstObservedAt) >= TimeSpan.FromSeconds(durationSeconds);
     }
 
-    sealed record LeaseObservation(string? ResourceVersion, string HolderIdentity, DateTime RenewTime, long FirstObservedAt);
+    sealed record LeaseObservation(string HolderIdentity, DateTime RenewTime, int LeaseDurationSeconds, long FirstObservedAt);
 }

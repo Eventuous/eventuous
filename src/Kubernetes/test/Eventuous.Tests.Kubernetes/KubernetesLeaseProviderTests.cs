@@ -135,6 +135,42 @@ public class KubernetesLeaseProviderTests(K3sFixture fixture) {
     }
 
     [Test]
+    public async Task Metadata_updates_do_not_count_as_lease_renewal() {
+        var holder  = NewProvider();
+        var time    = new FakeTimeProvider();
+        var standby = NewProvider(time);
+        var id      = Guid.NewGuid().ToString("N");
+
+        var held = await holder.TryAcquire(id, TimeSpan.FromSeconds(15), CancellationToken.None);
+        await Assert.That(held).IsNotNull();
+
+        var firstObservation = await standby.TryAcquire(id, TimeSpan.FromSeconds(15), CancellationToken.None);
+        await Assert.That(firstObservation).IsNull();
+
+        time.Advance(TimeSpan.FromSeconds(10));
+        await UpdateMetadata("first");
+
+        var afterFirstUpdate = await standby.TryAcquire(id, TimeSpan.FromSeconds(15), CancellationToken.None);
+        await Assert.That(afterFirstUpdate).IsNull();
+
+        time.Advance(TimeSpan.FromSeconds(10));
+        await UpdateMetadata("second");
+
+        // Twenty seconds have elapsed; metadata-only updates must not restart the expiry observation.
+        var takenOver = await standby.TryAcquire(id, TimeSpan.FromSeconds(15), CancellationToken.None);
+        await Assert.That(takenOver).IsNotNull();
+
+        async Task UpdateMetadata(string value) {
+            var doc = await ReadLease(id);
+            var resourceVersion = doc!.Metadata.ResourceVersion;
+            doc.Metadata.Annotations = new Dictionary<string, string> { ["eventuous.tests/update"] = value };
+
+            var updated = await fixture.Client.CoordinationV1.ReplaceNamespacedLeaseAsync(doc, id, Namespace, cancellationToken: CancellationToken.None);
+            await Assert.That(updated.Metadata.ResourceVersion).IsNotEqualTo(resourceVersion);
+        }
+    }
+
+    [Test]
     public async Task Renewal_resets_the_standby_expiry_observation() {
         var holder  = NewProvider();
         var time    = new FakeTimeProvider();
