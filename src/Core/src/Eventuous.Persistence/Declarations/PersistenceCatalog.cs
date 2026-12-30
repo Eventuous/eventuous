@@ -117,5 +117,6 @@ sealed class StoreEntry(string? key, IEnumerable<StreamDescription> streams, IEn
 
 /// <summary>
 /// Persistence rules of a state in one store. The ID type is null when the state is declared without a stream.
+/// Without any types to replay from, the state is loaded by replaying the whole stream.
 /// </summary>
-sealed record StateProfile(Type StateType, Type? IdType, EventMap Events);
+sealed record StateProfile(Type StateType, Type? IdType, FrozenSet<Type> ReplayFrom, EventMap Events);

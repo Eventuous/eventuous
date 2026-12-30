@@ -199,10 +199,51 @@ public class PersistenceCatalogTests {
         var entry = catalog.GetEntry(null)!;
 
         await Assert.That(entry.Key).IsNull();
-        await Assert.That(entry.GetProfile(typeof(AccountState))).IsEqualTo(new StateProfile(typeof(AccountState), typeof(AccountId), Map));
-        await Assert.That(entry.GetProfile(typeof(FraudDetectionState))).IsEqualTo(new StateProfile(typeof(FraudDetectionState), null, Map));
+        await Assert.That(entry.GetProfile(typeof(AccountState))).IsEqualTo(new StateProfile(typeof(AccountState), typeof(AccountId), [], Map));
+        await Assert.That(entry.GetProfile(typeof(FraudDetectionState))).IsEqualTo(new StateProfile(typeof(FraudDetectionState), null, [], Map));
         await Assert.That(entry.GetProfile(typeof(OtherIdState))).IsNull();
         await Assert.That(entry.GetStream(typeof(OtherId))).IsNull();
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ShouldKeepReplayPoints(bool withStream) {
+        var catalog = Create(c => {
+                if (withStream) c.Store().Stream<AccountId>("Account", Map, s => s.For<AccountState>(Configure).For<FraudDetectionState>());
+                else c.Store().State<AccountState>(Map, Configure).State<FraudDetectionState>(Map);
+            }
+        );
+
+        var entry = catalog.GetEntry(null)!;
+
+        await Assert.That(entry.GetProfile(typeof(AccountState))!.ReplayFrom).IsEquivalentTo([typeof(PeriodOpened), typeof(BalanceBroughtForward)]);
+        await Assert.That(entry.GetProfile(typeof(FraudDetectionState))!.ReplayFrom).IsEmpty();
+
+        return;
+
+        // Repeating a replay point has no effect
+        static void Configure(StateBuilder<AccountState> state)
+            => state.ReplayFrom<PeriodOpened>().ReplayFrom<BalanceBroughtForward>().ReplayFrom<PeriodOpened>();
+    }
+
+    [Test]
+    public async Task ShouldRejectReplayPointWithoutHandler() {
+        var exception = await AssertRejected(
+            c => c.Store().Stream<AccountId>("Account", Map, s => s.For<FraudDetectionState>(state => state.ReplayFrom<PeriodOpened>()))
+        );
+
+        await Assert.That(exception.Message).Contains(nameof(FraudDetectionState));
+        await Assert.That(exception.Message).Contains(nameof(PeriodOpened));
+    }
+
+    [Test]
+    public async Task ShouldRejectRulesAfterCatalogIsCreated() {
+        StateBuilder<AccountState>? builder = null;
+
+        Create(c => c.Store().State<AccountState>(Map, state => builder = state));
+
+        await Assert.That(() => builder!.ReplayFrom<PeriodOpened>()).Throws<PersistenceConfigurationException>();
     }
 
     [Test]
