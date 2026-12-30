@@ -148,6 +148,9 @@ append**. Either everything is stored or nothing is.
 * If the function fails, returns null or a derived type, or the conversion fails, the business events are stored without the
   snapshot and an error is logged. A broken snapshot must not block commands. The store serializes events as part of the
   append, so a snapshot that cannot be serialized or is too large fails the whole append.
+* If the state has an identity (`State<T, TId>`) but no ID, because its stream is addressed by name, the function isn't called.
+  It's handled as a failed function: an error is logged and only the events are stored. Otherwise a snapshot could be stored
+  with an empty ID, and the state might not be able to load it.
 * A declared state that emits a snapshot type of the same store, before or after conversion, is rejected before anything is
   written, with the same exception as for a changed payload.
 

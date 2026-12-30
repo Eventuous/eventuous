@@ -26,7 +26,7 @@
 ## Review Focus
 
 - The rule is added to a state that already has long streams: the first command that stores events also stores a snapshot, and the next load reads only from there (Task 4).
-- The snapshot function uses `state.Id`: it's set in both kinds of services and in `StoreAggregate` (Task 4).
+- The snapshot function uses `state.Id`: it's set in both kinds of services and in `StoreAggregate` when the state is used by ID. By stream name, no snapshot is stored (Task 4).
 - The rule is removed again, but the state still handles the snapshot type: the marked events are skipped and the state is still right (Task 3).
 - An amendment gives all events the same `Metadata` instance, with a copied mark: every event loses the mark, and the caller's dictionary isn't changed (Task 5).
 - The newest snapshot cannot be converted, but an older one can: the state is loaded from the older one, and all the events in between are counted for the next snapshot (Task 3).

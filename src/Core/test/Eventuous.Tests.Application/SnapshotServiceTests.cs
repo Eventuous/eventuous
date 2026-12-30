@@ -199,24 +199,53 @@ public class SnapshotServiceTests {
     [Arguments(ServiceType.Aggregate)]
     [Arguments(ServiceType.Functional)]
     public async Task ShouldGiveIdToSnapshotFunction(ServiceType type, CancellationToken cancellationToken) {
-        var map = EventMap.Create(m => m.Map<Touched>("touched").Map<TouchedSnapshot>("touched-snapshot"));
-
-        var store = _raw.WithPersistence(
-            PersistenceCatalog.Create(
-                c => c.Store().Stream<AccountId>("Account", map, s => s.For<TouchedState>(
-                        state => state.Snapshot<TouchedSnapshot>(x => new(x.Id.Value)).Every(1).InSameStream()
-                    )
-                ),
-                new TypeMapper()
-            )
-        );
+        var store = CreateTouchedStore();
 
         await Handle(CreateService<TouchedState>(type, store, new()), cancellationToken, new Touched());
         // The first one is a new stream, the second one is loaded
         await Handle(CreateService<TouchedState>(type, store, new()), cancellationToken, new Touched());
 
-        var snapshot = new Marked(new TouchedSnapshot("42"));
+        var snapshot = new Marked(new TouchedSnapshot(new("42")));
         await AssertStored(cancellationToken, new Touched(), snapshot, new Touched(), snapshot);
+    }
+
+    [Test]
+    [Arguments(ServiceType.Aggregate)]
+    [Arguments(ServiceType.Functional)]
+    public async Task ShouldGiveIdToSnapshotFunctionForNewStream(ServiceType type, CancellationToken cancellationToken) {
+        var service = CreateService<TouchedState>(type, CreateTouchedStore(), new() { ExpectedState = ExpectedState.New });
+
+        await Handle(service, cancellationToken, new Touched());
+
+        await AssertStored(cancellationToken, new Touched(), new Marked(new TouchedSnapshot(new("42"))));
+    }
+
+    [Test]
+    public async Task ShouldNotStoreSnapshotWithoutId(CancellationToken cancellationToken) {
+        // Other tests can write to the same event source
+        var id     = "without-id";
+        var stream = new StreamName($"Account-{id}");
+        var errors = new ConcurrentQueue<string>();
+
+        using var listener = new TestEventListener(
+            evt => {
+                if (evt.EventName == "UnableToCreateSnapshot" && evt.Payload!.Contains(stream.ToString())) errors.Enqueue(string.Join(" ", evt.Payload));
+            },
+            "eventuous.persistence"
+        );
+
+        var store   = CreateTouchedStore();
+        var service = CreateService<TouchedState>(ServiceType.Functional, store, new() { UseStreamName = true });
+        (await service.Handle(new Execute(id, [new Touched()]), cancellationToken)).ThrowIfError();
+
+        var loaded = await store.LoadAggregate<Account<TouchedState>, TouchedState>(stream, cancellationToken: cancellationToken);
+        loaded.Emit(new Touched());
+        await store.StoreAggregate<Account<TouchedState>, TouchedState>(stream, loaded, cancellationToken: cancellationToken);
+
+        var stored = await _raw.ReadStream(stream, StreamReadPosition.Start, cancellationToken: cancellationToken);
+        await Assert.That(stored.Select(x => x.Payload!).SequenceEqual([new Touched(), new Touched()])).IsTrue();
+        await Assert.That(errors.Count).IsEqualTo(2);
+        await Assert.That(errors.All(x => x.Contains("has no ID"))).IsTrue();
     }
 
     [Test]
@@ -423,6 +452,18 @@ public class SnapshotServiceTests {
             new TypeMapper()
         );
 
+    IEventStore CreateTouchedStore()
+        => _raw.WithPersistence(
+            PersistenceCatalog.Create(
+                c => c.Store().Stream<AccountId>(
+                    "Account",
+                    EventMap.Create(m => m.Map<Touched>("touched").Map<TouchedSnapshot>("touched-snapshot")),
+                    s => s.For<TouchedState>(state => state.Snapshot<TouchedSnapshot>(x => new(x.Id)).Every(1).InSameStream())
+                ),
+                new TypeMapper()
+            )
+        );
+
     ICommandService<AccountState> CreateService(ServiceType type, Options? options = null)
         => CreateService<AccountState>(type, _raw.WithPersistence(CreateCatalog()), options ?? new());
 
@@ -472,7 +513,7 @@ public class SnapshotServiceTests {
 
     record Touched;
 
-    record TouchedSnapshot(string AccountId);
+    record TouchedSnapshot(AccountId AccountId);
 
     record TouchedState : State<TouchedState, AccountId> {
         public TouchedState() => On<TouchedSnapshot>((s, _) => s);

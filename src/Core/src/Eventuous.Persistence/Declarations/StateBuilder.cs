@@ -54,6 +54,8 @@ public sealed class StateBuilder<TState> where TState : State<TState>, new() {
     /// of the stream can be wrong.</para>
     /// <para>To change what a snapshot contains or means, map it to a new stored contract, and keep the old one registered. Old snapshots
     /// are then skipped, or converted if the event map has a rule to read them.</para>
+    /// <para>A state with an identity must be used by ID, for example, with <c>GetId</c> in a command service. If its stream is addressed
+    /// by name, the state has no ID, so the error is logged and no snapshot is stored.</para>
     /// </remarks>
     /// <example>
     /// <code>
@@ -85,9 +87,17 @@ public sealed class StateBuilder<TState> where TState : State<TState>, new() {
 
         if (_rules.ReplayFrom.Contains(typeof(TEvent))) throw UsedTwice(typeof(TEvent));
 
-        _rules.Snapshot = new(typeof(TEvent), state => create((TState)state));
+        _rules.Snapshot = new(typeof(TEvent), state => Create((TState)state));
 
         return new(_catalog, this, _rules.Snapshot);
+
+        // A snapshot with an empty ID could make the stream impossible to load
+        TEvent Create(TState state)
+            => state.HasRequiredId
+                ? create(state)
+                : throw new InvalidOperationException(
+                    $"{typeof(TState).FullName} has no ID, because the stream is addressed by name. Load and store the state by ID, or use a state without an identity"
+                );
     }
 
     void EnsureHandled(Type eventType) {
