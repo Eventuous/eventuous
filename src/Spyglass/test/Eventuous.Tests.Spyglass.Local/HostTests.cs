@@ -4,8 +4,10 @@
 using System.Net;
 using System.Net.Http.Json;
 using Eventuous.Spyglass.Client;
+using Eventuous.Spyglass.Components;
 using Eventuous.Spyglass.Local;
 using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -13,6 +15,20 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Eventuous.Tests.Spyglass.Local;
 
 public class HostTests {
+    [Test]
+    public async Task Accepts_only_local_hosts_by_default(CancellationToken cancellationToken) {
+        await using var factory = new WebApplicationFactory<Dashboard>();
+        using var client = factory.CreateClient();
+
+        foreach (var host in new[] { "localhost", "127.0.0.1", "[::1]" }) {
+            using var response = await client.GetAsync($"http://{host}:5177/", cancellationToken);
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        }
+
+        using var foreign = await client.GetAsync("http://untrusted.example:5177/", cancellationToken);
+        await Assert.That(foreign.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+    }
+
     [Test]
     public async Task Each_selection_retains_its_own_registry_and_key_after_switching_and_refreshing(CancellationToken cancellationToken) {
         var services = Read(new() {
@@ -62,6 +78,25 @@ public class HostTests {
         await Assert.That(calls[^2].Path).IsEqualTo($"/payments/spyglass/load/{payment}/pay%2042?version=0");
         await Assert.That(calls[^1].Path).IsEqualTo($"/bookings/spyglass/load/{booking}/guest?version=-1");
         await Assert.That(calls.All(call => call.Key == (call.Path.StartsWith("/bookings/") ? "first-key" : null))).IsTrue();
+    }
+
+    [Test]
+    [Arguments(HttpStatusCode.NotFound, "Refresh types")]
+    [Arguments(HttpStatusCode.Unauthorized, "access key")]
+    public async Task Reports_recovery_steps_when_a_discovered_service_changes(HttpStatusCode status, string hint, CancellationToken cancellationToken) {
+        var service = new ServiceEndpoint("Bookings", new("http://localhost"), "private-key");
+        var entry   = new SpyglassEntry(Guid.NewGuid(), "BookingState", [], [], "Booking");
+        using var http = new HttpClient(new Handler(request => request.RequestUri!.AbsolutePath switch {
+            "/spyglass/ping"       => Json("v1.0"),
+            "/spyglass/aggregates" => Json(new[] { entry }),
+            _                      => new(status) { Content = new StringContent("private response") },
+        }));
+
+        var session = await service.ConnectAsync(http, cancellationToken);
+        var error   = await Assert.That(() => session.Load(entry.Id, "booking-42", -1, cancellationToken)!).Throws<InspectorLoadException>();
+
+        await Assert.That(error!.Message).Contains(hint);
+        await Assert.That(error.Message).DoesNotContain("private");
     }
 
     [Test]

@@ -5332,59 +5332,6 @@
      "kind": "fail",
      "level": "note",
      "message": {
-      "text": "Constant 'BaseNamespace' can be made private"
-     },
-     "locations": [
-      {
-       "physicalLocation": {
-        "artifactLocation": {
-         "uri": "src/Experimental/gen/Eventuous.Spyglass.Generators/Constants.cs",
-         "uriBaseId": "solutionDir"
-        },
-        "region": {
-         "startLine": 7,
-         "startColumn": 5,
-         "endLine": 7,
-         "endColumn": 11,
-         "charOffset": 186,
-         "charLength": 6,
-         "snippet": {
-          "text": "public"
-         }
-        },
-        "contextRegion": {
-         "startLine": 6,
-         "startColumn": 1,
-         "endLine": 8,
-         "endColumn": 73,
-         "charOffset": 148,
-         "charLength": 159,
-         "snippet": {
-          "text": "internal static class Constants {\n    public const string BaseNamespace = \"Eventuous\";\n    public const string AggregateFqn  = $\"{BaseNamespace}.Aggregate<T>\";"
-         }
-        }
-       }
-      }
-     ],
-     "partialFingerprints": {
-      "equalIndicator/v2": "595f04fb889f719c",
-      "primaryLocationLineHash": "f2aa7f6e39201535:1",
-      "contextRegionHash/v1": "216350D8676A2D46B79289AFA03AFFE970C9C9269E353AA2115F7A6C4CBE96A4",
-      "equalIndicator/v1": "311428868d5c3c56536efdab4bd3fbc8fc7b5b45913e4e1955c626fb18d2e288"
-     },
-     "properties": {
-      "qodanaSeverity": "Moderate",
-      "tags": [
-       "C#",
-       ".NETStandard 2.0"
-      ]
-     }
-    },
-    {
-     "ruleId": "MemberCanBePrivate.Global",
-     "kind": "fail",
-     "level": "note",
-     "message": {
       "text": "Constant 'BookRoute' can be made private"
      },
      "locations": [

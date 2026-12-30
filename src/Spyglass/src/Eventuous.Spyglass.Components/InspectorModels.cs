@@ -19,3 +19,7 @@ public record InspectorSnapshot(JsonElement State, IReadOnlyList<InspectorEvent>
 /// <summary>Load by service-local type and entity ID. Versions start at zero. Use -1 for the latest state.</summary>
 [PublicAPI]
 public delegate Task<InspectorSnapshot> InspectorLoad(Guid typeId, string entityId, int version, CancellationToken cancellationToken);
+
+/// <summary>A load failure with a message explicitly intended for display. Do not include credentials or raw service responses.</summary>
+[PublicAPI]
+public sealed class InspectorLoadException(string message, Exception? innerException = null) : Exception(message, innerException);

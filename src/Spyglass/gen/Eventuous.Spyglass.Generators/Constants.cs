@@ -4,7 +4,8 @@
 namespace Eventuous.Spyglass.Generators;
 
 internal static class Constants {
-    public const string BaseNamespace = "Eventuous";
+    const string BaseNamespace = "Eventuous";
+
     public const string AggregateFqn  = $"{BaseNamespace}.Aggregate<T>";
     public const string StateFqn      = $"{BaseNamespace}.State<T>";
 }

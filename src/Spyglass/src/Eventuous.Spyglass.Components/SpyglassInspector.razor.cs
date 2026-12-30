@@ -1,7 +1,6 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
-using System.Text.Json;
 using Microsoft.AspNetCore.Components;
 
 namespace Eventuous.Spyglass.Components;
@@ -16,8 +15,6 @@ public partial class SpyglassInspector : IDisposable {
     public InspectorLoad Load { get; set; } = null!;
 
     const int Latest = -1;
-
-    static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
 
     readonly string _timeline = $"events-{Guid.NewGuid():N}";
 
@@ -114,6 +111,8 @@ public partial class SpyglassInspector : IDisposable {
             }
 
             _changes = StateDiff.Compare(previous.State, current.State);
+        } catch (InspectorLoadException e) {
+            if (!request.IsCancellationRequested) _error = e.Message;
         } catch (Exception) {
             // A loader exception can contain connection details. Keep these out of the rendered page.
             if (!request.IsCancellationRequested) {

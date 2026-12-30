@@ -15,6 +15,22 @@ namespace Eventuous.Tests.Spyglass.Components;
 
 public class InspectorTests {
     [Test]
+    public async Task Displays_readable_json_in_payload_state_and_diff_as_text() {
+        var data = JsonElement.Parse("""{"caf\u00e9":"Jos\u00e9 O'Brien \u002B01:00 <em>guest</em>"}""");
+        var events = new InspectorEvent[] { new("Created", JsonElement.Parse("{}")), new("Updated", data) };
+
+        await Render(
+            (_, _, version, _) => Task.FromResult(new InspectorSnapshot(version == 0 ? events[0].Payload : data, events)),
+            async view => {
+                await view.Load("example");
+                await Assert.That(view.Html).Contains("""$["café"]""");
+                await Assert.That(view.Html.Split("José O'Brien +01:00 <em>guest</em>").Length).IsEqualTo(4);
+                await Assert.That(view.Markup).DoesNotContain("<em>guest</em>");
+            }
+        );
+    }
+
+    [Test]
     public async Task Shows_the_event_that_sets_paid_and_the_one_that_clears_the_balance() {
         var versions = new List<int>();
 
@@ -126,6 +142,18 @@ public class InspectorTests {
                 await Assert.That(view.Html).Contains("Added");
                 await Assert.That(view.Html).Contains(">null</code>");
                 await Assert.That(view.Html).Contains("Absent");
+            }
+        );
+    }
+
+    [Test]
+    public async Task Shows_only_the_loaders_public_error_message() {
+        await Render(
+            (_, _, _, _) => throw new InspectorLoadException("Refresh types", new InvalidOperationException("private details")),
+            async view => {
+                await view.Load("booking-42");
+                await Assert.That(view.Html).Contains("Refresh types");
+                await Assert.That(view.Html).DoesNotContain("private details");
             }
         );
     }
@@ -250,7 +278,8 @@ public class InspectorTests {
 
     class View(SpyglassInspector inspector, HtmlRootComponent root) {
         public SpyglassInspector Inspector { get; } = inspector;
-        public string Html => WebUtility.HtmlDecode(root.ToHtmlString());
+        public string Markup => root.ToHtmlString();
+        public string Html   => WebUtility.HtmlDecode(Markup);
 
         public Task Load(string id) {
             Inspector.EntityId = id;

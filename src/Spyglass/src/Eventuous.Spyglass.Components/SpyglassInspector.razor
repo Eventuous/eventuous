@@ -1,7 +1,6 @@
 @* Copyright (C) Eventuous HQ OÜ. All rights reserved
    Licensed under the Apache License, Version 2.0. *@
 @using Microsoft.AspNetCore.Components.Web
-@using System.Text.Json
 
 <section class="inspector" aria-label="Event inspector">
     @if (_type is null) {
@@ -131,7 +130,7 @@
                                             </th>
                                             <td class="before" data-label="Before v@(_version - 1)">
                                                 @if (change.Before is { } before) {
-                                                    <code>@before.GetRawText()</code>
+                                                    <code>@InspectorJson.Inline(before)</code>
                                                 }
                                                 else {
                                                     <em>Absent</em>
@@ -139,7 +138,7 @@
                                             </td>
                                             <td class="after" data-label="After v@(_version)">
                                                 @if (change.After is { } after) {
-                                                    <code>@after.GetRawText()</code>
+                                                    <code>@InspectorJson.Inline(after)</code>
                                                 }
                                                 else {
                                                     <em>Absent</em>
@@ -155,11 +154,11 @@
                         <div class="documents">
                             <section>
                                 <header><h3>Event payload</h3></header>
-                                <pre tabindex="0" aria-label="Event payload JSON">@JsonSerializer.Serialize(_events[_version].Payload, Indented)</pre>
+                                <pre tabindex="0" aria-label="Event payload JSON">@InspectorJson.Document(_events[_version].Payload)</pre>
                             </section>
                             <section>
                                 <header><h3>State after event</h3><span class="count">v@(_version)</span></header>
-                                <pre tabindex="0" aria-label="State JSON">@JsonSerializer.Serialize(_snapshot.State, Indented)</pre>
+                                <pre tabindex="0" aria-label="State JSON">@InspectorJson.Document(_snapshot.State)</pre>
                             </section>
                         </div>
                     }

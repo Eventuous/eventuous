@@ -9,6 +9,9 @@ builder.WebHost.UseStaticWebAssets();
 if (string.IsNullOrEmpty(builder.Configuration["urls"])) builder.WebHost.UseUrls("http://localhost:5177");
 
 builder.Configuration.AddCommandLine(args, new Dictionary<string, string> { ["--service"] = "Spyglass:Services:0:Url" });
+// The tool can read protected services. Loopback binding alone does not validate the requested host.
+if (string.IsNullOrWhiteSpace(builder.Configuration["AllowedHosts"])) builder.Configuration["AllowedHosts"] = "localhost;127.0.0.1;[::1]";
+
 builder.Services.AddSingleton(ServiceEndpoint.Read(builder.Configuration));
 builder.Services.AddSingleton(_ => new HttpClient(ServiceEndpoint.CreateHandler()) { Timeout = TimeSpan.FromSeconds(15) });
 builder.Services.AddRazorComponents().AddInteractiveServerComponents();

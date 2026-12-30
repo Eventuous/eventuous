@@ -36,9 +36,17 @@ sealed class ServiceEndpoint(string? name, Uri? url, string? apiKey) {
 
         // Bind every load, including a pending comparison, to the service that supplied these IDs.
         async Task<InspectorSnapshot> LoadAsync(Guid typeId, string entityId, int version, CancellationToken token) {
-            var snapshot = await client.LoadAsync(typeId, entityId, version, token).NoContext();
+            try {
+                var snapshot = await client.LoadAsync(typeId, entityId, version, token).NoContext();
 
-            return new(snapshot.State, snapshot.Events.Select(e => new InspectorEvent(e.EventType, e.Payload)).ToArray());
+                return new(snapshot.State, snapshot.Events.Select(e => new InspectorEvent(e.EventType, e.Payload)).ToArray());
+            } catch (SpyglassClientException e) {
+                var message = e.Error == SpyglassError.NotFound
+                    ? "Type or stream not found. Check the entity ID. If the service restarted, choose Refresh types."
+                    : e.Message;
+
+                throw new InspectorLoadException(message, e);
+            }
         }
     }
 }

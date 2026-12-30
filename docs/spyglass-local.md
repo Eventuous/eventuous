@@ -36,6 +36,8 @@ dotnet run --project src/Spyglass/src/Eventuous.Spyglass.Local -- --service http
 
 Open [Spyglass Local](http://localhost:5177). Change the listener with `ASPNETCORE_URLS` if that port is busy. Keep it on loopback. The tool has no login, and anyone who can open it can read data using its configured credentials.
 
+By default, the tool accepts requests for `localhost`, `127.0.0.1` and `[::1]`. If you use a custom local hostname, set `AllowedHosts` to a semicolon-separated list of trusted hostnames without ports.
+
 For several services, set the indexed .NET configuration keys in the process environment. The `--service` option is shorthand for the first URL. Each service has an optional display name and an independent optional key.
 
 ```sh

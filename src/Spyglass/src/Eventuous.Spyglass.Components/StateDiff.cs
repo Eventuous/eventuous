@@ -71,5 +71,5 @@ static class StateDiff {
     static string PropertyPath(string parent, string name)
         => name.Length > 0 && !char.IsAsciiDigit(name[0]) && name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')
             ? $"{parent}.{name}"
-            : $"{parent}[{JsonSerializer.Serialize(name)}]";
+            : $"{parent}[{InspectorJson.Property(name)}]";
 }
