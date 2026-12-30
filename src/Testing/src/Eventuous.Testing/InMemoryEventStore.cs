@@ -122,13 +122,8 @@ class InMemoryStream(StreamName name) {
         return selected.Select(x => x.Event with { Revision = x.Position });
     }
 
-    public IEnumerable<StreamEvent> GetEventsBackwards(StreamReadPosition from, int count) {
-        var position = (int)from.Value;
-
-        while (count-- > 0) {
-            yield return _events[position--].Event;
-        }
-    }
+    public IEnumerable<StreamEvent> GetEventsBackwards(StreamReadPosition from, int count)
+        => _events.AsEnumerable().Reverse().SkipWhile(x => x.Position > from.Value).Take(count).Select(x => x.Event);
 
     public void Truncate(ExpectedStreamVersion version, StreamTruncatePosition position) {
         CheckVersion(version);
