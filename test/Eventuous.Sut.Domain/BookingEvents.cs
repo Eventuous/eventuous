@@ -29,6 +29,12 @@ public static class BookingEvents {
     [EventType(TypeNames.Executed)]
     public record Executed;
 
+    /// <summary>
+    /// Generated snapshot. It has the payments, as the state needs them to reject duplicates.
+    /// </summary>
+    [EventType(TypeNames.BookingSnapshot)]
+    public record BookingSnapshot(float Price, float AmountPaid, BookingPaymentRegistered[] Payments);
+
     // These constants are for test purpose, use inline names in real apps
     public static class TypeNames {
         public const string BookingCancelled         = "V1.BookingCancelled";
@@ -39,5 +45,6 @@ public static class BookingEvents {
         public const string BookingFullyPaid         = "V1.BookingFullyPaid";
         public const string BookingOverpaid          = "V1.BookingOverpaid";
         public const string Executed                 = "V1.Executed";
+        public const string BookingSnapshot          = "V1.BookingSnapshot";
     }
 }

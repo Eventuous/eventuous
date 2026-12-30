@@ -3,10 +3,14 @@
 
 using System.Collections.Concurrent;
 using Eventuous.Persistence;
+using Eventuous.Sut.App;
+using Eventuous.Sut.Domain;
 using Eventuous.Sut.Domain.Accounts;
 using Eventuous.Testing;
 using Eventuous.TestHelpers.TUnit;
+using Shouldly;
 using static Eventuous.Tests.Application.DeclaredPersistenceTests;
+using Money = Eventuous.Sut.Domain.Accounts.Money;
 
 namespace Eventuous.Tests.Application;
 
@@ -344,6 +348,59 @@ public class SnapshotServiceTests {
             await Assert.That(exception!.Message).Contains(nameof(BalanceBroughtForward));
             await Assert.That(_raw.Writes).IsEqualTo(0);
         }
+    }
+
+    // Test fixture
+
+    [Test]
+    public async Task ShouldLeaveSnapshotsOutOfFixture() {
+        var store   = _raw.WithPersistence(CreateCatalog());
+        var service = CreateService<AccountState>(ServiceType.Functional, store, new());
+
+        await CommandServiceFixture.ForService(() => service, _raw)
+            .Given(Stream, new DepositV2(1), new DepositV2(1))
+            .When(new Execute("42", [new Deposited(new(1))]))
+            .Then(result => {
+                    result.ResultIsOk();
+                    result.FullStreamEventsAre(new DepositV2(1), new DepositV2(1), new DepositV2(1));
+                    result.NewStreamEventsAre(new DepositV2(1));
+                    result.StreamIs(x => x.Length.ShouldBe(4));
+                }
+            );
+    }
+
+    [Test]
+    [Arguments(ServiceType.Aggregate)]
+    [Arguments(ServiceType.Functional)]
+    public async Task ShouldRejectDuplicatePaymentAfterSnapshot(ServiceType type, CancellationToken cancellationToken) {
+        var typeMapper = new TypeMapper();
+        typeMapper.RegisterKnownEventTypes(typeof(BookingEvents.RoomBooked).Assembly);
+
+        var store = _raw.WithPersistence(
+            PersistenceCatalog.Create(
+                c => c.Store().Stream<BookingId>(
+                    "Booking",
+                    EventMap.Create(_ => { }),
+                    s => s.For<BookingState>(state => state.Snapshot<BookingEvents.BookingSnapshot>(x => x.ToSnapshot()).Every(1).InSameStream())
+                ),
+                typeMapper
+            )
+        );
+
+        ICommandService<BookingState> service = type == ServiceType.Aggregate ? new BookingService(store, typeMapper: typeMapper) : new BookingFuncService(store, typeMapper);
+
+        var payment = new Commands.RecordPayment(new("1"), "payment", new(10), DateTimeOffset.UnixEpoch);
+
+        (await service.Handle(new Commands.BookRoom("1", "room", new(2026, 1, 1), new(2026, 1, 2), 100), cancellationToken)).ThrowIfError();
+        (await service.Handle(payment, cancellationToken)).ThrowIfError();
+        var writes = _raw.Writes;
+
+        var repeated = await service.Handle(payment, cancellationToken);
+
+        repeated.ThrowIfError();
+        await Assert.That(repeated.Get()!.Changes).IsEmpty();
+        await Assert.That(repeated.Get()!.State.AmountPaid).IsEqualTo(new Sut.Domain.Money(10));
+        await Assert.That(_raw.Writes).IsEqualTo(writes);
     }
 
     // Helpers
