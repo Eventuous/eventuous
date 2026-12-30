@@ -85,6 +85,22 @@ public class TieredEventStoreTests {
     }
 
     [Test]
+    public async Task Archive_is_not_read_before_hot_events_are_consumed() {
+        var events = Enumerable.Range(3, 3)
+            .Select(i => new StreamEvent(Guid.NewGuid(), i, new(), "application/json", i, DateTime.UtcNow)).ToArray();
+        var failure = new IOException("Archive unavailable");
+        var store   = new TieredEventStore(new ReadWindow(events), new FailingReader(failure));
+        var read    = new List<long>();
+
+        var thrown = await Should.ThrowAsync<IOException>(async () => {
+            await foreach (var evt in store.ReadEventsBackwards(Stream, StreamReadPosition.End, 10, default)) read.Add(evt.Revision);
+        });
+
+        thrown.ShouldBeSameAs(failure);
+        read.ShouldBe(new long[] { 5, 4, 3 });
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task Appends_only_modify_the_hot_store(bool batch) {
@@ -149,7 +165,7 @@ public class TieredEventStoreTests {
         }
 
         public IAsyncEnumerable<StreamEvent> ReadEventsBackwards(StreamName stream, StreamReadPosition start, int count, CancellationToken cancellationToken)
-            => throw new NotSupportedException();
+            => ReadEvents(stream, start, count, cancellationToken);
     }
 
     // Controlled read windows retain original revisions after truncation, just like provider stores.
