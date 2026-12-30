@@ -642,7 +642,7 @@ public class DeclaredPersistenceTests {
     }
 
     // Counts the calls made through the interfaces
-    class RecordingStore : InMemoryEventStore, IEventStore {
+    internal class RecordingStore : InMemoryEventStore, IEventStore {
         public int        Reads         { get; private set; }
         public int        Writes        { get; private set; }
         public Exception? AppendFailure { get; set; }

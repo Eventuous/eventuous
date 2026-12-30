@@ -123,7 +123,7 @@ static class TypedPersistence {
 
     /// <summary>
     /// Appends events to the stream. With a profile, the events must still be the given facts in the target stream,
-    /// so amendments can only change event IDs and metadata.
+    /// so amendments can only change event IDs and metadata. If a snapshot of the state is due, it's the last event of the same append.
     /// </summary>
     /// <param name="writer">Event writer</param>
     /// <param name="target">Resolved target</param>
@@ -131,6 +131,7 @@ static class TypedPersistence {
     /// <param name="expectedVersion">Expected version of the stream</param>
     /// <param name="facts">Domain events behind the final state</param>
     /// <param name="events">Events after amendment, in the same order</param>
+    /// <param name="snapshotSource">State after the events, or null if it's not known to match them</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <exception cref="OptimisticConcurrencyException">Thrown if the stream has another version</exception>
     /// <exception cref="EventMappingException">Thrown if an event cannot be converted, nothing is written</exception>
@@ -143,6 +144,7 @@ static class TypedPersistence {
             ExpectedStreamVersion       expectedVersion,
             IReadOnlyCollection<object> facts,
             NewStreamEvent[]            events,
+            SnapshotSource?             snapshotSource,
             CancellationToken           cancellationToken
         ) {
         // Goes before the check for zero events, otherwise dropping all of them would look like success
@@ -152,7 +154,39 @@ static class TypedPersistence {
 
         var stored = target.Profile == null ? events : [.. events.Zip(facts, (evt, fact) => evt with { Payload = target.Profile.Events.ToStored(fact) })];
 
+        if (CreateSnapshot(target, expectedVersion, facts, snapshotSource) is { } snapshot) stored = [.. stored, snapshot];
+
         return await writer.AppendEvents(stream, expectedVersion, stored, cancellationToken).NoContext();
+    }
+
+    static NewStreamEvent? CreateSnapshot(
+            PersistenceTarget           target,
+            ExpectedStreamVersion       expectedVersion,
+            IReadOnlyCollection<object> facts,
+            SnapshotSource?             source
+        ) {
+        if (target.Profile is not { Snapshot: { } rule } profile || source is not var (origin, state)) return null;
+
+        // Two stores can have equal declarations, so the profiles are compared by reference
+        var isSameTarget = ReferenceEquals(origin.Target.Profile, profile) && origin.Target.Stream == target.Stream;
+
+        // With any other version, the stream can have events that the state doesn't know
+        if (!isSameTarget || origin.Version != expectedVersion || !rule.IsDue(origin.SinceReplayPoint, facts, profile.ReplayFrom)) return null;
+
+        try {
+            var snapshot = rule.Create(state) ?? throw new InvalidOperationException("The snapshot function returned null");
+
+            if (snapshot.GetType() != rule.EventType) {
+                throw new InvalidOperationException($"The snapshot function returned {snapshot.GetType().FullName} instead of {rule.EventType.FullName}");
+            }
+
+            return SnapshotMark.CreateEvent(profile.Events.ToStored(snapshot));
+        } catch (Exception e) {
+            // The events are valid without a snapshot, so it must not fail the command
+            Log.UnableToCreateSnapshot(profile.StateType, target.Stream, e);
+
+            return null;
+        }
     }
 
     /// <summary>

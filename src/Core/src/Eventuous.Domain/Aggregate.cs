@@ -24,7 +24,10 @@ public abstract class Aggregate<T> where T : State<T>, new() {
     /// <summary>
     /// Clears all the pending changes. Normally not used. It Can be used for testing purposes.
     /// </summary>
-    public void ClearChanges() => _changes.Clear();
+    public void ClearChanges() {
+        _changes.Clear();
+        StateMatchesChanges = false;
+    }
 
     /// <summary>
     /// The original version is the aggregate version we got from the store.
@@ -48,7 +51,10 @@ public abstract class Aggregate<T> where T : State<T>, new() {
     /// Adds an event to the list of pending changes.
     /// </summary>
     /// <param name="evt">New domain event</param>
-    protected void AddChange(object evt) => _changes.Add(evt);
+    protected void AddChange(object evt) {
+        _changes.Add(evt);
+        StateMatchesChanges = false;
+    }
 
     /// <summary>
     /// Use this method to ensure you are operating on a new aggregate.
@@ -75,14 +81,21 @@ public abstract class Aggregate<T> where T : State<T>, new() {
     /// <param name="evt">New domain event to be applied</param>
     /// <returns>Previous and the new aggregate states</returns>
     protected (T PreviousState, T CurrentState) Apply<TEvent>(TEvent evt) where TEvent : class {
-        AddChange(evt);
         var previous = State;
-        State = State.When(evt);
+        var matches  = StateMatchesChanges;
+
+        // Stays false if the state fails to apply the event, as the event is already added
+        AddChange(evt);
+        State               = State.When(evt);
+        StateMatchesChanges = matches;
 
         return (previous, State);
     }
 
     public void Load(long version, IEnumerable<object?> events) {
+        Origin              = null;
+        StateMatchesChanges = false;
+
         Original        = [.. events.OfType<object>()];
         OriginalVersion = version;
         State           = Original.Aggregate(State, Fold);
@@ -91,6 +104,31 @@ public abstract class Aggregate<T> where T : State<T>, new() {
 
         static T Fold(T state, object evt) => state.When(evt);
     }
+
+    /// <summary>
+    /// Loads the aggregate with events that were read by the library.
+    /// </summary>
+    /// <param name="version">Stream version</param>
+    /// <param name="events">Events from the stream</param>
+    /// <param name="origin">Describes where the events come from</param>
+    internal void Restore(long version, IEnumerable<object?> events, object origin) {
+        // A factory can give an instance that is already in use
+        var isUnused = StateMatchesChanges && Origin == null && OriginalVersion == -1 && _changes.Count == 0;
+
+        Load(version, events);
+        Origin              = origin;
+        StateMatchesChanges = isUnused;
+    }
+
+    /// <summary>
+    /// Origin of the loaded events, or null if they were not loaded by the library.
+    /// </summary>
+    internal object? Origin { get; private set; }
+
+    /// <summary>
+    /// False if the state can be something else than the result of applying the original events and all the changes.
+    /// </summary>
+    internal bool StateMatchesChanges { get; private set; } = true;
 
     /// <summary>
     /// Returns the current aggregate state. Cannot be mutated from the outside.

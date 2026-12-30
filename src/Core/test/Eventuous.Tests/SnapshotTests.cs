@@ -336,6 +336,124 @@ public class SnapshotTests {
         await Assert.That(() => store.EnsureSameReplay<AccountState>(Stream, cancellationToken: cancellationToken)).Throws<ShouldAssertException>();
     }
 
+    // Storing aggregates, command services have their own tests
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ShouldStoreSnapshotOfAggregate(bool byId, CancellationToken cancellationToken) {
+        var store = _raw.WithPersistence(CreateCatalog(AddFrequentSnapshot));
+        await Seed(cancellationToken, Event(new DepositV2(10)), Event(new DepositV2(15)));
+
+        var account = byId
+            ? await store.LoadAggregate<BankAccount, AccountState, AccountId>(Id, cancellationToken: cancellationToken)
+            : await store.LoadAggregate<BankAccount, AccountState>(Stream, cancellationToken: cancellationToken);
+        account.Deposit(5);
+
+        var result = byId
+            ? await store.StoreAggregate<BankAccount, AccountState, AccountId>(account, Id, cancellationToken: cancellationToken)
+            : await store.StoreAggregate<BankAccount, AccountState>(Stream, account, cancellationToken: cancellationToken);
+
+        await Assert.That(_raw.Writes).IsEqualTo(1);
+        await Assert.That(result.NextExpectedVersion).IsEqualTo(3);
+        await Assert.That(account.Changes.Count).IsEqualTo(1);
+        await AssertStored(cancellationToken, true, new DepositV2(10), new DepositV2(15), new DepositV2(5), new BalanceV1(30));
+    }
+
+    [Test]
+    public async Task ShouldStoreSnapshotOfNewAggregate(CancellationToken cancellationToken) {
+        var store   = _raw.WithPersistence(CreateCatalog(AddFrequentSnapshot));
+        var account = new BankAccount();
+        for (var i = 0; i < 3; i++) account.Deposit(1);
+
+        await store.StoreAggregate<BankAccount, AccountState>(Stream, account, cancellationToken: cancellationToken);
+
+        await AssertStored(cancellationToken, true, new DepositV2(1), new DepositV2(1), new DepositV2(1), new BalanceV1(3));
+    }
+
+    [Test]
+    [Arguments("loaded by user code")]
+    [Arguments("loaded again by user code")]
+    [Arguments("cleared")]
+    [Arguments("added without applying")]
+    [Arguments("failed to apply")]
+    [Arguments("another stream")]
+    [Arguments("another store")]
+    [Arguments("unbound store")]
+    public async Task ShouldNotStoreSnapshotOfUnknownState(string reason, CancellationToken cancellationToken) {
+        var catalog = PersistenceCatalog.Create(
+            c => {
+                c.Store().Stream<AccountId>("Account", AccountEventMap.Create(), s => s.For<AccountState>(AddFrequentSnapshot));
+                c.Store("other").Stream<AccountId>("Account", AccountEventMap.Create(), s => s.For<AccountState>(AddFrequentSnapshot));
+            },
+            new TypeMapper()
+        );
+        var store = _raw.WithPersistence(catalog);
+        await Seed(cancellationToken, Event(new DepositV2(10)), Event(new DepositV2(15)));
+
+        var other = new InMemoryEventStore();
+
+        foreach (var name in new[] { Stream, new("Account-1") }) {
+            await other.AppendEvents(name, ExpectedStreamVersion.NoStream, [Event(new DepositV2(1)), Event(new DepositV2(1))], cancellationToken);
+            if (name != Stream) await _raw.Inner.AppendEvents(name, ExpectedStreamVersion.NoStream, [Event(new DepositV2(1)), Event(new DepositV2(1))], cancellationToken);
+        }
+
+        var account = reason switch {
+            "loaded by user code" => new(),
+            "another stream"      => await Load(store, new("Account-1")),
+            "another store"       => await Load(other.WithPersistence(catalog, "other"), Stream),
+            "unbound store"       => await Load(other, Stream),
+            _                     => await Load(store, Stream),
+        };
+
+        switch (reason) {
+            case "loaded by user code" or "loaded again by user code":
+                account.Load(1, [new Deposited(new(1))]);
+
+                break;
+            case "cleared":
+                account.Deposit(100);
+                account.ClearChanges();
+
+                break;
+            case "added without applying":
+                account.AddOnly(new Deposited(new(1)));
+
+                break;
+            case "failed to apply":
+                // The event is added, but it isn't in the state
+                await Assert.That(() => account.Deposit(decimal.MaxValue)).Throws<OverflowException>();
+
+                break;
+        }
+
+        account.Deposit(5);
+
+        await store.StoreAggregate<BankAccount, AccountState>(Stream, account, cancellationToken: cancellationToken);
+
+        var stored = await Read(cancellationToken);
+        await Assert.That(stored.Length).IsEqualTo(2 + account.Changes.Count);
+        await Assert.That(stored.Any(x => SnapshotMark.IsSnapshot(x))).IsFalse();
+
+        return;
+
+        Task<BankAccount> Load(IEventReader reader, StreamName stream) => reader.LoadAggregate<BankAccount, AccountState>(stream, cancellationToken: cancellationToken);
+    }
+
+    static void AddFrequentSnapshot(StateBuilder<AccountState> state)
+        => state.Snapshot<BalanceBroughtForward>(s => new(s.Balance)).Every(3).InSameStream();
+
+    async Task<StreamEvent[]> Read(CancellationToken cancellationToken)
+        => await _raw.Inner.ReadStream(Stream, StreamReadPosition.Start, cancellationToken: cancellationToken);
+
+    async Task AssertStored(CancellationToken cancellationToken, bool withSnapshot, params object[] expected) {
+        var events = await Read(cancellationToken);
+
+        await Assert.That(events.Select(x => x.Payload!).SequenceEqual(expected)).IsTrue();
+        await Assert.That(events[..^1].Any(x => SnapshotMark.IsSnapshot(x))).IsFalse();
+        await Assert.That(SnapshotMark.IsSnapshot(events[^1])).IsEqualTo(withSnapshot);
+    }
+
     static void AddSnapshot(StateBuilder<AccountState> state)
         => state.Snapshot<BalanceBroughtForward>(s => new(s.Balance)).Every(100).InSameStream();
 
@@ -396,5 +514,7 @@ public class SnapshotTests {
 
     class BankAccount : Aggregate<AccountState> {
         public void Deposit(decimal amount) => Apply(new Deposited(new(amount)));
+
+        public void AddOnly(object evt) => AddChange(evt);
     }
 }

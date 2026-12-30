@@ -206,6 +206,7 @@ public static class AggregatePersistenceExtensions {
                 new(aggregate.OriginalVersion),
                 aggregate.Changes,
                 events,
+                aggregate.GetSnapshotSource(target),
                 cancellationToken
             )
             .NoContext();
@@ -216,6 +217,12 @@ public static class AggregatePersistenceExtensions {
             return amendEvent?.Invoke(streamEvent) ?? streamEvent;
         }
     }
+
+    /// <summary>
+    /// Gets the state to create a snapshot from, or null if the state can be something else than the result of applying all the events.
+    /// </summary>
+    internal static SnapshotSource? GetSnapshotSource<TState>(this Aggregate<TState> aggregate, PersistenceTarget target) where TState : State<TState>, new()
+        => aggregate.StateMatchesChanges ? new(aggregate.Origin as LoadOrigin ?? LoadOrigin.New(target), aggregate.State) : null;
 
     internal static async Task<TAggregate> Load<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TAggregate, TState>(
             this IEventReader         eventReader,
@@ -228,9 +235,9 @@ public static class AggregatePersistenceExtensions {
         var aggregate = (factoryRegistry ?? AggregateFactoryRegistry.Instance).CreateInstance<TAggregate, TState>();
 
         try {
-            var (version, _, _, events) = await TypedPersistence.Load(eventReader, target, failIfNotFound, cancellationToken).NoContext();
+            var (version, _, sinceReplayPoint, events) = await TypedPersistence.Load(eventReader, target, failIfNotFound, cancellationToken).NoContext();
             if (version == ExpectedStreamVersion.NoStream) return aggregate;
-            aggregate.Load(version.Value, events);
+            aggregate.Restore(version.Value, events, new LoadOrigin(target, version, sinceReplayPoint));
         } catch (StreamNotFound) when (!failIfNotFound) {
             return aggregate;
         } catch (Exception e) {

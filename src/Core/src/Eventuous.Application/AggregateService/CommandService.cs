@@ -133,6 +133,7 @@ public abstract partial class CommandService<[DynamicallyAccessedMembers(Dynamic
                     final.ExpectedVersion,
                     result.Changes,
                     events,
+                    result.GetSnapshotSource(target),
                     cancellationToken
                 )
                 .NoContext();

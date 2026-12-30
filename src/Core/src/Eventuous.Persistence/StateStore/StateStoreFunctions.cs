@@ -164,9 +164,9 @@ public static class StateStoreFunctions {
     static async Task<FoldedEventStream<TState>> Fold<TState>(PersistenceTarget target, bool failIfNotFound, Task<LoadedEvents> load)
         where TState : State<TState>, new() {
         try {
-            var (version, _, _, events) = await load.NoContext();
+            var (version, _, sinceReplayPoint, events) = await load.NoContext();
 
-            return new(target.Stream, version, events);
+            return new(target.Stream, version, events) { Origin = new(target, version, sinceReplayPoint) };
         } catch (StreamNotFound) when (!failIfNotFound) {
             return new(target.Stream, ExpectedStreamVersion.NoStream, []);
         } catch (Exception e) {

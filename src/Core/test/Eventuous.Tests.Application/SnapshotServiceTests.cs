@@ -1,0 +1,420 @@
+// Copyright (C) Eventuous HQ OÜ. All rights reserved
+// Licensed under the Apache License, Version 2.0.
+
+using System.Collections.Concurrent;
+using Eventuous.Persistence;
+using Eventuous.Sut.Domain.Accounts;
+using Eventuous.Testing;
+using Eventuous.TestHelpers.TUnit;
+using static Eventuous.Tests.Application.DeclaredPersistenceTests;
+
+namespace Eventuous.Tests.Application;
+
+public class SnapshotServiceTests {
+    static readonly StreamName Stream = new("Account-42");
+
+    readonly RecordingStore _raw = new();
+
+    [Test]
+    [Arguments(ServiceType.Aggregate)]
+    [Arguments(ServiceType.Functional)]
+    public async Task ShouldStoreSnapshotWithEvents(ServiceType type, CancellationToken cancellationToken) {
+        await Seed(cancellationToken, new DepositV2(10), new DepositV2(15));
+        object[]? history = null;
+        var       service = CreateService(type, new() { OnHistory = x => history = x });
+
+        var result = await Handle(service, cancellationToken, new Deposited(new(5)));
+
+        await Assert.That(result.State.Balance).IsEqualTo(new Money(30));
+        await Assert.That(result.Changes.Select(x => x.Event).SequenceEqual([new Deposited(new(5))])).IsTrue();
+        await Assert.That(_raw.Writes).IsEqualTo(1);
+        await AssertStored(cancellationToken, new DepositV2(10), new DepositV2(15), new DepositV2(5), new Marked(new BalanceV1(30)));
+
+        var reads = _raw.Reads;
+        result = await Handle(service, cancellationToken, new Deposited(new(1)));
+
+        await Assert.That(result.State.Balance).IsEqualTo(new Money(31));
+        await Assert.That(history!.SequenceEqual([new BalanceBroughtForward(new(30))])).IsTrue();
+        await Assert.That(_raw.Reads - reads).IsEqualTo(1);
+    }
+
+    // The table in the plan and the docs
+    [Test]
+    [Arguments(ServiceType.Aggregate)]
+    [Arguments(ServiceType.Functional)]
+    public async Task ShouldStoreStreamFromExample(ServiceType type, CancellationToken cancellationToken) {
+        var service = CreateService(type);
+
+        foreach (var evt in new object[] {
+                     new PeriodOpened(100), new Deposited(new(10)), new Deposited(new(10)), new Deposited(new(10)), new Deposited(new(5)), new DayClosed(),
+                 }) {
+            await Handle(service, cancellationToken, evt);
+        }
+
+        await AssertStored(
+            cancellationToken,
+            new PeriodOpened(100),
+            new DepositV2(10),
+            new DepositV2(10),
+            new DepositV2(10),
+            new Marked(new BalanceV1(130)),
+            new DepositV2(5),
+            new DayClosed(),
+            new Marked(new BalanceV1(135))
+        );
+
+        var store  = _raw.WithPersistence(CreateCatalog());
+        var loaded = await store.LoadState<AccountState>(Stream, cancellationToken: cancellationToken);
+        var full   = await store.LoadFullHistory<AccountState>(Stream, cancellationToken: cancellationToken);
+
+        await Assert.That(loaded.Events.SequenceEqual([new BalanceBroughtForward(new(135))])).IsTrue();
+        await Assert.That(loaded.StreamVersion).IsEqualTo(new ExpectedStreamVersion(7));
+        await Assert.That(full.State.Balance).IsEqualTo(new Money(135));
+        await Assert.That(full.StreamVersion).IsEqualTo(new ExpectedStreamVersion(7));
+        await Assert.That(full.Events.Length).IsEqualTo(6);
+    }
+
+    [Test]
+    [Arguments(ServiceType.Aggregate)]
+    [Arguments(ServiceType.Functional)]
+    public async Task ShouldStoreSnapshotForExistingLongStream(ServiceType type, CancellationToken cancellationToken) {
+        await Seed(cancellationToken, [.. Enumerable.Repeat(new DepositV2(1), 1200)]);
+        object[]? history = null;
+        var       service = CreateService(type, new() { OnHistory = x => history = x });
+
+        await Handle(service, cancellationToken, new Deposited(new(1)));
+        await Assert.That(history!.Length).IsEqualTo(1200);
+
+        await Handle(service, cancellationToken, new Deposited(new(1)));
+        await Assert.That(history.SequenceEqual([new BalanceBroughtForward(new(1201))])).IsTrue();
+    }
+
+    public static IEnumerable<Func<(ServiceType, string, string, bool)>> Batches() {
+        (string Seed, string Batch, bool Expected)[] cases = [
+            // D is a deposit, P opens a period, C closes a day, S is a snapshot
+            ("D", "D", false),
+            ("DD", "D", true),
+            ("DDDD", "D", true),
+            ("D", "DDD", true),
+            ("DDS", "DD", false),
+            ("DDS", "DDD", true),
+            ("DDP", "DD", false),
+            ("PDD", "D", true),
+            ("DD", "PD", false),
+            ("DD", "DPD", false),
+            ("DD", "DP", false),
+            ("", "PDDD", true),
+            ("", "C", true),
+            ("DD", "CPD", false),
+            ("DD", "PC", true),
+        ];
+
+        return from type in new[] { ServiceType.Aggregate, ServiceType.Functional }
+            from x in cases
+            select (Func<(ServiceType, string, string, bool)>)(() => (type, x.Seed, x.Batch, x.Expected));
+    }
+
+    [Test]
+    [MethodDataSource(nameof(Batches))]
+    public async Task ShouldCountEventsSinceReplayPoint(ServiceType type, string seed, string batch, bool expected, CancellationToken cancellationToken) {
+        if (seed.Length > 0) {
+            await Append(cancellationToken, [
+                    .. seed.Select(x => x switch {
+                            'D' => Event(new DepositV2(1)),
+                            'P' => Event(new PeriodOpened(1)),
+                            _   => MarkedEvent(new BalanceV1(1)),
+                        }
+                    ),
+                ]
+            );
+        }
+
+        object[] events = [.. batch.Select(object (x) => x switch { 'D' => new Deposited(new(1)), 'P' => new PeriodOpened(1), _ => new DayClosed() })];
+        await Handle(CreateService(type), cancellationToken, events);
+
+        var stored = await Read(cancellationToken);
+        await Assert.That(stored.Length).IsEqualTo(seed.Length + batch.Length + (expected ? 1 : 0));
+        await Assert.That(IsMarked(stored[^1])).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments(ServiceType.Aggregate, ExpectedState.New)]
+    [Arguments(ServiceType.Aggregate, ExpectedState.Any)]
+    [Arguments(ServiceType.Functional, ExpectedState.New)]
+    [Arguments(ServiceType.Functional, ExpectedState.Any)]
+    public async Task ShouldStoreSnapshotOnNewStream(ServiceType type, ExpectedState expectedState, CancellationToken cancellationToken) {
+        var deposit = new Deposited(new(1));
+
+        await Handle(CreateService(type, new() { ExpectedState = expectedState }), cancellationToken, deposit, deposit, deposit);
+
+        await AssertStored(cancellationToken, new DepositV2(1), new DepositV2(1), new DepositV2(1), new Marked(new BalanceV1(3)));
+    }
+
+    [Test]
+    [Arguments(ServiceType.Aggregate)]
+    [Arguments(ServiceType.Functional)]
+    public async Task ShouldNotStoreSnapshotWithAmendedVersion(ServiceType type, CancellationToken cancellationToken) {
+        await Seed(cancellationToken, new DepositV2(1), new DepositV2(1));
+        var service = CreateService(type, new() { AmendAppend = (append, _) => append with { ExpectedVersion = ExpectedStreamVersion.Any } });
+
+        await Handle(service, cancellationToken, new Deposited(new(1)));
+
+        await AssertStored(cancellationToken, new DepositV2(1), new DepositV2(1), new DepositV2(1));
+    }
+
+    [Test]
+    [Arguments(ServiceType.Aggregate)]
+    [Arguments(ServiceType.Functional)]
+    public async Task ShouldNotStoreSnapshotWithoutEvents(ServiceType type, CancellationToken cancellationToken) {
+        await Seed(cancellationToken, [.. Enumerable.Repeat(new DepositV2(1), 5)]);
+
+        await Handle(CreateService(type), cancellationToken);
+
+        await Assert.That(_raw.Writes).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(ServiceType.Aggregate)]
+    [Arguments(ServiceType.Functional)]
+    public async Task ShouldLeaveNoSnapshotOnConflict(ServiceType type, CancellationToken cancellationToken) {
+        await Seed(cancellationToken, new DepositV2(1), new DepositV2(1));
+
+        // Runs between the load and the append
+        var service = CreateService(
+            type,
+            new() { OnHistory = _ => _raw.AppendEvents(Stream, ExpectedStreamVersion.Any, [Event(new DepositV2(7))], cancellationToken).GetAwaiter().GetResult() }
+        );
+
+        var result = await service.Handle(new Execute("42", [new Deposited(new(1))]), cancellationToken);
+
+        await Assert.That(result.Success).IsFalse();
+        await AssertStored(cancellationToken, new DepositV2(1), new DepositV2(1), new DepositV2(7));
+    }
+
+    [Test]
+    [Arguments(ServiceType.Aggregate)]
+    [Arguments(ServiceType.Functional)]
+    public async Task ShouldGiveIdToSnapshotFunction(ServiceType type, CancellationToken cancellationToken) {
+        var map = EventMap.Create(m => m.Map<Touched>("touched").Map<TouchedSnapshot>("touched-snapshot"));
+
+        var store = _raw.WithPersistence(
+            PersistenceCatalog.Create(
+                c => c.Store().Stream<AccountId>("Account", map, s => s.For<TouchedState>(
+                        state => state.Snapshot<TouchedSnapshot>(x => new(x.Id.Value)).Every(1).InSameStream()
+                    )
+                ),
+                new TypeMapper()
+            )
+        );
+
+        await Handle(CreateService<TouchedState>(type, store, new()), cancellationToken, new Touched());
+        // The first one is a new stream, the second one is loaded
+        await Handle(CreateService<TouchedState>(type, store, new()), cancellationToken, new Touched());
+
+        var snapshot = new Marked(new TouchedSnapshot("42"));
+        await AssertStored(cancellationToken, new Touched(), snapshot, new Touched(), snapshot);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task ShouldStoreEventsWhenSnapshotFails(
+            [Matrix(ServiceType.Aggregate, ServiceType.Functional)] ServiceType type,
+            [Matrix("throws", "null", "derived", "converter")]      string      failure,
+            CancellationToken                                                   cancellationToken
+        ) {
+        // Other tests can write to the same event source
+        var id     = $"{type}{failure}";
+        var stream = new StreamName($"Account-{id}");
+        var errors = new ConcurrentQueue<string>();
+
+        using var listener = new TestEventListener(
+            evt => {
+                if (evt.EventName == "UnableToCreateSnapshot" && evt.Payload!.Contains(stream.ToString())) errors.Enqueue(string.Join(" ", evt.Payload));
+            },
+            "eventuous.persistence"
+        );
+
+        var map = EventMap.Create(m => m
+            .Map<Deposited, DepositV2>("deposited", e => new(e.Amount.Value), e => new(new(e.Amount)))
+            .Map<PeriodOpened>("opened")
+            .Map<BalanceBroughtForward, BalanceV1>(
+                "balance",
+                e => failure == "converter" ? throw new FormatException("Broken") : new(e.Balance.Value),
+                e => new(new(e.Amount))
+            )
+        );
+
+        var catalog = PersistenceCatalog.Create(
+            c => c.Store().Stream<AccountId>(
+                "Account",
+                map,
+                s => s.For<AccountState>(state => state.Snapshot<BalanceBroughtForward>(x => failure switch {
+                                "throws"  => throw new FormatException("Broken"),
+                                "null"    => null!,
+                                "derived" => new DerivedBalance(x.Balance),
+                                _         => new(x.Balance),
+                            }
+                        )
+                        .Every(1)
+                        .InSameStream()
+                )
+            ),
+            new TypeMapper()
+        );
+
+        var result = await CreateService<AccountState>(type, _raw.WithPersistence(catalog), new())
+            .Handle(new Execute(id, [new Deposited(new(1))]), cancellationToken);
+
+        result.ThrowIfError();
+        var stored = await _raw.ReadStream(stream, StreamReadPosition.Start, cancellationToken: cancellationToken);
+        await Assert.That(stored.Select(x => x.Payload!).SequenceEqual([new DepositV2(1)])).IsTrue();
+        await Assert.That(errors.Count).IsEqualTo(1);
+        await Assert.That(errors.Single()).Contains(nameof(AccountState));
+    }
+
+    [Test]
+    [Arguments(ServiceType.Aggregate)]
+    [Arguments(ServiceType.Functional)]
+    public async Task ShouldHideSnapshotFromAmendments(ServiceType type, CancellationToken cancellationToken) {
+        await Seed(cancellationToken, new DepositV2(1), new DepositV2(1));
+        var seen = new List<object?>();
+
+        var service = CreateService(
+            type,
+            new() {
+                AmendAppend = (append, _) => {
+                    seen.AddRange(append.Events.Select(x => x.Data));
+
+                    return append;
+                },
+                AmendEvent = (evt, _) => {
+                    seen.Add(evt.Payload);
+
+                    return evt;
+                },
+            }
+        );
+
+        await Handle(service, cancellationToken, new Deposited(new(1)));
+
+        await Assert.That(seen.SequenceEqual([new Deposited(new(1)), new Deposited(new(1))])).IsTrue();
+        await Assert.That(IsMarked((await Read(cancellationToken))[^1])).IsTrue();
+    }
+
+    // Helpers
+
+    static PersistenceCatalog CreateCatalog()
+        => PersistenceCatalog.Create(
+            c => c.Store()
+                .Stream<AccountId>(
+                    "Account",
+                    AccountEventMap.Create(),
+                    s => s.For<AccountState>(state => state
+                            .ReplayFrom<PeriodOpened>()
+                            .Snapshot<BalanceBroughtForward>(x => new(x.Balance))
+                            .Every(3)
+                            .OrAfter<DayClosed>()
+                            .InSameStream()
+                        )
+                        .For<FraudDetectionState>()
+                ),
+            new TypeMapper()
+        );
+
+    ICommandService<AccountState> CreateService(ServiceType type, Options? options = null)
+        => CreateService<AccountState>(type, _raw.WithPersistence(CreateCatalog()), options ?? new());
+
+    static ICommandService<TState> CreateService<TState>(ServiceType type, IEventStore store, Options options) where TState : State<TState>, new()
+        => type == ServiceType.Aggregate ? new AggregateService<TState>(store, options) : new FunctionalService<TState>(store, options);
+
+    static async Task<Result<TState>.Ok> Handle<TState>(ICommandService<TState> service, CancellationToken cancellationToken, params object[] events)
+        where TState : State<TState>, new() {
+        var result = await service.Handle(new Execute("42", events), cancellationToken);
+        result.ThrowIfError();
+
+        return result.Get()!;
+    }
+
+    static NewStreamEvent Event(object payload) => new(Guid.NewGuid(), payload, new());
+
+    static NewStreamEvent MarkedEvent(object payload) {
+        var id = Guid.NewGuid();
+
+        return new(id, payload, new() { [MetaTags.Snapshot] = id.ToString("D") });
+    }
+
+    static bool IsMarked(StreamEvent evt) => evt.Metadata.GetString(MetaTags.Snapshot) == evt.Id.ToString("D");
+
+    // Doesn't use the interfaces, so the calls aren't counted
+    Task Append(CancellationToken cancellationToken, NewStreamEvent[] events)
+        => _raw.AppendEvents(Stream, ExpectedStreamVersion.NoStream, events, cancellationToken);
+
+    Task Seed(CancellationToken cancellationToken, params object[] payloads) => Append(cancellationToken, [.. payloads.Select(Event)]);
+
+    async Task<StreamEvent[]> Read(CancellationToken cancellationToken) {
+        var events = new List<StreamEvent>();
+        await foreach (var evt in _raw.ReadEvents(Stream, StreamReadPosition.Start, int.MaxValue, cancellationToken)) events.Add(evt);
+
+        return [.. events];
+    }
+
+    async Task AssertStored(CancellationToken cancellationToken, params object[] expected) {
+        var events = await Read(cancellationToken);
+
+        await Assert.That(events.Select(x => IsMarked(x) ? new Marked(x.Payload!) : x.Payload!).SequenceEqual(expected)).IsTrue();
+    }
+
+    record Marked(object Payload);
+
+    record DerivedBalance(Money Balance) : BalanceBroughtForward(Balance);
+
+    record Touched;
+
+    record TouchedSnapshot(string AccountId);
+
+    record TouchedState : State<TouchedState, AccountId> {
+        public TouchedState() => On<TouchedSnapshot>((s, _) => s);
+    }
+
+    record Execute(string AccountId, object[] Events);
+
+    record Options {
+        public ExpectedState         ExpectedState { get; init; } = ExpectedState.Any;
+        public Action<object[]>?     OnHistory     { get; init; }
+        public AmendAppend<Execute>? AmendAppend   { get; init; }
+        public AmendEvent<Execute>?  AmendEvent    { get; init; }
+    }
+
+    class Account<TState> : Aggregate<TState> where TState : State<TState>, new() {
+        public void Emit(object evt) => Apply(evt);
+    }
+
+    class AggregateService<TState> : CommandService<Account<TState>, TState, AccountId> where TState : State<TState>, new() {
+        public AggregateService(IEventStore store, Options options) : base(store) {
+            var builder = On<Execute>().InState(options.ExpectedState).GetId(cmd => new(cmd.AccountId));
+            if (options.AmendEvent != null) builder.AmendEvent(options.AmendEvent);
+
+            var handler = builder.Act((account, cmd) => {
+                    options.OnHistory?.Invoke(account.Original);
+                    foreach (var evt in cmd.Events) account.Emit(evt);
+                }
+            );
+            if (options.AmendAppend != null) handler.AmendAppend(options.AmendAppend);
+        }
+    }
+
+    class FunctionalService<TState> : CommandService<TState> where TState : State<TState>, new() {
+        public FunctionalService(IEventStore store, Options options) : base(store) {
+            var builder = On<Execute>().InState(options.ExpectedState).GetId(cmd => new AccountId(cmd.AccountId));
+            if (options.AmendEvent != null) builder.AmendEvent(options.AmendEvent);
+
+            var handler = builder.Act((_, history, cmd) => {
+                    options.OnHistory?.Invoke(history);
+
+                    return cmd.Events;
+                }
+            );
+            if (options.AmendAppend != null) handler.AmendAppend(options.AmendAppend);
+        }
+    }
+}
