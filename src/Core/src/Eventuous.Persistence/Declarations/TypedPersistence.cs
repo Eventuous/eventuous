@@ -135,8 +135,8 @@ static class TypedPersistence {
     /// <param name="cancellationToken">Cancellation token</param>
     /// <exception cref="OptimisticConcurrencyException">Thrown if the stream has another version</exception>
     /// <exception cref="EventMappingException">Thrown if an event cannot be converted, nothing is written</exception>
-    /// <exception cref="InvalidOperationException">Thrown if the target has a profile and an amendment changed the stream or the facts,
-    /// nothing is written</exception>
+    /// <exception cref="InvalidOperationException">Thrown if the target has a profile, and an amendment changed the stream or the facts
+    /// or an event has a type used for snapshots in the same store, nothing is written</exception>
     public static async Task<AppendEventsResult> Commit(
             IEventWriter                writer,
             PersistenceTarget           target,
@@ -152,11 +152,30 @@ static class TypedPersistence {
 
         if (events.Length == 0) return AppendEventsResult.NoOp;
 
-        var stored = target.Profile == null ? events : [.. events.Zip(facts, (evt, fact) => evt with { Payload = target.Profile.Events.ToStored(fact) })];
+        // An amendment can copy both the ID and the metadata of a snapshot, and then the event would be skipped by the next load
+        NewStreamEvent[] stored = [.. events.Select(SnapshotMark.Remove)];
+
+        if (target.Profile != null) stored = [.. stored.Zip(facts, (evt, fact) => evt with { Payload = ToStored(fact, target.Stream, target.Profile) })];
 
         if (CreateSnapshot(target, expectedVersion, facts, snapshotSource) is { } snapshot) stored = [.. stored, snapshot];
 
         return await writer.AppendEvents(stream, expectedVersion, stored, cancellationToken).NoContext();
+    }
+
+    static object ToStored(object fact, StreamName stream, StateProfile profile) {
+        EnsureNotReserved(fact);
+        var stored = profile.Events.ToStored(fact);
+        EnsureNotReserved(stored);
+
+        return stored;
+
+        void EnsureNotReserved(object evt) {
+            if (!profile.ReservedTypes.Contains(evt.GetType())) return;
+
+            throw new InvalidOperationException(
+                $"Cannot store {evt.GetType().FullName} as an event of {profile.StateType.FullName} to stream {stream}, because it's used for generated snapshots"
+            );
+        }
     }
 
     static NewStreamEvent? CreateSnapshot(

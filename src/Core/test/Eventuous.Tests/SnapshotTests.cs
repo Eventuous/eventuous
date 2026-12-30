@@ -440,6 +440,55 @@ public class SnapshotTests {
         Task<BankAccount> Load(IEventReader reader, StreamName stream) => reader.LoadAggregate<BankAccount, AccountState>(stream, cancellationToken: cancellationToken);
     }
 
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ShouldRemoveCopiedMarkFromAggregate(bool declared, CancellationToken cancellationToken) {
+        IEventStore store   = declared ? _raw.WithPersistence(CreateCatalog(AddFrequentSnapshot)) : _raw;
+        var         copied  = Snapshot(new BalanceV1(1));
+        var         account = new BankAccount();
+        account.Deposit(5);
+
+        await store.StoreAggregate<BankAccount, AccountState>(
+            Stream,
+            account,
+            evt => evt with { Id = copied.Id, Metadata = copied.Metadata },
+            cancellationToken
+        );
+
+        var loaded = await store.LoadState<AccountState>(Stream, cancellationToken: cancellationToken);
+        await Assert.That(loaded.State.Balance).IsEqualTo(new Money(5));
+    }
+
+    [Test]
+    public async Task ShouldRejectSnapshotContractFromAnotherState(CancellationToken cancellationToken) {
+        // The map of the other state doesn't know the contract, so it would be stored as it is
+        var catalog = PersistenceCatalog.Create(
+            c => c.Store()
+                .State<AccountState>(AccountEventMap.Create(), AddFrequentSnapshot)
+                .State<DaysState>(EventMap.Create(m => m.Map<DayClosed>("account.day-closed.v1"))),
+            new TypeMapper()
+        );
+        var days = new Days();
+        days.Emit(new BalanceV1(1));
+
+        var exception = await Assert.That(
+                () => _raw.WithPersistence(catalog).StoreAggregate<Days, DaysState>(new("Days-1"), days, cancellationToken: cancellationToken)
+            )
+            .Throws<InvalidOperationException>();
+
+        await Assert.That(exception!.Message).Contains(nameof(BalanceV1));
+        await Assert.That(_raw.Writes).IsEqualTo(0);
+    }
+
+    record DaysState : State<DaysState> {
+        public DaysState() => On<DayClosed>((s, _) => s);
+    }
+
+    class Days : Aggregate<DaysState> {
+        public void Emit(object evt) => Apply(evt);
+    }
+
     static void AddFrequentSnapshot(StateBuilder<AccountState> state)
         => state.Snapshot<BalanceBroughtForward>(s => new(s.Balance)).Every(3).InSameStream();
 

@@ -301,6 +301,51 @@ public class SnapshotServiceTests {
         await Assert.That(IsMarked((await Read(cancellationToken))[^1])).IsTrue();
     }
 
+    // Protection of the mark and the snapshot types
+
+    [Test]
+    [Arguments(ServiceType.Aggregate, true)]
+    [Arguments(ServiceType.Aggregate, false)]
+    [Arguments(ServiceType.Functional, true)]
+    [Arguments(ServiceType.Functional, false)]
+    public async Task ShouldRemoveCopiedMark(ServiceType type, bool declared, CancellationToken cancellationToken) {
+        var copied = MarkedEvent(new BalanceV1(1));
+        copied.Metadata["tenant"] = "one";
+        // All the events get the same instance
+        var options = new Options { UseStreamName = !declared, AmendEvent = (evt, _) => evt with { Id = copied.Id, Metadata = copied.Metadata } };
+        var service = declared ? CreateService(type, options) : CreateService<AccountState>(type, _raw, options);
+
+        await Handle(service, cancellationToken, new Deposited(new(1)), new Deposited(new(2)));
+
+        var stored = _raw.Appended;
+
+        await Assert.That(stored.Count).IsEqualTo(2);
+        await Assert.That(stored.Any(x => x.Metadata.ContainsKey(MetaTags.Snapshot))).IsFalse();
+        await Assert.That(stored.All(x => x.Metadata.GetString("tenant") == "one")).IsTrue();
+        await Assert.That(copied.Metadata.ContainsKey(MetaTags.Snapshot)).IsTrue();
+    }
+
+    [Test]
+    [Arguments(ServiceType.Aggregate)]
+    [Arguments(ServiceType.Functional)]
+    public async Task ShouldRejectSnapshotTypeFromHandler(ServiceType type, CancellationToken cancellationToken) {
+        var command = new Execute("42", [new Deposited(new(1)), new BalanceBroughtForward(new(1))]);
+        var store   = _raw.WithPersistence(CreateCatalog());
+
+        await AssertRejected(CreateService<AccountState>(type, store, new()));
+        // Another state in the same store
+        await AssertRejected(CreateService<FraudDetectionState>(type, store, new()));
+
+        return;
+
+        async Task AssertRejected<TState>(ICommandService<TState> service) where TState : State<TState>, new() {
+            var exception = await Assert.That(() => service.Handle(command, cancellationToken)!).ThrowsExactly<InvalidOperationException>();
+
+            await Assert.That(exception!.Message).Contains(nameof(BalanceBroughtForward));
+            await Assert.That(_raw.Writes).IsEqualTo(0);
+        }
+    }
+
     // Helpers
 
     static PersistenceCatalog CreateCatalog()
@@ -380,6 +425,7 @@ public class SnapshotServiceTests {
 
     record Options {
         public ExpectedState         ExpectedState { get; init; } = ExpectedState.Any;
+        public bool                  UseStreamName { get; init; }
         public Action<object[]>?     OnHistory     { get; init; }
         public AmendAppend<Execute>? AmendAppend   { get; init; }
         public AmendEvent<Execute>?  AmendEvent    { get; init; }
@@ -405,7 +451,11 @@ public class SnapshotServiceTests {
 
     class FunctionalService<TState> : CommandService<TState> where TState : State<TState>, new() {
         public FunctionalService(IEventStore store, Options options) : base(store) {
-            var builder = On<Execute>().InState(options.ExpectedState).GetId(cmd => new AccountId(cmd.AccountId));
+            var state = On<Execute>().InState(options.ExpectedState);
+
+            var builder = options.UseStreamName
+                ? state.GetStream(cmd => new($"Account-{cmd.AccountId}"))
+                : state.GetId(cmd => new AccountId(cmd.AccountId));
             if (options.AmendEvent != null) builder.AmendEvent(options.AmendEvent);
 
             var handler = builder.Act((_, history, cmd) => {
