@@ -149,7 +149,12 @@ IF OBJECT_ID('__schema__.append_ordered_events', 'P') IS NULL
 
 -- Users can't change their own permissions: SQL Server skips such a statement without an error. A member of db_owner can do it
 -- as dbo, and the upgrade fails for others. Other upgrades don't need dbo, which can be unusable in a restored database.
-IF CHARINDEX(CONCAT(N' TO ', QUOTENAME(USER_NAME())), @permissions) > 0
+IF @permissions <> N'' AND EXISTS (
+    SELECT 1 FROM sys.database_permissions
+    WHERE grantee_principal_id = DATABASE_PRINCIPAL_ID()
+      AND ((class_desc = N'TYPE' AND major_id = TYPE_ID('__schema__.StreamMessage'))
+        OR (class_desc = N'OBJECT_OR_COLUMN' AND major_id = OBJECT_ID('__schema__.append_events')))
+)
     EXEC (@permissions) AS USER = 'dbo';
 ELSE
     EXEC (@permissions);
