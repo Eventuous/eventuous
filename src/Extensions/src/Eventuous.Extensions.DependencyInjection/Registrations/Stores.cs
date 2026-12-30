@@ -29,7 +29,7 @@ public static partial class ServiceCollectionExtensions {
         /// <returns></returns>
         /// <exception cref="InvalidOperationException">A requested interface is already registered, or <typeparamref name="T"/> is already registered in a way that conflicts with this call</exception>
         public IServiceCollection AddEventReader<T>(Func<IServiceProvider, T> getService) where T : class, IEventReader
-            => AddReader<T>(services, null, Describe(null, getService), getService);
+            => AddReader(services, null, Describe(null, getService), getService);
 
         /// <summary>
         /// Registers a singleton event reader under a key.
@@ -54,7 +54,7 @@ public static partial class ServiceCollectionExtensions {
         /// <exception cref="ArgumentException">The key is null, empty or blank</exception>
         /// <exception cref="InvalidOperationException">A requested interface is already registered under the same key, or <typeparamref name="T"/> is already registered under the same key in a way that conflicts with this call</exception>
         public IServiceCollection AddEventReader<T>(string key, Func<IServiceProvider, T> getService) where T : class, IEventReader
-            => AddReader<T>(services, EnsureKey(key), Describe(key, getService), getService);
+            => AddReader(services, EnsureKey(key), Describe(key, getService), getService);
 
         /// <summary>
         /// Registers a singleton event writer.
@@ -73,7 +73,7 @@ public static partial class ServiceCollectionExtensions {
         /// <returns></returns>
         /// <exception cref="InvalidOperationException">A requested interface is already registered, or <typeparamref name="T"/> is already registered in a way that conflicts with this call</exception>
         public IServiceCollection AddEventWriter<T>(Func<IServiceProvider, T> getService) where T : class, IEventWriter
-            => AddWriter<T>(services, null, Describe(null, getService), getService);
+            => AddWriter(services, null, Describe(null, getService), getService);
 
         /// <summary>
         /// Registers a singleton event writer under a key.
@@ -98,7 +98,7 @@ public static partial class ServiceCollectionExtensions {
         /// <exception cref="ArgumentException">The key is null, empty or blank</exception>
         /// <exception cref="InvalidOperationException">A requested interface is already registered under the same key, or <typeparamref name="T"/> is already registered under the same key in a way that conflicts with this call</exception>
         public IServiceCollection AddEventWriter<T>(string key, Func<IServiceProvider, T> getService) where T : class, IEventWriter
-            => AddWriter<T>(services, EnsureKey(key), Describe(key, getService), getService);
+            => AddWriter(services, EnsureKey(key), Describe(key, getService), getService);
 
         /// <summary>
         /// Registers a shared singleton event reader and writer.

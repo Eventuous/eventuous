@@ -21,12 +21,12 @@ static class MurmurHash3 {
         var position = length - tailLen;
 
         for (var start = 0; start < position; start += 4) {
-            var k1l = BitConverter.ToUInt32(bytes.Slice(start, 4));
-            k1l *= C1;
-            k1l =  Rl(k1l, 15);
-            k1l *= C2;
+            var k1 = BitConverter.ToUInt32(bytes.Slice(start, 4));
+            k1 *= C1;
+            k1 =  Rl(k1, 15);
+            k1 *= C2;
 
-            h1 ^= k1l;
+            h1 ^= k1;
             h1 =  Rl(h1, 13);
             h1 =  h1 * 5 + 0xe6546b64;
         }

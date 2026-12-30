@@ -6,7 +6,7 @@ using Eventuous.KurrentDB.Subscriptions;
 using Eventuous.Subscriptions.Diagnostics;
 using Eventuous.Subscriptions.Registrations;
 using Eventuous.Tools;
-using global::KurrentDB.Client;
+using KurrentDB.Client;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 
@@ -22,7 +22,7 @@ public class SharedSourceGapMetricsTests {
             .WithEnvironment("KURRENTDB_START_STANDARD_PROJECTIONS", "false")
             .Build();
         await container.StartAsync(cancellationToken).NoContext();
-        using var writer = new KurrentDBClient(KurrentDBClientSettings.Create(container.GetConnectionString()));
+        await using var writer = new KurrentDBClient(KurrentDBClientSettings.Create(container.GetConnectionString()));
         var stream = $"shared-gap-{Guid.NewGuid():N}";
         // KurrentDB global positions are byte offsets, not event counts. Use actual append positions.
         var first = await Append().NoContext();
@@ -32,7 +32,7 @@ public class SharedSourceGapMetricsTests {
         using var requests = new TailReadCounter();
         var settings = KurrentDBClientSettings.Create(container.GetConnectionString());
         settings.CreateHttpMessageHandler = () => requests;
-        using var client = new KurrentDBClient(settings);
+        await using var client = new KurrentDBClient(settings);
         var services = new ServiceCollection();
         services.AddSingleton(client);
         foreach (var id in new[] { "first", "second", "caught-up" }) {

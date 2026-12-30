@@ -137,6 +137,7 @@ public class BlobStorageProjector<T> : BaseEventHandler where T : class, new() {
             if (projector._idempotencyMode == IdempotencyMode.ByGlobalPosition && context.GlobalPosition == 0 && !_warnedZeroGlobalPosition) {
                 _warnedZeroGlobalPosition = true;
 
+                // ReSharper disable once ConditionalAccessQualifierIsNonNullableAccordingToAPIContract
                 Logger.Current?.WarnLog?.Log(
                     "ByGlobalPosition idempotency requires events with real global positions, but an event arrived with global position 0. Subsequent events may be treated as duplicates and ignored. Use ByMessageId for message broker subscriptions."
                 );

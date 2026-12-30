@@ -1,3 +1,4 @@
+using System.Globalization;
 using Eventuous.TestHelpers.TUnit;
 using Eventuous.Tests.OpenTelemetry.Fakes;
 using Eventuous.Tests.Subscriptions.Base;
@@ -106,7 +107,7 @@ public abstract class SubscriptionGapMetricsTestsBase(IMetricsSubscriptionFixtur
         while (DateTime.UtcNow < deadline) {
             fixture.Exporter.Collect(Timeout.Infinite);
             gap = fixture.Exporter.CollectValues().FirstOrDefault(x => x.Name == SubscriptionMetrics.GapCountMetricName);
-            TestContext.Current?.OutputWriter.WriteLine($"Gap: {gap?.Value.ToString() ?? "not reported"}");
+            TestContext.Current?.OutputWriter.WriteLine($"Gap: {gap?.Value.ToString(CultureInfo.InvariantCulture) ?? "not reported"}");
 
             if (gap?.Value == expected) break;
 

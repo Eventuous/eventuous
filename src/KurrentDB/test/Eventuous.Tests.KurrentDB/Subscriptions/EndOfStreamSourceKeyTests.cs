@@ -2,16 +2,16 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Eventuous.KurrentDB.Subscriptions;
-using KurrentDBClient = global::KurrentDB.Client.KurrentDBClient;
-using KurrentDBPersistentSubscriptionsClient = global::KurrentDB.Client.KurrentDBPersistentSubscriptionsClient;
-using KurrentDBClientSettings = global::KurrentDB.Client.KurrentDBClientSettings;
+using KurrentDBClient = KurrentDB.Client.KurrentDBClient;
+using KurrentDBPersistentSubscriptionsClient = KurrentDB.Client.KurrentDBPersistentSubscriptionsClient;
+using KurrentDBClientSettings = KurrentDB.Client.KurrentDBClientSettings;
 
 namespace Eventuous.Tests.KurrentDB.Subscriptions;
 
 public class EndOfStreamSourceKeyTests {
     [Test]
     public async Task Derived_subscriptions_keep_independent_reads() {
-        using var client = new KurrentDBClient(KurrentDBClientSettings.Create("esdb://localhost:2113?tls=false"));
+        await using var client = new KurrentDBClient(KurrentDBClientSettings.Create("esdb://localhost:2113?tls=false"));
         await using var all = new DerivedAll(client);
         await using var stream = new DerivedStream(client);
         await using var persistentAll = new DerivedPersistentAll(client);
@@ -22,8 +22,8 @@ public class EndOfStreamSourceKeyTests {
 
     [Test]
     public async Task Persistent_client_keys_share_sources_but_separate_clients_and_streams() {
-        using var client = new KurrentDBPersistentSubscriptionsClient(KurrentDBClientSettings.Create("esdb://localhost:2113?tls=false"));
-        using var otherClient = new KurrentDBPersistentSubscriptionsClient(KurrentDBClientSettings.Create("esdb://localhost:2113?tls=false"));
+        await using var client = new KurrentDBPersistentSubscriptionsClient(KurrentDBClientSettings.Create("esdb://localhost:2113?tls=false"));
+        await using var otherClient = new KurrentDBPersistentSubscriptionsClient(KurrentDBClientSettings.Create("esdb://localhost:2113?tls=false"));
         await using var all = new AllPersistentSubscription(client, new() { SubscriptionId = "first" }, new());
         await using var sameAll = new AllPersistentSubscription(client, new() { SubscriptionId = "second" }, new());
         await using var otherAll = new AllPersistentSubscription(otherClient, new() { SubscriptionId = "other" }, new());
@@ -33,11 +33,11 @@ public class EndOfStreamSourceKeyTests {
         await using var otherClientStream = new StreamPersistentSubscription(otherClient, new() { SubscriptionId = "other-client-stream", StreamName = new("one") }, new());
 
         await Assert.That(all.EndOfStreamSourceKey).IsEqualTo(sameAll.EndOfStreamSourceKey);
-        await Assert.That(all.EndOfStreamSourceKey).IsNotEqualTo(otherAll.EndOfStreamSourceKey);
-        await Assert.That(all.EndOfStreamSourceKey).IsNotEqualTo(stream.EndOfStreamSourceKey);
+        await Assert.That<object?>(all.EndOfStreamSourceKey).IsNotEqualTo(otherAll.EndOfStreamSourceKey);
+        await Assert.That<object?>(all.EndOfStreamSourceKey).IsNotEqualTo(stream.EndOfStreamSourceKey);
         await Assert.That(stream.EndOfStreamSourceKey).IsEqualTo(sameStream.EndOfStreamSourceKey);
-        await Assert.That(stream.EndOfStreamSourceKey).IsNotEqualTo(otherStream.EndOfStreamSourceKey);
-        await Assert.That(stream.EndOfStreamSourceKey).IsNotEqualTo(otherClientStream.EndOfStreamSourceKey);
+        await Assert.That<object?>(stream.EndOfStreamSourceKey).IsNotEqualTo(otherStream.EndOfStreamSourceKey);
+        await Assert.That<object?>(stream.EndOfStreamSourceKey).IsNotEqualTo(otherClientStream.EndOfStreamSourceKey);
     }
 
     sealed class DerivedAll(KurrentDBClient client) : AllStreamSubscription(client, "derived-all", new NoOpCheckpointStore(), new());
@@ -49,8 +49,8 @@ public class EndOfStreamSourceKeyTests {
 
     [Test]
     public async Task Keys_share_catchup_and_persistent_sources_but_separate_clients_and_streams() {
-        using var client = new KurrentDBClient(KurrentDBClientSettings.Create("esdb://localhost:2113?tls=false"));
-        using var otherClient = new KurrentDBClient(KurrentDBClientSettings.Create("esdb://localhost:2114?tls=false"));
+        await using var client = new KurrentDBClient(KurrentDBClientSettings.Create("esdb://localhost:2113?tls=false"));
+        await using var otherClient = new KurrentDBClient(KurrentDBClientSettings.Create("esdb://localhost:2114?tls=false"));
         await using var all = new AllStreamSubscription(client, "all", new NoOpCheckpointStore(), new());
         await using var persistentAll = new AllPersistentSubscription(client, "persistent-all", new());
         await using var other = new AllStreamSubscription(otherClient, "other", new NoOpCheckpointStore(), new());
@@ -59,9 +59,9 @@ public class EndOfStreamSourceKeyTests {
         await using var otherStream = new StreamSubscription(client, new StreamSubscriptionOptions { SubscriptionId = "other-stream", StreamName = new("two") }, new NoOpCheckpointStore(), new());
 
         await Assert.That(all.EndOfStreamSourceKey).IsEqualTo(persistentAll.EndOfStreamSourceKey);
-        await Assert.That(all.EndOfStreamSourceKey).IsNotEqualTo(other.EndOfStreamSourceKey);
-        await Assert.That(all.EndOfStreamSourceKey).IsNotEqualTo(stream.EndOfStreamSourceKey);
+        await Assert.That<object?>(all.EndOfStreamSourceKey).IsNotEqualTo(other.EndOfStreamSourceKey);
+        await Assert.That<object?>(all.EndOfStreamSourceKey).IsNotEqualTo(stream.EndOfStreamSourceKey);
         await Assert.That(stream.EndOfStreamSourceKey).IsEqualTo(persistentStream.EndOfStreamSourceKey);
-        await Assert.That(stream.EndOfStreamSourceKey).IsNotEqualTo(otherStream.EndOfStreamSourceKey);
+        await Assert.That<object?>(stream.EndOfStreamSourceKey).IsNotEqualTo(otherStream.EndOfStreamSourceKey);
     }
 }
