@@ -87,7 +87,8 @@ For a state with rules:
 
 A page whose revisions don't go down is an error, so a faulty reader cannot cause an endless loop. If the stream
 disappears after the first page, the load fails, also when a missing stream is allowed. The rules for backwards reads
-(inclusive start, descending order, an empty result before the first event) go into the documentation of `IEventReader`.
+(inclusive start, descending order, full pages until the first event is reached, an empty result before it) go into the
+documentation of `IEventReader`. The tiered reader relies on full pages to know when the hot store has no more events.
 
 **A replay point** is either
 
@@ -98,7 +99,8 @@ If the map writes the snapshot type as another contract, an event stored as the 
 has a reader for it. Otherwise, a snapshot from before the contract changed would still be used.
 
 **The mark** is the `eventuous.snapshot` metadata key with **the ID of the event itself** as its value. Metadata copied to
-another event therefore doesn't turn it into a snapshot. All typed loads, including those of undeclared states, skip
+another event therefore doesn't turn it into a snapshot. The value is a string in the `D` format, compared as a GUID, because
+the metadata serializer doesn't support `Guid` and returns JSON elements. All typed loads, including those of undeclared states, skip
 marked events unless the state restores from them. The obsolete `StateStore` and `LoadFullHistory` always skip them. An event of a
 snapshot type without a valid mark is a business event: it's folded, but it isn't a replay point.
 
@@ -123,8 +125,10 @@ user code can change.
 
 A snapshot is created only if all of these are true:
 
-* The state was loaded by a typed load with the same profile and from the same stream, or it's new and the append expects
-  `NoStream`. An aggregate that was filled with `Load` by user code, or had its changes cleared, gets no snapshot.
+* The state was loaded by a typed load from the same stream of the same declared store, or it's new and the append expects
+  `NoStream`. Equal declarations in two stores aren't the same store.
+* For an aggregate, all changes were made with `Apply`. After a `Load` by user code, `ClearChanges` or a direct `AddChange`,
+  the state may not match the events, so there's no snapshot.
 * The expected version of the append, after amendments, is exactly the loaded version. With `Any` or another version, the
   stream can have events that the state doesn't know.
 * Only counting business events **after the last replay point**, in the stream and in the batch, there are `n` or more, or
@@ -137,6 +141,8 @@ The snapshot is created once from the final state, converted by the event map, a
 append**. Either everything is stored or nothing is.
 
 * `AmendEvent` and `AmendAppend` don't see the snapshot. Its metadata has the mark, and what tracing adds to every event.
+* The mark is removed from business events after amendments, also for undeclared states. Otherwise an amendment that copies
+  both the ID and the metadata of a snapshot would hide the event.
 * `Result.Changes` and `Aggregate.Changes` have only business events. The global position in the result is that of the
   append, so it can be the snapshot's.
 * If the function fails, returns null or a derived type, or the conversion fails, the business events are stored without the
@@ -154,11 +160,13 @@ These go into the docs, the first two prominently.
 * **Domain logic uses the state, not old events.** `Booking.RecordPayment` in our own sample looks for a payment in `Current`,
   so it would accept a duplicate after a restore. `BookingState.HasPayment` works if the snapshot has the payment IDs.
 * **Snapshots don't replace history.** If the events before a snapshot were removed, that snapshot can't be changed or
-  ignored any more: the state would be built from what's left. Only remove events before a `ReplayFrom` event. This can't be
-  detected, because a KurrentDB stream that was deleted and created again also doesn't start at zero.
+  ignored any more: the state would be built from what's left. Only remove events that no state or projection of the stream
+  needs. In the example, `AccountState` can do without the events before `PeriodOpened`, but `FraudDetectionState` counts
+  all deposits. Missing events can't be detected, because a KurrentDB stream that was deleted and created again also doesn't start at zero.
 * **Events are immutable and survive a round trip.** The snapshot is made from the events in memory.
 * **An archive has only the current stream.** With a tiered store, a stream that is deleted and created again must not find
-  its old events in the archive. Forward reads have the same limit today.
+  its old events in the archive. Forward reads have the same limit today. Whatever copies events to the archive must keep
+  their IDs and metadata, or snapshots turn into business events.
 
 ## Startup checks
 
@@ -211,6 +219,8 @@ m.Read<BalanceV1, BalanceBroughtForward>("account.balance.v1", ...);
 
 * If the first version was stored without a separate contract, as `Map<BalanceBroughtForward>("account.balance.v1")`, the new
   one needs a new record too. The old name is then registered with `[EventType]` or `AddType`.
+* If the old contract was also used for business events, for example for opening balances before snapshots were introduced, the
+  state must keep handling it. With `Map<BalanceV1>`, add `On<BalanceV1>`: marked events are still skipped.
 * A bug fix in the state can make old snapshots wrong without changing their shape. That also needs a new contract, which
   is then a copy of the record with another name.
 * As for events, deploy the version that can read the new contract before the one that writes it.
@@ -260,8 +270,10 @@ all stores that read backwards, including the tiered reader.
 * A command right after a snapshot, and one that loses to a concurrent writer, which leaves no snapshot.
 * The count reaches and crosses `n`, and a replay point or an `OrAfter` event is at the start, middle or end of the batch.
 * No snapshot with `Any`, an amended version, no events, an aggregate loaded by user code or from another stream, or
-  cleared changes. A snapshot on a new stream with `NoStream`.
-* Copied metadata doesn't hide a business event, also after a round trip through the real stores.
+  from the same stream name in another store, with cleared changes or a direct `AddChange`. A snapshot on a new stream with `NoStream`.
+* Copied metadata doesn't hide a business event, also when the ID is copied too. A real mark is recognized after a round trip
+  through the real stores.
+* Marked and unmarked events of the same old contract in one stream.
 * Old contracts skipped and converted, both mixed with new ones in one stream. Also when the old one is the snapshot type.
 * A duplicate payment is still rejected after a restore, from #479, in both kinds of services. The aggregate must check the
   state for that.
