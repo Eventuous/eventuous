@@ -132,4 +132,6 @@ sealed record StateProfile(
         SnapshotRule?   Snapshot,
         FrozenSet<Type> ReservedTypes,
         EventMap        Events
-    );
+    ) {
+    public bool HasReplayPoints => ReplayFrom.Count > 0 || Snapshot != null;
+}

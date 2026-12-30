@@ -15,6 +15,7 @@ public class PersistenceEventSource : EventSource {
     const int UnableToStoreAggregateId = 5;
     const int UnableToReadAggregateId  = 6;
     const int UnableToAppendEventsId   = 7;
+    const int SnapshotSkippedId        = 8;
 
     [NonEvent]
     public void UnableToLoadAggregate<T, TState>(StreamName streamName, Exception exception) where T : Aggregate<TState> where TState : State<TState>, new() {
@@ -36,6 +37,11 @@ public class PersistenceEventSource : EventSource {
         if (IsEnabled(EventLevel.Warning, EventKeywords.All)) UnableToLoadStream(streamName, exception.ToString());
     }
 
+    [NonEvent]
+    internal void SnapshotSkipped(Type stateType, StreamName streamName, long revision, Exception exception) {
+        if (IsEnabled(EventLevel.Warning, EventKeywords.All)) SnapshotSkipped(stateType.Name, streamName, revision.ToString(), exception.ToString());
+    }
+
     [Event(UnableToAppendEventsId, Message = "Unable to append events to {0}: {1}", Level = EventLevel.Error)]
     void UnableToAppendEvents(string stream, string exception) => WriteEvent(UnableToAppendEventsId, stream, exception);
 
@@ -47,4 +53,7 @@ public class PersistenceEventSource : EventSource {
 
     [Event(UnableToLoadStreamId, Message = "Unable to load stream {0}: {1}", Level = EventLevel.Warning)]
     void UnableToLoadStream(string stream, string exception) => WriteEvent(UnableToLoadStreamId, stream, exception);
+
+    [Event(SnapshotSkippedId, Message = "Skipped the snapshot of {0} in stream {1} at revision {2}, it cannot be converted: {3}", Level = EventLevel.Warning)]
+    void SnapshotSkipped(string state, string stream, string revision, string exception) => WriteEvent(SnapshotSkippedId, state, stream, revision, exception);
 }

@@ -1,10 +1,12 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
+using System.Diagnostics.Tracing;
 using System.Text.Json;
 using Eventuous.Sut.Domain.Accounts;
 using Eventuous.Testing;
 using Eventuous.Tests.Fixtures;
+using Shouldly;
 
 namespace Eventuous.Tests;
 
@@ -80,7 +82,7 @@ public class SnapshotTests {
         await Assert.That(account.OriginalVersion).IsEqualTo(2);
 
 #pragma warning disable CS0618 // Type or member is obsolete
-        var legacy = await new StateStore(_raw).LoadState<AccountState>(Stream, cancellationToken);
+        var legacy = await new StateStore(_raw, new DefaultEventSerializer(new(), new TypeMapper())).LoadState<AccountState>(Stream, cancellationToken);
 #pragma warning restore CS0618 // Type or member is obsolete
         await Assert.That(legacy.Balance).IsEqualTo(new Money(15));
     }
@@ -118,9 +120,269 @@ public class SnapshotTests {
         await store.StoreAggregate<BankAccount, AccountState>(Stream, account, cancellationToken: cancellationToken);
     }
 
-    static PersistenceCatalog CreateCatalog(Action<StateBuilder<AccountState>> configure)
+    // Loading with a rule
+
+    [Test]
+    public async Task ShouldLoadFromSnapshot(CancellationToken cancellationToken) {
+        var store = _raw.WithPersistence(CreateCatalog(AddSnapshot));
+        await Seed(cancellationToken, Event(new DepositV2(10)), Event(new DepositV2(15)), Snapshot(new BalanceV1(25)), Event(new DepositV2(5)));
+
+        object[] expected = [new BalanceBroughtForward(new(25)), new Deposited(new(5))];
+
+        foreach (var state in new[] {
+                     await store.LoadState<AccountState, AccountId>(Id, cancellationToken: cancellationToken),
+                     await store.LoadState<AccountState>(Stream, cancellationToken: cancellationToken),
+                 }) {
+            await Assert.That(state.State.Balance).IsEqualTo(new Money(30));
+            await Assert.That(state.StreamVersion).IsEqualTo(new ExpectedStreamVersion(3));
+            await Assert.That(state.Events.SequenceEqual(expected)).IsTrue();
+        }
+
+        foreach (var account in new[] {
+                     await store.LoadAggregate<BankAccount, AccountState, AccountId>(Id, cancellationToken: cancellationToken),
+                     await store.LoadAggregate<BankAccount, AccountState>(Stream, cancellationToken: cancellationToken),
+                 }) {
+            await Assert.That(account.State.Balance).IsEqualTo(new Money(30));
+            await Assert.That(account.OriginalVersion).IsEqualTo(3);
+            await Assert.That(account.Original.SequenceEqual(expected)).IsTrue();
+        }
+
+        // Another state in the same stream
+        var fraud = await store.LoadState<FraudDetectionState>(Stream, cancellationToken: cancellationToken);
+        await Assert.That(fraud.State.DepositCount).IsEqualTo(3);
+        await Assert.That(fraud.StreamVersion).IsEqualTo(new ExpectedStreamVersion(3));
+    }
+
+    [Test]
+    public async Task ShouldCountBusinessEventsSinceReplayPoint(CancellationToken cancellationToken) {
+        var store = _raw.WithPersistence(CreateCatalog(AddSnapshot));
+
+        await Seed(
+            cancellationToken,
+            Event(new DepositV2(10)),
+            Snapshot(new BalanceV1(10)),
+            Event(new DepositV2(1)),
+            Snapshot(new DayClosed()),
+            Event(new DepositV2(2))
+        );
+
+        var target = StreamResolver.ForStream<AccountState>(null, store, null, Stream);
+
+        await Assert.That((await TypedPersistence.Load(store, target, true, cancellationToken)).SinceReplayPoint).IsEqualTo(2);
+        await Assert.That((await TypedPersistence.LoadAll(store, target, true, cancellationToken)).SinceReplayPoint).IsEqualTo(3);
+    }
+
+    [Test]
+    public async Task ShouldNotUseUnmarkedEventAsReplayPoint(CancellationToken cancellationToken) {
+        var store = _raw.WithPersistence(CreateCatalog(AddSnapshot));
+        await Seed(cancellationToken, Event(new DepositV2(10)), Event(new BalanceV1(25)), Event(new DepositV2(5)));
+
+        var state = await store.LoadState<AccountState>(Stream, cancellationToken: cancellationToken);
+
+        await Assert.That(state.State.Balance).IsEqualTo(new Money(30));
+        await Assert.That(state.Events.Length).IsEqualTo(3);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ShouldSkipSnapshotsAfterRuleIsRemoved(bool replayFrom, CancellationToken cancellationToken) {
+        var store = _raw.WithPersistence(CreateCatalog(state => {
+                    if (replayFrom) state.ReplayFrom<PeriodOpened>();
+                }
+            )
+        );
+        await Seed(cancellationToken, Event(new DepositV2(10)), Event(new DepositV2(15)), Snapshot(new BalanceV1(100)), Event(new DepositV2(5)));
+
+        var state = await store.LoadState<AccountState>(Stream, cancellationToken: cancellationToken);
+
+        await Assert.That(state.State.Balance).IsEqualTo(new Money(30));
+        await Assert.That(state.Events.Length).IsEqualTo(3);
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ShouldUseNewestReplayPoint(bool snapshotIsNewest, CancellationToken cancellationToken) {
+        var store    = _raw.WithPersistence(CreateCatalog(state => AddSnapshot(state.ReplayFrom<PeriodOpened>())));
+        var snapshot = Snapshot(new BalanceV1(10));
+        var opened   = Event(new PeriodOpened(20));
+
+        await Seed(cancellationToken, snapshotIsNewest ? [opened, snapshot] : [snapshot, opened]);
+
+        var state = await store.LoadState<AccountState>(Stream, cancellationToken: cancellationToken);
+
+        await Assert.That(state.State.Balance).IsEqualTo(new Money(snapshotIsNewest ? 10 : 20));
+        await Assert.That(state.Events.Length).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task ShouldSkipPageOfSnapshots(CancellationToken cancellationToken) {
+        var store = _raw.WithPersistence(CreateCatalog(state => state.ReplayFrom<PeriodOpened>()));
+        await Seed(cancellationToken, [Event(new PeriodOpened(25)), .. Enumerable.Range(0, 501).Select(_ => Snapshot(new BalanceV1(1)))]);
+
+        var state = await store.LoadState<AccountState>(Stream, cancellationToken: cancellationToken);
+
+        await Assert.That(state.State.Balance).IsEqualTo(new Money(25));
+        await Assert.That(state.StreamVersion).IsEqualTo(new ExpectedStreamVersion(501));
+    }
+
+    // Changed snapshots
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ShouldSkipOrConvertOldContract(bool convert, CancellationToken cancellationToken) {
+        var store = _raw.WithPersistence(CreateCatalog(AddSnapshot, CreateMap(m => {
+                        m.Map<BalanceBroughtForward, NewBalance>("account.balance.v2", e => new(e.Balance.Value), e => new(new(e.Total)));
+                        if (convert) m.Read<BalanceV1, BalanceBroughtForward>("account.balance.v1", e => new(new(e.Amount)));
+                        else m.Map<BalanceV1>("account.balance.v1");
+                    }
+                )
+            )
+        );
+        await Seed(cancellationToken, Snapshot(new NewBalance(10)), Event(new DepositV2(5)), Snapshot(new BalanceV1(100)), Event(new DepositV2(1)));
+
+        var state = await store.LoadState<AccountState>(Stream, cancellationToken: cancellationToken);
+
+        await Assert.That(state.State.Balance).IsEqualTo(new Money(convert ? 101 : 16));
+    }
+
+    [Test]
+    public async Task ShouldSkipSnapshotStoredWithoutContract(CancellationToken cancellationToken) {
+        var store = _raw.WithPersistence(CreateCatalog(AddSnapshot));
+        await Seed(cancellationToken, Event(new DepositV2(10)), Snapshot(new BalanceBroughtForward(new(100))));
+
+        var state = await store.LoadState<AccountState>(Stream, cancellationToken: cancellationToken);
+
+        await Assert.That(state.State.Balance).IsEqualTo(new Money(10));
+    }
+
+    [Test]
+    public async Task ShouldFoldUnmarkedOldContract(CancellationToken cancellationToken) {
+        var map = CreateMap(m => m
+            .Map<BalanceBroughtForward, NewBalance>("account.balance.v2", e => new(e.Balance.Value), e => new(new(e.Total)))
+            .Map<BalanceV1>("account.balance.v1")
+        );
+        var store = _raw.WithPersistence(CreateCatalog<OldContractState>(
+                state => state.Snapshot<BalanceBroughtForward>(s => new(s.Balance)).Every(100).InSameStream(),
+                map
+            )
+        );
+        await Seed(cancellationToken, Event(new BalanceV1(10)), Snapshot(new BalanceV1(100)), Event(new DepositV2(5)));
+
+        var state = await store.LoadState<OldContractState>(Stream, cancellationToken: cancellationToken);
+
+        await Assert.That(state.State.Balance).IsEqualTo(new Money(15));
+    }
+
+    // Broken snapshots
+
+    [Test]
+    public async Task ShouldSkipSnapshotThatCannotBeConverted(CancellationToken cancellationToken) {
+        var stream = new StreamName($"Account-{Guid.NewGuid():N}");
+        var map    = CreateMap(m => m.Map<BalanceBroughtForward, BalanceV1>(
+                "account.balance.v1",
+                e => new(e.Balance.Value),
+                e => e.Amount < 0 ? throw new FormatException("Negative") : new(new(e.Amount))
+            )
+        );
+        var store = _raw.WithPersistence(CreateCatalog(AddSnapshot, map));
+
+        using var log = new WarningLog(stream);
+
+        NewStreamEvent[] events = [
+            Event(new DepositV2(100)),
+            Snapshot(new BalanceV1(25)),
+            Event(new DepositV2(1)),
+            Snapshot(new BalanceV1(-1)),
+            Event(new DepositV2(2)),
+            // Could not be deserialized
+            Snapshot(new DayClosed()) with { Payload = null },
+        ];
+        await _raw.Inner.AppendEvents(stream, ExpectedStreamVersion.NoStream, events, cancellationToken);
+
+        var state = await store.LoadState<AccountState>(stream, cancellationToken: cancellationToken);
+
+        await Assert.That(state.State.Balance).IsEqualTo(new Money(28));
+        await Assert.That(state.StreamVersion).IsEqualTo(new ExpectedStreamVersion(5));
+        await Assert.That(log.Messages.Count).IsEqualTo(1);
+        await Assert.That(log.Messages[0]).Contains("Negative");
+    }
+
+    [Test]
+    public async Task ShouldFailWhenStateRejectsSnapshot(CancellationToken cancellationToken) {
+        var store = _raw.WithPersistence(
+            CreateCatalog<BrokenState>(state => state.Snapshot<BalanceBroughtForward>(_ => new(new(0))).Every(100).InSameStream())
+        );
+        await Seed(cancellationToken, Event(new DepositV2(10)), Snapshot(new BalanceV1(10)));
+
+        await Assert.That(() => LoadBalance()!).Throws<NotSupportedException>();
+
+        return;
+
+        // The state is folded when it's used for the first time
+        async Task<object> LoadBalance() => (await store.LoadState<BrokenState>(Stream, cancellationToken: cancellationToken)).State;
+    }
+
+    [Test]
+    public async Task ShouldCompareSnapshotWithFullHistory(CancellationToken cancellationToken) {
+        var store = _raw.WithPersistence(CreateCatalog(AddSnapshot));
+
+        await Seed(cancellationToken, Event(new DepositV2(10)), Snapshot(new BalanceV1(10)), Event(new DepositV2(5)));
+        await store.EnsureSameReplay<AccountState>(Stream, cancellationToken: cancellationToken);
+
+        await _raw.Inner.AppendEvents(Stream, ExpectedStreamVersion.Any, [Snapshot(new BalanceV1(14))], cancellationToken);
+        await Assert.That(() => store.EnsureSameReplay<AccountState>(Stream, cancellationToken: cancellationToken)).Throws<ShouldAssertException>();
+    }
+
+    static void AddSnapshot(StateBuilder<AccountState> state)
+        => state.Snapshot<BalanceBroughtForward>(s => new(s.Balance)).Every(100).InSameStream();
+
+    static EventMap CreateMap(Action<EventMapBuilder> configure)
+        => EventMap.Create(m => {
+                m.Map<Deposited, DepositV2>("account.deposited.v2", e => new(e.Amount.Value), e => new(new(e.Amount)));
+                m.Map<PeriodOpened>("account.period-opened.v1");
+                configure(m);
+            }
+        );
+
+    static PersistenceCatalog CreateCatalog<TState>(Action<StateBuilder<TState>> configure, EventMap? map = null) where TState : State<TState>, new()
+        => PersistenceCatalog.Create(c => c.Store().State(map ?? AccountEventMap.Create(), configure), new TypeMapper());
+
+    record NewBalance(decimal Total);
+
+    record OldContractState : State<OldContractState> {
+        public Money Balance { get; private init; } = new(0);
+
+        public OldContractState() {
+            On<Deposited>((s, e) => s with { Balance = s.Balance + e.Amount });
+            On<BalanceV1>((s, e) => s with { Balance = new(e.Amount) });
+            On<BalanceBroughtForward>((s, e) => s with { Balance = e.Balance });
+        }
+    }
+
+    record BrokenState : State<BrokenState> {
+        public BrokenState() => On<BalanceBroughtForward>((_, _) => throw new NotSupportedException());
+    }
+
+    // Other tests can write to the same event source
+    sealed class WarningLog(string stream) : EventListener {
+        public List<string> Messages { get; } = [];
+
+        protected override void OnEventSourceCreated(EventSource eventSource) {
+            if (eventSource.Name == "eventuous.persistence") EnableEvents(eventSource, EventLevel.Warning);
+        }
+
+        protected override void OnEventWritten(EventWrittenEventArgs eventData) {
+            var message = string.Format(eventData.Message ?? "", [.. eventData.Payload ?? []]);
+            if (stream != null && message.Contains(stream)) lock (Messages) Messages.Add(message);
+        }
+    }
+
+    static PersistenceCatalog CreateCatalog(Action<StateBuilder<AccountState>> configure, EventMap? map = null)
         => PersistenceCatalog.Create(
-            c => c.Store().Stream<AccountId>("Account", AccountEventMap.Create(), s => s.For(configure).For<FraudDetectionState>()),
+            c => c.Store().Stream<AccountId>("Account", map ?? AccountEventMap.Create(), s => s.For(configure).For<FraudDetectionState>()),
             new TypeMapper()
         );
 

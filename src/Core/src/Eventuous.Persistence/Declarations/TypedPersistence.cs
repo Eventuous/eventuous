@@ -3,6 +3,8 @@
 
 namespace Eventuous;
 
+using static Diagnostics.PersistenceEventSource;
+
 /// <summary>
 /// Events to fold, with the version of the stream they were read from.
 /// Without a state profile, the payload of an event that could not be deserialized is null.
@@ -10,8 +12,9 @@ namespace Eventuous;
 /// </summary>
 /// <param name="Version">Version of the stream</param>
 /// <param name="FromReplayPoint">True if the first event is a replay point of the state, so there can be older events in the stream</param>
+/// <param name="SinceReplayPoint">Number of business events after the replay point, or in the whole stream if there's none</param>
 /// <param name="Events">Events in the order of the stream</param>
-readonly record struct LoadedEvents(ExpectedStreamVersion Version, bool FromReplayPoint, object[] Events);
+readonly record struct LoadedEvents(ExpectedStreamVersion Version, bool FromReplayPoint, int SinceReplayPoint, object[] Events);
 
 /// <summary>
 /// Loads and appends events of a resolved target. With a state profile, events are converted using its event map.
@@ -20,7 +23,7 @@ static class TypedPersistence {
     const int PageSize = 500;
 
     /// <summary>
-    /// Reads the stream from the newest replay point of the state, or the whole stream if there's none. The result has no events and the <see cref="ExpectedStreamVersion.NoStream"/> version
+    /// Reads the stream from the newest replay point of the state, which can be a generated snapshot, or the whole stream if there's none. The result has no events and the <see cref="ExpectedStreamVersion.NoStream"/> version
     /// if there's no stream and <paramref name="failIfNotFound"/> is false.
     /// </summary>
     /// <exception cref="StreamNotFound">Thrown if there's no stream and <paramref name="failIfNotFound"/> is true</exception>
@@ -28,7 +31,7 @@ static class TypedPersistence {
     /// <exception cref="InvalidOperationException">Thrown if the target has a profile and an event has no payload,
     /// or if the stream cannot be read backwards consistently</exception>
     public static Task<LoadedEvents> Load(IEventReader reader, PersistenceTarget target, bool failIfNotFound, CancellationToken cancellationToken)
-        => target.Profile is { ReplayFrom.Count: > 0 } profile
+        => target.Profile is { HasReplayPoints: true } profile
             ? LoadFromReplayPoint(reader, target.Stream, profile, failIfNotFound, cancellationToken)
             : LoadAll(reader, target, failIfNotFound, cancellationToken);
 
@@ -39,7 +42,7 @@ static class TypedPersistence {
     public static async Task<LoadedEvents> LoadAll(IEventReader reader, PersistenceTarget target, bool failIfNotFound, CancellationToken cancellationToken) {
         var streamEvents = await reader.ReadStream(target.Stream, StreamReadPosition.Start, failIfNotFound, cancellationToken).NoContext();
 
-        if (streamEvents.Length == 0) return new(ExpectedStreamVersion.NoStream, false, []);
+        if (streamEvents.Length == 0) return new(ExpectedStreamVersion.NoStream, false, 0, []);
 
         var events = new List<object>(streamEvents.Length);
 
@@ -48,7 +51,7 @@ static class TypedPersistence {
         }
 
         // Snapshots are left out, but they still count for the version
-        return new(new(streamEvents[^1].Revision), false, [.. events]);
+        return new(new(streamEvents[^1].Revision), false, events.Count, [.. events]);
     }
 
     static async Task<LoadedEvents> LoadFromReplayPoint(
@@ -61,6 +64,7 @@ static class TypedPersistence {
         var   events   = new List<object>();
         var   position = StreamReadPosition.End;
         var   found    = false;
+        var   since    = 0;
         long? version  = null;
         long? oldest   = null;
 
@@ -81,13 +85,22 @@ static class TypedPersistence {
                     oldest  =   streamEvent.Revision;
                     received++;
 
-                    if (SnapshotMark.IsSnapshot(streamEvent)) continue;
+                    if (SnapshotMark.IsSnapshot(streamEvent)) {
+                        if (RestoreSnapshot(streamEvent, stream, profile) is not { } snapshot) continue;
+
+                        events.Add(snapshot);
+                        found = true;
+
+                        break;
+                    }
 
                     var evt = ToDomain(streamEvent, stream, profile);
                     events.Add(evt);
                     found = profile.ReplayFrom.Contains(evt.GetType());
 
                     if (found) break;
+
+                    since++;
                 }
             } catch (StreamNotFound) when (version == null && !failIfNotFound) {
                 break;
@@ -101,11 +114,11 @@ static class TypedPersistence {
             position = new(oldest!.Value - 1);
         }
 
-        if (version == null) return new(ExpectedStreamVersion.NoStream, false, []);
+        if (version == null) return new(ExpectedStreamVersion.NoStream, false, 0, []);
 
         events.Reverse();
 
-        return new(new(version.Value), found, [.. events]);
+        return new(new(version.Value), found, since, [.. events]);
     }
 
     /// <summary>
@@ -149,6 +162,28 @@ static class TypedPersistence {
     /// <exception cref="InvalidOperationException">Thrown if the target has a profile and the event has no payload</exception>
     public static object? GetPayload(StreamEvent streamEvent, PersistenceTarget target)
         => target.Profile == null ? streamEvent.Payload : ToDomain(streamEvent, target.Stream, target.Profile);
+
+    /// <summary>
+    /// Gets the domain event of a generated snapshot, or null if the state cannot be restored from it: it's a snapshot of another state,
+    /// it has an old contract that isn't converted, or the conversion fails. The load then goes on to older events.
+    /// </summary>
+    static object? RestoreSnapshot(StreamEvent streamEvent, StreamName stream, StateProfile profile) {
+        if (profile.Snapshot is not { } rule || streamEvent.Payload is not { } payload) return null;
+
+        var storedType = payload.GetType();
+        // Without a rule to read it, the payload is the domain event, unless the map writes that one as another contract
+        var domainType = profile.Events.GetDomainType(storedType) ?? (profile.Events.CanWrite(rule.EventType) ? null : storedType);
+
+        if (domainType != rule.EventType) return null;
+
+        try {
+            return profile.Events.ToDomain(payload);
+        } catch (EventMappingException e) {
+            Log.SnapshotSkipped(profile.StateType, stream, streamEvent.Revision, e);
+
+            return null;
+        }
+    }
 
     static object ToDomain(StreamEvent streamEvent, StreamName stream, StateProfile profile)
         => streamEvent.Payload != null
