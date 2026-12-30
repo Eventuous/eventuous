@@ -51,6 +51,8 @@ All in `src/Core/src/Eventuous.Persistence` unless stated otherwise.
 
 Not in this plan: the experimental Spyglass generator folds all the payloads of a stream itself, so it also folds snapshots. It needs its own change.
 
+Also not in this plan: snapshots outside the stream. They need the revision they were taken at, see "Later: a snapshot store" in the spec. In the same stream, the position of the snapshot is that revision.
+
 ## Examples
 
 What the result looks like for a user. The tasks and tests must match these.

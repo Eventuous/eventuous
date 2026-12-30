@@ -251,6 +251,14 @@ It fits next to `.InSameStream()`, for example as `.InStore<T>()`, with an inter
 writes one if it's newer. A separate stream can be one implementation. The triggers, the event map and `State.When` stay
 the same, so adding it after 1.0 breaks nothing.
 
+Outside the stream, a snapshot must record the revision of the last event it includes, and that event's ID. In the same
+stream its own position says this: the append is atomic and checks the version, so the snapshot includes everything before
+it. A load from another place reads the snapshot first, and then the stream forwards from the recorded revision:
+
+* The first event must have the recorded ID. It's already in the snapshot, so it isn't folded. If it's missing or has
+  another ID, the stream was truncated or created again, and the snapshot isn't used.
+* The version is the revision of the last event read. Without newer events, that's the recorded revision.
+
 ## Delivery
 
 1. **`ReplayFrom`**: the declaration, backwards loading, `LoadFullHistory`, the test helper and the store fixes.
