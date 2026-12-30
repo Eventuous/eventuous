@@ -56,8 +56,9 @@ public class TieredEventReader(IEventReader hotReader, IEventReader archiveReade
 
         foreach (var evt in hotEvents) yield return evt;
 
-        // When the hot store read reached revision 0, no events can precede it
-        if (hotEvents.Length >= count || (hotEvents.Length > 0 && hotEvents[^1].Revision == 0)) yield break;
+        // When the hot store read reached revision 0, no events can precede it.
+        // If the hot store has no such stream, only the archive can tell if it exists.
+        if ((hotEvents.Length >= count && !hotNotFound) || (hotEvents.Length > 0 && hotEvents[^1].Revision == 0)) yield break;
 
         // The archive is only read when the caller needs more than the hot store returned, so most reads work without it
         var archiveStart = hotEvents.Length > 0 ? new(hotEvents[^1].Revision - 1) : start;

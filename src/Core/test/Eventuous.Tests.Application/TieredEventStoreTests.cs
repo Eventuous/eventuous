@@ -85,6 +85,17 @@ public class TieredEventStoreTests {
     }
 
     [Test]
+    [Arguments(0)]
+    [Arguments(10)]
+    public async Task Reading_missing_stream_backwards_fails(int count) {
+        var store = new TieredEventStore(new InMemoryEventStore(), new InMemoryEventStore());
+
+        await Should.ThrowAsync<StreamNotFound>(async () => {
+            await foreach (var _ in store.ReadEventsBackwards(Stream, StreamReadPosition.End, count, default)) { }
+        });
+    }
+
+    [Test]
     public async Task Archive_is_not_read_before_hot_events_are_consumed() {
         var events = Enumerable.Range(3, 3)
             .Select(i => new StreamEvent(Guid.NewGuid(), i, new(), "application/json", i, DateTime.UtcNow)).ToArray();
