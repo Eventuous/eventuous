@@ -473,7 +473,7 @@ public class SnapshotTests {
         days.Emit(new BalanceV1(1));
 
         var exception = await Assert.That(
-                () => _raw.WithPersistence(catalog).StoreAggregate<Days, DaysState>(new("Days-1"), days, cancellationToken: cancellationToken)
+                () => _raw.WithPersistence(catalog).StoreAggregate<Days, DaysState>(new("Days-1"), days, cancellationToken: cancellationToken)!
             )
             .Throws<InvalidOperationException>();
 

@@ -23,7 +23,7 @@ public sealed class SnapshotBuilder<TState> where TState : State<TState>, new() 
     }
 
     /// <summary>
-    /// Creates a snapshot when at least this many business events were stored since the last replay point, which is the last snapshot
+    /// Creates a snapshot when at least this many business events are stored since the last replay point, which is the last snapshot
     /// or the last event declared with <see cref="StateBuilder{TState}.ReplayFrom{TEvent}"/>.
     /// </summary>
     /// <param name="events">Number of events, at least one</param>
@@ -64,6 +64,10 @@ public sealed class SnapshotBuilder<TState> where TState : State<TState>, new() 
     /// <summary>
     /// Stores snapshots in the stream of the state, in the same append as the events
     /// </summary>
+    /// <remarks>
+    /// A snapshot is a marked event, so subscriptions get it too, and it counts for the stream version. It's always the last event of the append.
+    /// It is only created if the state is known to match the stream: it was loaded by the library, and the append expects the loaded version.
+    /// </remarks>
     /// <returns>Builder of the state, to add other rules</returns>
     /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created</exception>
     public StateBuilder<TState> InSameStream() {

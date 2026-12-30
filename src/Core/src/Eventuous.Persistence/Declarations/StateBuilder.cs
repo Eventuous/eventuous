@@ -47,6 +47,27 @@ public sealed class StateBuilder<TState> where TState : State<TState>, new() {
     /// A state can have one snapshot. Finish the declaration with <see cref="SnapshotBuilder{TState}.Every"/> and
     /// <see cref="SnapshotBuilder{TState}.InSameStream"/>.
     /// </summary>
+    /// <remarks>
+    /// <para>After a load from a snapshot, the older events aren't there. Domain logic must use the state to find out what happened before,
+    /// so the snapshot must include everything that the state needs for it.</para>
+    /// <para>Snapshots don't replace the history. Without the older events, a snapshot cannot be changed, and other states and projections
+    /// of the stream can be wrong.</para>
+    /// <para>To change what a snapshot contains or means, map it to a new stored contract, and keep the old one registered. Old snapshots
+    /// are then skipped, or converted if the event map has a rule to read them.</para>
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// services.AddPersistence().Stream&lt;AccountId&gt;("Account", map, stream => stream
+    ///     .For&lt;AccountState&gt;(state => state
+    ///         .ReplayFrom&lt;PeriodOpened&gt;()
+    ///         .Snapshot&lt;BalanceBroughtForward&gt;(s => new(s.Balance))
+    ///         .Every(100)
+    ///         .OrAfter&lt;DayClosed&gt;()
+    ///         .InSameStream()
+    ///     )
+    /// );
+    /// </code>
+    /// </example>
     /// <param name="create">Function that creates the snapshot from the final state. If it fails, the error is logged and the events are stored without a snapshot.</param>
     /// <typeparam name="TEvent">Domain type of the snapshot. The state must handle it, and it cannot be used for business events.</typeparam>
     /// <exception cref="PersistenceConfigurationException">Thrown if the state doesn't handle the snapshot or already has one, if the type is also used
