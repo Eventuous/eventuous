@@ -91,7 +91,7 @@ public static class StateStoreFunctions {
             CancellationToken cancellationToken
         ) where TState : State<TState>, new() {
         try {
-            var (version, events) = await TypedPersistence.Load(reader, target, failIfNotFound, cancellationToken).NoContext();
+            var (version, _, events) = await TypedPersistence.Load(reader, target, failIfNotFound, cancellationToken).NoContext();
 
             return new(target.Stream, version, events);
         } catch (StreamNotFound) when (!failIfNotFound) {

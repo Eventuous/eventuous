@@ -59,6 +59,30 @@ public class DeclaredPersistenceTests {
     [Test]
     [Arguments(ServiceType.Aggregate)]
     [Arguments(ServiceType.Functional)]
+    public async Task ShouldHandleCommandFromReplayPoint(ServiceType type, CancellationToken cancellationToken) {
+        var catalog = PersistenceCatalog.Create(
+            c => c.Store().Stream<AccountId>("Account", AccountEventMap.Create(), s => s.For<AccountState>(state => state.ReplayFrom<PeriodOpened>())),
+            _typeMapper
+        );
+        object[] seed = [new DepositV2(10), new DepositV2(15), new PeriodOpened(25), new DepositV2(5)];
+        await Seed(_raw, Stream, cancellationToken, seed);
+
+        object[]? history = null;
+
+        var result = await HandleOk(CreateService(type, _raw.WithPersistence(catalog), new() { OnHistory = x => history = x }), 7, cancellationToken);
+
+        await Assert.That(result.State.Balance).IsEqualTo(new Money(37));
+        await Assert.That(result.Changes.Select(x => x.Event).SequenceEqual([new Deposited(new(7))])).IsTrue();
+        await Assert.That(history!.SequenceEqual([new PeriodOpened(25), new Deposited(new(5))])).IsTrue();
+        await AssertStored(_raw, Stream, cancellationToken, [.. seed, new DepositV2(7)]);
+
+        var stored = await _raw.ReadStream(Stream, StreamReadPosition.Start, cancellationToken: cancellationToken);
+        await Assert.That(stored[^1].Revision).IsEqualTo(4);
+    }
+
+    [Test]
+    [Arguments(ServiceType.Aggregate)]
+    [Arguments(ServiceType.Functional)]
     public async Task ShouldReturnDomainEvents(ServiceType type, CancellationToken cancellationToken) {
         var result = await HandleOk(CreateService(type, _store), 10, cancellationToken);
 
@@ -500,6 +524,7 @@ public class DeclaredPersistenceTests {
         public AmendEvent?                  ServiceAmendEvent { get; init; }
         public PersistenceCatalog?          Catalog           { get; init; }
         public StreamNameMap?               StreamNameMap     { get; init; }
+        public Action<object[]>?            OnHistory         { get; init; }
         public ITypeMapper?                 TypeMapper        { get; init; }
     }
 
@@ -526,6 +551,8 @@ public class DeclaredPersistenceTests {
             if (options.ResolveWriter != null) builder.ResolveWriter(options.ResolveWriter);
 
             var handler = builder.Act((account, cmd) => {
+                    options.OnHistory?.Invoke([.. account.Original]);
+
                     if (options.Event != null) account.Emit(options.Event);
                     else account.Deposit(cmd.Amount);
                 }
@@ -553,7 +580,12 @@ public class DeclaredPersistenceTests {
             if (options.ResolveReader != null) builder.ResolveReader(options.ResolveReader);
             if (options.ResolveWriter != null) builder.ResolveWriter(options.ResolveWriter);
 
-            var handler = builder.Act((_, _, cmd) => [options.Event ?? new Deposited(new(cmd.Amount))]);
+            var handler = builder.Act((_, history, cmd) => {
+                    options.OnHistory?.Invoke([.. history]);
+
+                    return [options.Event ?? new Deposited(new(cmd.Amount))];
+                }
+            );
 
             if (options.AmendAppend != null) handler.AmendAppend(options.AmendAppend);
         }

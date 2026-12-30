@@ -220,7 +220,7 @@ public static class AggregatePersistenceExtensions {
         var aggregate = (factoryRegistry ?? AggregateFactoryRegistry.Instance).CreateInstance<TAggregate, TState>();
 
         try {
-            var (version, events) = await TypedPersistence.Load(eventReader, target, failIfNotFound, cancellationToken).NoContext();
+            var (version, _, events) = await TypedPersistence.Load(eventReader, target, failIfNotFound, cancellationToken).NoContext();
             if (events.Length == 0) return aggregate;
             aggregate.Load(version.Value, events);
         } catch (StreamNotFound) when (!failIfNotFound) {
