@@ -133,11 +133,7 @@ public class AppendOrderTests {
         await DowngradeSchema(connection);
         await Execute(connection, "CREATE USER deployer WITHOUT LOGIN; ALTER ROLE db_ddladmin ADD MEMBER deployer;");
 
-        await using var stream = typeof(Schema).Assembly.GetManifestResourceStream(
-            typeof(Schema).Assembly.GetManifestResourceNames().Single(x => x.EndsWith("1_Schema.sql"))
-        );
-        using var reader = new StreamReader(stream!);
-        var       script = (await reader.ReadToEndAsync()).Replace("__schema__", _schema.SchemaName);
+        var script = await ReadSchemaScript();
 
         await Execute(connection, "EXECUTE AS USER = 'deployer';");
         // ReSharper disable once AccessToDisposedClosure
@@ -150,6 +146,45 @@ public class AppendOrderTests {
             connection
         );
         await Assert.That((int)(await command.ExecuteScalarAsync())!).IsEqualTo(1);
+    }
+
+    /// <summary>
+    /// SQL Server ignores a GRANT to the current user without an error.
+    /// </summary>
+    [Test]
+    public async Task ShouldKeepPermissionsOfUserThatRunsUpgrade() {
+        await using var connection = await Open();
+        await DowngradeSchema(connection);
+
+        await Execute(
+            connection,
+            $"""
+             CREATE USER deployer WITHOUT LOGIN;
+             ALTER ROLE db_owner ADD MEMBER deployer;
+             GRANT EXECUTE ON {_schema.AppendEvents} TO deployer;
+             GRANT EXECUTE ON TYPE::{_schema.SchemaName}.StreamMessage TO deployer;
+             """
+        );
+
+        await Execute(connection, "EXECUTE AS USER = 'deployer';");
+        await Execute(connection, await ReadSchemaScript());
+        await Execute(connection, "REVERT;");
+
+        await Assert.That(await ReadPermissions(connection)).IsEquivalentTo([
+            "append_events deployer GRANT",
+            "append_ordered_events deployer GRANT",
+            "OrderedStreamMessage deployer GRANT",
+            "StreamMessage deployer GRANT"
+        ]);
+    }
+
+    async Task<string> ReadSchemaScript() {
+        await using var stream = typeof(Schema).Assembly.GetManifestResourceStream(
+            typeof(Schema).Assembly.GetManifestResourceNames().Single(x => x.EndsWith("1_Schema.sql"))
+        );
+        using var reader = new StreamReader(stream!);
+
+        return (await reader.ReadToEndAsync()).Replace("__schema__", _schema.SchemaName);
     }
 
     static NewStreamEvent[] CreateBatch()
