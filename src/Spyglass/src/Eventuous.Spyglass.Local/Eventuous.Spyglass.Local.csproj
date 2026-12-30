@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+    <PropertyGroup>
+        <TargetFrameworks>net10.0</TargetFrameworks>
+        <!-- The .NET 11 SDK injects a Debug browser initializer that expects a running hot reload provider. -->
+        <EnableHotReloadInRuntimeConfigDevFile>false</EnableHotReloadInRuntimeConfigDevFile>
+        <PackAsTool>true</PackAsTool>
+        <ToolCommandName>eventuous-spyglass</ToolCommandName>
+        <Description>Run a local, read-only Blazor inspector for Eventuous event histories and state changes.</Description>
+        <PackageReadmeFile>README.md</PackageReadmeFile>
+    </PropertyGroup>
+    <ItemGroup>
+        <ProjectReference Include="$(LocalRoot)\Eventuous.Spyglass.Client\Eventuous.Spyglass.Client.csproj"/>
+        <ProjectReference Include="$(LocalRoot)\Eventuous.Spyglass.Components\Eventuous.Spyglass.Components.csproj"/>
+        <Compile Include="$(CoreRoot)\Eventuous.Shared\Tools\TaskExtensions.cs" Link="Tools\TaskExtensions.cs"/>
+        <InternalsVisibleTo Include="Eventuous.Tests.Spyglass.Local"/>
+        <None Include="README.md" Pack="true" PackagePath="\"/>
+    </ItemGroup>
+</Project>

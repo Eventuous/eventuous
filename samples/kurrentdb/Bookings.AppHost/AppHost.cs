@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Eventuous.Spyglass.Aspire;
 using Scalar.Aspire;
 
 var builder = DistributedApplication.CreateBuilder(args);
@@ -59,5 +60,17 @@ builder.AddScalarApiReference()
     .WithApiReference(payments)
     .WaitFor(bookings)
     .WaitFor(payments);
+
+if (builder.ExecutionContext.IsRunMode) {
+    // The sample services allow keyless Spyglass access only in Development.
+    bookings.WithEnvironment("DOTNET_ENVIRONMENT", "Development");
+    payments.WithEnvironment("DOTNET_ENVIRONMENT", "Development");
+
+    builder.AddSpyglass(projectPath: "../../../src/Spyglass/src/Eventuous.Spyglass.Local/Eventuous.Spyglass.Local.csproj")
+        .WithService(bookings)
+        .WithService(payments)
+        .WaitFor(bookings)
+        .WaitFor(payments);
+}
 
 builder.Build().Run();

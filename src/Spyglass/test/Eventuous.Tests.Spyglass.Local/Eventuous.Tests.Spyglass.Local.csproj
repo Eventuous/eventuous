@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFrameworks>net10.0</TargetFrameworks>
+    </PropertyGroup>
+    <ItemGroup>
+        <FrameworkReference Include="Microsoft.AspNetCore.App"/>
+        <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing"/>
+        <ProjectReference Include="$(LocalRoot)\Eventuous.Spyglass.Local\Eventuous.Spyglass.Local.csproj"/>
+    </ItemGroup>
+</Project>

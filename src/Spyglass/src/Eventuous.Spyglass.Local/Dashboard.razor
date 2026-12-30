@@ -1,0 +1,86 @@
+@* Copyright (C) Eventuous HQ OÜ. All rights reserved
+   Licensed under the Apache License, Version 2.0. *@
+@using Eventuous.Spyglass.Client
+@using Eventuous.Spyglass.Components
+@using Microsoft.AspNetCore.Components.Web
+@implements IDisposable
+@inject IReadOnlyList<ServiceEndpoint> Services
+@inject HttpClient Http
+
+<header class="masthead">
+    <div class="bar">
+        <h1>
+            <svg viewBox="0 0 36 36" aria-hidden="true">
+                <circle cx="15" cy="15" r="11" />
+                <path d="M23 23l9 9M10 15h10m-5-5v10" />
+            </svg>
+            Spyglass <span>Local</span>
+        </h1>
+        @if (Services.Count > 0) {
+            <div class="connections">
+                <label for="service">Service</label>
+                <select id="service" @bind="_index" @bind:after="ConnectAsync">
+                    @for (var i = 0; i < Services.Count; i++) {
+                        <option value="@i">@Services[i].Name</option>
+                    }
+                </select>
+                <button @onclick="ConnectAsync" disabled="@(_request is not null)" title="Discover types again after a service restart">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4v6h-6M21 10a9 9 0 1 0 0 5" /></svg>
+                    Refresh types
+                </button>
+            </div>
+        }
+    </div>
+</header>
+
+<main>
+    @if (Services.Count == 0) {
+        <section class="message">
+            <h2>Connect a service</h2>
+            <p>Enable Spyglass in your development service, then restart the tool with its base URL.</p>
+            <code>eventuous-spyglass --service http://localhost:5051</code>
+            <p>For a protected service, set <code>Spyglass__Services__0__ApiKey</code> in the tool environment.</p>
+        </section>
+    }
+    else if (_error is not null) {
+        <div class="message" role="alert">@_error</div>
+    }
+    else if (_session is { } session) {
+        <SpyglassInspector @key="session" Registry="session.Registry" Load="session.Load" />
+    }
+    else {
+        <div class="message" role="status">Discovering types in @Services[_index].Name…</div>
+    }
+</main>
+
+@code {
+    int                      _index;
+    InspectorSession?        _session;
+    string?                  _error;
+    CancellationTokenSource? _request;
+
+    protected override Task OnInitializedAsync() => Services.Count == 0 ? Task.CompletedTask : ConnectAsync();
+
+    async Task ConnectAsync() {
+        _request?.Cancel();
+        using var request = new CancellationTokenSource();
+        _request = request;
+        _session = null;
+        _error   = null;
+
+        try {
+            var session = await Services[_index].ConnectAsync(Http, request.Token);
+            if (!request.IsCancellationRequested) _session = session;
+        } catch (OperationCanceledException) when (request.IsCancellationRequested) {
+            // Another selection superseded this request.
+        } catch (SpyglassClientException e) {
+            if (!request.IsCancellationRequested) _error = e.Message;
+        } catch (ArgumentException) {
+            if (!request.IsCancellationRequested) _error = "Check the configured service URL and access key. Use an HTTP or HTTPS base URL without credentials, query or fragment.";
+        } finally {
+            if (_request == request) _request = null;
+        }
+    }
+
+    public void Dispose() => _request?.Cancel();
+}
