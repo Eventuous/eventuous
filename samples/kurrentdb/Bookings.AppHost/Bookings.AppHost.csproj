@@ -10,6 +10,7 @@
     <ItemGroup>
         <ProjectReference Include="..\Bookings\Bookings.csproj"/>
         <ProjectReference Include="..\Bookings.Payments\Bookings.Payments.csproj"/>
+        <ProjectReference Include="$(SrcRoot)\Spyglass\src\Eventuous.Spyglass.Aspire\Eventuous.Spyglass.Aspire.csproj" IsAspireProjectResource="false"/>
     </ItemGroup>
 
     <ItemGroup>
