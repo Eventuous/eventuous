@@ -1,0 +1,197 @@
+@* Copyright (C) Eventuous HQ OÜ. All rights reserved
+   Licensed under the Apache License, Version 2.0. *@
+@using Microsoft.AspNetCore.Components.Web
+@using System.Text.Json
+
+<section class="inspector" aria-label="Event inspector">
+    @if (_type is null) {
+        <div class="notice" role="status">
+            <strong>No registered types</strong>
+            <span>This service has no aggregates or standalone states to inspect.</span>
+        </div>
+    }
+    else {
+        <div class="lookup">
+            <form @onsubmit="ReloadAsync" @onsubmit:preventDefault>
+                <label>
+                    Type
+                    <select @bind="TypeId">
+                        @foreach (var entry in Registry) {
+                            <option value="@entry.Id">
+                                @(entry.AggregateType is null ? $"{entry.StateType} · Standalone state" : $"{entry.AggregateType} · Aggregate")
+                            </option>
+                        }
+                    </select>
+                </label>
+                <label>
+                    Entity ID
+                    <input @bind="EntityId" @bind:event="oninput" placeholder="Enter an ID" required autocomplete="off" spellcheck="false" />
+                </label>
+                <button type="submit" disabled="@(string.IsNullOrWhiteSpace(EntityId) || (_request is not null && _events is null))">
+                    @if (_events is null) {
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <circle cx="10" cy="10" r="7" />
+                            <path d="m15 15 6 6" />
+                        </svg>
+                        <span>Inspect</span>
+                    }
+                    else {
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M21 4v6h-6M21 10a9 9 0 1 0 0 5" />
+                        </svg>
+                        <span>Reload</span>
+                    }
+                </button>
+            </form>
+            <details @key="_type.Id">
+                <summary>@_type.StateType <span>· Type details</span></summary>
+                <dl>
+                    @if (_type.AggregateType is not null) {
+                        <dt>Methods</dt>
+                        <dd>@(_type.Methods.Count > 0 ? string.Join(", ", _type.Methods) : "None")</dd>
+                    }
+                    <dt>Handled events</dt>
+                    <dd>@(_type.Events.Count > 0 ? string.Join(", ", _type.Events) : "None")</dd>
+                </dl>
+            </details>
+        </div>
+
+        @if (_events is { Count: > 0 }) {
+            <div class="workspace">
+                <section class="timeline" aria-label="Event timeline">
+                    <header>
+                        <h3>Timeline</h3>
+                        <span class="count">@_events.Count @(_events.Count == 1 ? "event" : "events")</span>
+                    </header>
+                    <div class="history" role="radiogroup" aria-label="Select an event">
+                        @for (var i = _events.Count - 1; i >= 0; i--) {
+                            var index = i;
+                            <label @key="index" class="step">
+                                <input type="radio" name="@_timeline" checked="@(_version == index)" value="@index" @onchange="() => SelectAsync(index)" />
+                                <span class="marker" aria-hidden="true"></span>
+                                <span class="version">v@(index)</span>
+                                <span>@_events[index].EventType</span>
+                                @if (index == _events.Count - 1) {
+                                    <span class="latest">Latest</span>
+                                }
+                            </label>
+                        }
+                    </div>
+                    @if (_events.Count > 1) {
+                        <small><kbd>↑</kbd> <kbd>↓</kbd> Navigate events</small>
+                    }
+                </section>
+
+                <div class="inspection">
+                    <section class="diff" aria-label="State changes">
+                        <header aria-live="polite">
+                            <span class="badge">v@(_version)</span>
+                            <h3>@_events[_version].EventType</h3>
+                            @if (_changes is not null) {
+                                <span class="count">@_changes.Count @(_changes.Count == 1 ? "change" : "changes")</span>
+                            }
+                        </header>
+                        @if (_request is not null) {
+                            <div class="notice" role="status">
+                                @(_snapshot is null ? $"Loading state at v{_version}…" : $"Comparing with v{_version - 1}…")
+                            </div>
+                        }
+                        else if (_error is not null) {
+                            <div class="notice" role="alert">
+                                @_error
+                                <button type="button" @onclick="() => SelectAsync(_version)">Retry</button>
+                            </div>
+                        }
+                        else if (_version == 0) {
+                            <div class="notice">First event · There is no previous state to compare.</div>
+                        }
+                        else if (_changes is { Count: 0 }) {
+                            <div class="notice">This event did not change the state.</div>
+                        }
+                        else if (_changes is not null) {
+                            <table aria-label="State changes">
+                                <thead>
+                                    <tr>
+                                        <th scope="col">State path</th>
+                                        <th scope="col">Before <span>v@(_version - 1)</span></th>
+                                        <th scope="col">After <span>v@(_version)</span></th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var change in _changes) {
+                                        <tr>
+                                            <th scope="row">
+                                                <code>@change.Path</code>
+                                                @if (change.Before is null) {
+                                                    <span class="added">Added</span>
+                                                }
+                                                else if (change.After is null) {
+                                                    <span class="removed">Removed</span>
+                                                }
+                                            </th>
+                                            <td class="before" data-label="Before v@(_version - 1)">
+                                                @if (change.Before is { } before) {
+                                                    <code>@before.GetRawText()</code>
+                                                }
+                                                else {
+                                                    <em>Absent</em>
+                                                }
+                                            </td>
+                                            <td class="after" data-label="After v@(_version)">
+                                                @if (change.After is { } after) {
+                                                    <code>@after.GetRawText()</code>
+                                                }
+                                                else {
+                                                    <em>Absent</em>
+                                                }
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        }
+                    </section>
+                    @if (_snapshot is not null) {
+                        <div class="documents">
+                            <section>
+                                <header><h3>Event payload</h3></header>
+                                <pre tabindex="0" aria-label="Event payload JSON">@JsonSerializer.Serialize(_events[_version].Payload, Indented)</pre>
+                            </section>
+                            <section>
+                                <header><h3>State after event</h3><span class="count">v@(_version)</span></header>
+                                <pre tabindex="0" aria-label="State JSON">@JsonSerializer.Serialize(_snapshot.State, Indented)</pre>
+                            </section>
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+        else if (_request is not null) {
+            <div class="notice" role="status">Loading event history…</div>
+        }
+        else if (_error is not null) {
+            <div class="notice" role="alert">
+                @_error
+                <button type="button" @onclick="ReloadAsync">Retry</button>
+            </div>
+        }
+        else if (_events is not null) {
+            <div class="notice" role="status">
+                <strong>No events found</strong>
+                <span>Check the entity ID or reload after an event is recorded.</span>
+            </div>
+        }
+        else {
+            <div class="notice">
+                <svg class="empty" viewBox="0 0 48 48" aria-hidden="true">
+                    <path d="M10 11v10m0 6v10M20 8h19M20 24h12M20 40h19" />
+                    <circle cx="10" cy="8" r="3" />
+                    <circle cx="10" cy="24" r="3" />
+                    <circle cx="10" cy="40" r="3" />
+                </svg>
+                <strong>Inspect @(_type.AggregateType ?? _type.StateType)</strong>
+                <span>Enter an entity ID to explore events and compare state changes.</span>
+            </div>
+        }
+    }
+</section>
