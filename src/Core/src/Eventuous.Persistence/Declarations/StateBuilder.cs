@@ -26,6 +26,7 @@ public sealed class StateBuilder<TState> where TState : State<TState>, new() {
     /// <remarks>
     /// The loaded history starts at that event too, both in <see cref="Aggregate{T}.Original"/> and in <see cref="FoldedEventStream{T}.Events"/>.
     /// Domain logic must use the state to find out about anything that happened before. The store must support reading streams backwards.
+    /// Events before the replay point are not converted, but stores can still deserialize some of them, so keep their stored types registered.
     /// </remarks>
     /// <typeparam name="TEvent">Domain event type, the state must handle it</typeparam>
     /// <exception cref="PersistenceConfigurationException">Thrown if the state doesn't handle the event, or if the catalog is already created</exception>
