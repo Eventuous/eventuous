@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <IncludeTestHost>true</IncludeTestHost>
+    </PropertyGroup>
+    <ItemGroup>
+        <ProjectReference Include="$(LocalRoot)\Eventuous.Spyglass.Client\Eventuous.Spyglass.Client.csproj"/>
+        <ProjectReference Include="$(SrcRoot)\Experimental\src\Eventuous.Spyglass\Eventuous.Spyglass.csproj"/>
+        <ProjectReference Include="$(SrcRoot)\Testing\src\Eventuous.Testing\Eventuous.Testing.csproj"/>
+        <ProjectReference Include="$(RepoRoot)\samples\kurrentdb\Bookings\Bookings.csproj" Aliases="BookingsApp"/>
+        <ProjectReference Include="$(RepoRoot)\samples\kurrentdb\Bookings.Payments\Bookings.Payments.csproj" Aliases="PaymentsApp"/>
+    </ItemGroup>
+</Project>

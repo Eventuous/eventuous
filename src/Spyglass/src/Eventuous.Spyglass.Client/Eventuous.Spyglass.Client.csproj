@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <Description>Read aggregate and standalone state histories from the Eventuous Spyglass HTTP API.</Description>
+        <PackageReadmeFile>README.md</PackageReadmeFile>
+    </PropertyGroup>
+    <ItemGroup>
+        <None Include="README.md" Pack="true" PackagePath="\"/>
+        <Compile Include="$(CoreRoot)\Eventuous.Shared\Tools\TaskExtensions.cs" Link="Tools\TaskExtensions.cs"/>
+        <Using Include="Eventuous.Tools"/>
+    </ItemGroup>
+</Project>
