@@ -95,31 +95,37 @@ public class SingleActiveHostedService : IHostedService {
 
         while (!ct.IsCancellationRequested) {
             try {
-                var acquisitionStartedAt = _timeProvider.GetTimestamp();
-                var lease = await leaseProvider.TryAcquire(_group.GroupName, intervals.LeaseDuration, ct).NoContext();
+                var heldLease = await HeldLease.Acquire(
+                    leaseProvider, _group.GroupName, intervals.LeaseDuration, intervals.RenewInterval, _timeProvider, _log, ct
+                ).NoContext();
 
-                if (lease == null) {
+                if (heldLease == null) {
                     _log?.LogDebug("Holding: lease {Group} is held by another instance", _group.GroupName);
                 }
                 else {
-                    var ownership = new LeaseOwnership(lease, acquisitionStartedAt, intervals.LeaseDuration, _timeProvider);
+                    ActiveEnd? end = null;
 
-                    if (ownership.IsExpired) {
-                        _log?.LogWarning("Lease {Group} expired before activation", _group.GroupName);
-                    }
-                    else {
-                        ActiveEnd end;
-                        using (var activePhase = new ActivePhase(this, ownership, leaseProvider, intervals, ct)) {
+                    await using (heldLease.NoContext()) {
+                        if (heldLease.LeaseLostToken.IsCancellationRequested) {
+                            if (heldLease.RenewalError is not null) {
+                                end = ActiveEnd.CircuitBreakerOpen;
+                            }
+                            else {
+                                _log?.LogWarning("Lease {Group} expired before activation", _group.GroupName);
+                            }
+                        }
+                        else {
+                            using var activePhase = new ActivePhase(this, heldLease, intervals, ct);
                             end = await activePhase.Run().NoContext();
                         }
+                    }
 
-                        if (end == ActiveEnd.CircuitBreakerOpen) {
-                            _log?.LogWarning(
-                                "Circuit breaker open for group {Group}; cooling down for {Delay} before rejoining",
-                                _group.GroupName, intervals.CircuitBreakerDelay
-                            );
-                            await DelayQuietly(intervals.CircuitBreakerDelay, ct).NoContext();
-                        }
+                    if (end == ActiveEnd.CircuitBreakerOpen) {
+                        _log?.LogWarning(
+                            "Circuit breaker open for group {Group}; cooling down for {Delay} before rejoining",
+                            _group.GroupName, intervals.CircuitBreakerDelay
+                        );
+                        await DelayQuietly(intervals.CircuitBreakerDelay, ct).NoContext();
                     }
                 }
             } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
@@ -133,6 +139,8 @@ public class SingleActiveHostedService : IHostedService {
 
     enum ActiveEnd { LeaseLost, CircuitBreakerOpen }
 
+    enum DrainEnd { Drained, LeaseLost, TimedOut }
+
     ILeaseProvider? ResolveLeaseProvider() {
         if (_services is IKeyedServiceProvider keyed && keyed.GetKeyedService<ILeaseProvider>(_group.GroupName) is { } keyedStore) {
             return keyedStore;
@@ -143,8 +151,7 @@ public class SingleActiveHostedService : IHostedService {
 
     sealed class ActivePhase(
         SingleActiveHostedService host,
-        LeaseOwnership ownership,
-        ILeaseProvider leaseProvider,
+        HeldLease heldLease,
         SingleActiveIntervals intervals,
         CancellationToken cancellationToken
     ) : IDisposable {
@@ -200,31 +207,41 @@ public class SingleActiveHostedService : IHostedService {
             }
         }
 
-        // Renews from acquisition so a slow connect cannot expire the lease mid-startup. The ownership context
-        // tracks the latest lease so teardown releases its current store token (e.g. a blob lease id), even when
-        // this exits by throwing.
+        // HeldLease renews from acquisition so a slow connect cannot expire the lease mid-startup.
+        // Poll subscription state on the previous renewal cadence and observe lease loss through its token.
         async Task<GroupEnd> HoldGroup() {
-            // Renew while the group is still coming up, watching for a started subscription that stops:
-            // one that drops mid-startup must stop the rest from starting, so the in-flight Subscribe is
-            // cancelled during teardown rather than left connecting.
-            while (!_startup.IsCompleted) {
-                if (_started.Any(s => !s.IsRunning)) return GroupEnd.SubscriptionStopped;
+            using var holdCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, heldLease.LeaseLostToken);
 
-                if (!await TryRenewWithinBudget(cancellationToken).NoContext())
-                    return GroupEnd.LeaseLostDuringStartup;
+            try {
+                while (!_startup.IsCompleted) {
+                    if (_started.Any(s => !s.IsRunning)) return GroupEnd.SubscriptionStopped;
+                    if (heldLease.LeaseLostToken.IsCancellationRequested) return ClassifyLeaseEnd(duringStartup: true);
+
+                    await Task.Delay(intervals.RenewInterval, holdCts.Token).NoContext();
+                }
+
+                // Surface failed startup rather than holding the lease with nothing running.
+                await _startup.NoContext();
+
+                if (heldLease.LeaseLostToken.IsCancellationRequested) return ClassifyLeaseEnd(duringStartup: true);
+
+                while (true) {
+                    if (_subscriptions.Any(s => !s.IsRunning)) return GroupEnd.SubscriptionStopped;
+                    if (heldLease.LeaseLostToken.IsCancellationRequested) return ClassifyLeaseEnd(duringStartup: false);
+
+                    await Task.Delay(intervals.RenewInterval, holdCts.Token).NoContext();
+                }
+            } catch (OperationCanceledException) when (
+                !cancellationToken.IsCancellationRequested && heldLease.LeaseLostToken.IsCancellationRequested
+            ) {
+                return ClassifyLeaseEnd(duringStartup: !_startup.IsCompleted);
             }
+        }
 
-            // Surface failed startup rather than holding the lease with nothing running.
-            await _startup.NoContext();
-
-            if (ownership.IsExpired) return GroupEnd.LeaseLostDuringStartup;
-
-            while (true) {
-                if (_subscriptions.Any(s => !s.IsRunning)) return GroupEnd.SubscriptionStopped;
-
-                if (!await TryRenewWithinBudget(cancellationToken).NoContext())
-                    return GroupEnd.LeaseLost;
-            }
+        GroupEnd ClassifyLeaseEnd(bool duringStartup) {
+            // A provider exception is not confirmed loss; preserve it for Run's circuit-breaker path.
+            heldLease.ThrowIfRenewalFailed();
+            return duringStartup ? GroupEnd.LeaseLostDuringStartup : GroupEnd.LeaseLost;
         }
 
         // Tears the active phase down: cancel startup and let it finish (so StopSubscriptions doesn't race an
@@ -248,7 +265,7 @@ public class SingleActiveHostedService : IHostedService {
 
                 host._log?.LogWarning("Lost lease {Group}; transport teardown may still be in progress", host._group.GroupName);
             } else {
-                var end = await StopWhileRenewing().NoContext();
+                var end = await Drain().NoContext();
 
                 releaseLease = end == DrainEnd.Drained;
 
@@ -264,91 +281,33 @@ public class SingleActiveHostedService : IHostedService {
 
             RemoveHealthReports();
 
-            if (releaseLease) await ReleaseLease().NoContext();
+            if (releaseLease) await heldLease.ReleaseAsync().NoContext();
         }
 
         enum GroupEnd { LeaseLostDuringStartup, LeaseLost, SubscriptionStopped }
 
-        enum DrainEnd { Drained, LeaseLost, TimedOut }
-
-        // One renew cycle bounded by the remaining ownership budget. A provider that ignores cancellation
-        // cannot keep the caller waiting, and a response received after the deadline is not accepted. A
-        // supplied drain completes the wait immediately without starting a renewal.
-        async Task<bool> TryRenewWithinBudget(CancellationToken ct, Task? drain = null) {
-            var remainingBudget = ownership.RemainingBudget;
-            if (remainingBudget <= TimeSpan.Zero) return false;
-
-            using var renewalBudgetCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            renewalBudgetCts.CancelAfter(remainingBudget);
-
-            try {
-                var renewalDelay = Task.Delay(intervals.RenewInterval, renewalBudgetCts.Token);
-
-                if (drain is not null) {
-                    var firstCompleted = await Task.WhenAny(renewalDelay, drain).NoContext();
-                    if (firstCompleted == drain) return true;
-                }
-
-                await renewalDelay.NoContext();
-                ct.ThrowIfCancellationRequested();
-
-                if (drain is { IsCompleted: true }) return true;
-
-                var renewalStartedAt = host._timeProvider.GetTimestamp();
-                var renewalRequest = leaseProvider.Renew(ownership.CurrentLease, renewalBudgetCts.Token).AsTask();
-
-                // The deadline can abandon the provider task; observe a fault that arrives later.
-                _ = renewalRequest.ContinueWith(static task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
-
-                var renewedLease = await renewalRequest.WaitAsync(renewalBudgetCts.Token).NoContext();
-                ct.ThrowIfCancellationRequested();
-
-                return renewedLease is not null &&
-                       !renewalBudgetCts.IsCancellationRequested &&
-                       ownership.TryExtend(renewedLease, renewalStartedAt);
-            } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
-                throw;
-            } catch (OperationCanceledException) when (renewalBudgetCts.IsCancellationRequested || ownership.IsExpired) {
-                return false;
-            } catch (Exception) when (!ct.IsCancellationRequested && ownership.IsExpired) {
-                return false;
-            }
-        }
-
-        // True only if the operation completed before lease loss; renew exceptions propagate.
-        async Task<bool> RenewWhile(Task operation, CancellationToken ct) {
-            while (!operation.IsCompleted) {
-                if (!await TryRenewWithinBudget(ct, operation).NoContext()) return false;
-            }
-
-            return !ownership.IsExpired;
-        }
-
-        // Renew during the drain, bounded by StopTimeout and the ownership deadline.
-        async Task<DrainEnd> StopWhileRenewing() {
-            using var stopCts    = new CancellationTokenSource();
+        // HeldLease keeps renewing while the drain runs. The wait ends on drain completion, StopTimeout,
+        // or lease loss; anything but a clean drain cancels the transport's own teardown token.
+        async Task<DrainEnd> Drain() {
+            using var drainCts   = new CancellationTokenSource();
             using var timeoutCts = new CancellationTokenSource(intervals.StopTimeout);
-            var stopping = StopSubscriptions(stopCts.Token);
+            using var waitCts    = CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, heldLease.LeaseLostToken);
 
-            DrainEnd end;
+            var draining = StopSubscriptions(drainCts.Token);
+            var end      = DrainEnd.Drained;
 
             try {
-                end = await RenewWhile(stopping, timeoutCts.Token).NoContext()
-                    ? DrainEnd.Drained
-                    : DrainEnd.LeaseLost;
+                await draining.WaitAsync(waitCts.Token).NoContext();
+                if (heldLease.LeaseLostToken.IsCancellationRequested) end = DrainEnd.LeaseLost;
             } catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested) {
                 end = DrainEnd.TimedOut;
-            } catch (Exception e) {
-                // A renewal error is not a confirmed loss — the lease may still be valid. The caller lets it
-                // lapse rather than releasing, since the drain is being cut short either way.
-                host._log?.LogWarning(e, "Failed to renew lease {Group} during teardown", host._group.GroupName);
+            } catch (OperationCanceledException) when (heldLease.LeaseLostToken.IsCancellationRequested) {
                 end = DrainEnd.LeaseLost;
             }
 
-            // Anything but a clean drain cuts the wait short; the transport's own teardown budget carries the rest.
-            if (end != DrainEnd.Drained) stopCts.Cancel();
+            if (end != DrainEnd.Drained) drainCts.Cancel();
 
-            await stopping.NoContext();
+            await draining.NoContext();
 
             return end;
         }
@@ -388,41 +347,12 @@ public class SingleActiveHostedService : IHostedService {
             }
         }
 
-        async Task ReleaseLease() {
-            try {
-                await leaseProvider.Release(ownership.CurrentLease, CancellationToken.None).NoContext();
-            } catch (Exception e) {
-                host._log?.LogWarning(e, "Failed to release lease {Group}", host._group.GroupName);
-            }
-        }
-
         void OnSubscribed(string subscriptionId) => host._health?.ReportHealthy(subscriptionId);
 
         void OnDropped(string subscriptionId, DropReason dropReason, Exception? exception)
             => host._health?.ReportUnhealthy(subscriptionId, exception);
 
         public void Dispose() => _activeCts.Dispose();
-    }
-
-    sealed class LeaseOwnership(Lease lease, long acquiredAtTimestamp, TimeSpan leaseDuration, TimeProvider timeProvider) {
-        readonly TimeSpan     _leaseDuration = leaseDuration;
-        readonly TimeProvider _timeProvider = timeProvider;
-        long                  _validFromTimestamp = acquiredAtTimestamp;
-
-        public Lease CurrentLease { get; private set; } = lease;
-
-        public TimeSpan RemainingBudget => _leaseDuration - _timeProvider.GetElapsedTime(_validFromTimestamp);
-        public bool IsExpired => HasExpiredSince(_validFromTimestamp);
-
-        public bool TryExtend(Lease renewedLease, long renewalStartedAt) {
-            if (IsExpired || HasExpiredSince(renewalStartedAt)) return false;
-
-            CurrentLease        = renewedLease;
-            _validFromTimestamp = renewalStartedAt;
-            return true;
-        }
-
-        bool HasExpiredSince(long fromTimestamp) => _timeProvider.GetElapsedTime(fromTimestamp) >= _leaseDuration;
     }
 
     static async Task DelayQuietly(TimeSpan delay, CancellationToken ct) {

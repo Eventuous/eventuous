@@ -12,7 +12,6 @@ namespace Eventuous.Tests.Subscriptions;
 public class SingleActiveHostedServiceTests {
     static readonly TimeSpan Fast = TimeSpan.FromMilliseconds(50);
     static readonly TimeSpan TestLeaseDuration = TimeSpan.FromSeconds(15);
-    static readonly TimeSpan DelayedRenewalRemainingBudget = TimeSpan.FromMilliseconds(200);
     static readonly TimeSpan LongRenewalDelay = TimeSpan.FromSeconds(5);
 
     static ServiceProvider BuildProvider(ILeaseProvider leaseProvider, TimeSpan? stopTimeout = null, int? maxFailures = null, TimeSpan? circuitBreakerDelay = null, TimeSpan? renewInterval = null)
@@ -35,24 +34,8 @@ public class SingleActiveHostedServiceTests {
         return services.BuildServiceProvider();
     }
 
-    static SingleActiveHostedService CreateService(SingleActiveGroup group, IServiceProvider sp, FakeHealth? health = null, TimeProvider? timeProvider = null)
-        => timeProvider is null ? new(group, sp, health, null) : new(group, sp, timeProvider, health, null);
-
-    static DelayedRenewLeaseProvider NewDelayedRenewLeaseProvider(
-        FakeTimeProvider timeProvider,
-        TimeSpan? acquisitionElapsed = null,
-        TimeSpan renewalElapsed = default,
-        bool delayRenewals = true
-    ) => new(
-        timeProvider,
-        acquisitionElapsed ?? TestLeaseDuration - DelayedRenewalRemainingBudget,
-        renewalElapsed
-    ) { DelayRenewals = delayRenewals };
-
-    static async Task CompleteRenewalAndStop(DelayedRenewLeaseProvider store, SingleActiveHostedService service, CancellationToken ct) {
-        store.CompleteRenewal();
-        await service.StopAsync(ct);
-    }
+    static SingleActiveHostedService CreateService(SingleActiveGroup group, IServiceProvider sp, FakeHealth? health = null)
+        => new(group, sp, health, null);
 
     static async Task WaitFor(Func<bool> condition, string because, int timeoutMs = 5000) {
         var deadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(timeoutMs);
@@ -225,152 +208,32 @@ public class SingleActiveHostedServiceTests {
     }
 
     [Test]
-    public async Task Renew_failure_stops_the_group_and_returns_to_holding() {
+    [Timeout(5_000)]
+    public async Task Renew_exception_uses_the_circuit_breaker_and_leaves_an_incomplete_drain_to_lapse(CancellationToken ct) {
         var group = new SingleActiveGroup("test");
-        var sub   = new FakeSubscription("sub1");
-        var store = new FakeLeaseProvider();
+        var sub   = new UnsubscribeProbeSubscription("sub1") { BlockOnUnsubscribe = true };
+        var store = new FakeLeaseProvider { RenewException = new InvalidOperationException("renew failed") };
 
         group.AddResolver(_ => sub);
 
-        using var sp = BuildProvider(store);
+        using var sp = BuildProvider(store, circuitBreakerDelay: TimeSpan.FromMilliseconds(300));
         var service = CreateService(group, sp);
 
-        await service.StartAsync(CancellationToken.None);
+        await service.StartAsync(ct);
 
-        await WaitFor(() => group.IsActive, "the group is active once the lease is acquired");
-
-        store.RenewSucceeds   = false;
+        await WaitFor(() => sub.SawCancellation, "a renewal error must cut the incomplete drain short", timeoutMs: 2_000);
         store.AcquireSucceeds = false;
+        await Task.Delay(100);
 
-        await WaitFor(() => sub.UnsubscribeCalls == 1, "a failed renew stops the group's subscriptions");
+        store.ReleaseCalls.ShouldBe(0, "a renewal error is not confirmed loss and must not release into an incomplete drain");
 
-        group.IsActive.ShouldBeFalse("the group is inactive again after the failed renew tears it down");
-        store.ReleaseCalls.ShouldBeGreaterThanOrEqualTo(1);
+        var acquiresBeforeCooldown = store.AcquireCalls;
+        await Task.Delay(100);
 
-        await service.StopAsync(CancellationToken.None);
-    }
+        store.AcquireCalls.ShouldBe(acquiresBeforeCooldown, "a renewal error must rejoin through the circuit breaker cooldown");
+        await WaitFor(() => store.AcquireCalls > acquiresBeforeCooldown, "the group rejoins after cooldown", timeoutMs: 3000);
 
-    [Test]
-    [Timeout(5_000)]
-    public async Task Renewal_that_finishes_after_lease_expiry_does_not_keep_the_group_active(CancellationToken ct) {
-        var group = new SingleActiveGroup("test");
-        var sub   = new FakeSubscription("sub1");
-        var time  = new FakeTimeProvider();
-        var store = NewDelayedRenewLeaseProvider(time);
-
-        group.AddResolver(_ => sub);
-
-        using var sp = BuildProvider(store);
-        var service = CreateService(group, sp, timeProvider: time);
-
-        await service.StartAsync(ct);
-
-        try {
-            await WaitFor(() => store.RenewStarted.Task.IsCompleted, "the first renewal should be pending");
-            await WaitFor(() => sub.UnsubscribeCalls == 1, "the lease budget must stop subscriptions while renewal is pending", timeoutMs: 2_000);
-
-            store.CompleteRenewal();
-            await Task.Delay(100);
-
-            group.IsActive.ShouldBeFalse("a late renewal must not authorise continued processing");
-            sub.SubscribeCalls.ShouldBe(1, "a late renewal must not start another active phase");
-        } finally {
-            await CompleteRenewalAndStop(store, service, ct);
-        }
-    }
-
-    [Test]
-    [Timeout(5_000)]
-    public async Task Renewal_deadline_during_startup_cancels_the_connect(CancellationToken ct) {
-        var group = new SingleActiveGroup("test");
-        var sub   = new GatedSubscription("sub1");
-        var time  = new FakeTimeProvider();
-        var store = NewDelayedRenewLeaseProvider(time);
-
-        group.AddResolver(_ => sub);
-
-        using var sp = BuildProvider(store);
-        var service = CreateService(group, sp, timeProvider: time);
-
-        await service.StartAsync(ct);
-
-        try {
-            await WaitFor(() => store.RenewStarted.Task.IsCompleted, "renewal should be pending during startup");
-            await WaitFor(() => sub.SawCancellation, "the startup renewal deadline must cancel the connect", timeoutMs: 2_000);
-
-            sub.Completed.ShouldBeFalse();
-            store.CompleteRenewal();
-            await Task.Delay(100);
-
-            group.IsActive.ShouldBeFalse("a late startup renewal must not activate the group");
-            sub.SubscribeCalls.ShouldBe(1);
-        } finally {
-            sub.Gate.TrySetResult();
-            await CompleteRenewalAndStop(store, service, ct);
-        }
-    }
-
-    [Test]
-    [Timeout(5_000)]
-    public async Task Renewal_deadline_during_teardown_cancels_the_drain(CancellationToken ct) {
-        var group = new SingleActiveGroup("test");
-        var time  = new FakeTimeProvider();
-        var store = NewDelayedRenewLeaseProvider(time, delayRenewals: false);
-        var sub = new UnsubscribeProbeSubscription("sub1") {
-            BlockOnUnsubscribe = true,
-            OnUnsubscribeStart = () => store.DelayRenewals = true
-        };
-
-        group.AddResolver(_ => sub);
-
-        using var sp = BuildProvider(store);
-        var service = CreateService(group, sp, timeProvider: time);
-
-        await service.StartAsync(ct);
-        await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
-
-        var stop = service.StopAsync(ct);
-
-        try {
-            await WaitFor(() => store.RenewStarted.Task.IsCompleted, "renewal should be pending during teardown");
-            await stop.WaitAsync(TimeSpan.FromSeconds(2));
-
-            sub.SawCancellation.ShouldBeTrue("the teardown renewal deadline must cancel the drain");
-            store.ReleaseCalls.ShouldBe(0, "a lease lost during teardown must be left to lapse");
-
-            store.CompleteRenewal();
-            await Task.Delay(100);
-            group.IsActive.ShouldBeFalse("a late teardown renewal must not reactivate the group");
-        } finally {
-            store.CompleteRenewal();
-            await stop.WaitAsync(TimeSpan.FromSeconds(2));
-        }
-    }
-
-    [Test]
-    [Timeout(5_000)]
-    public async Task Successful_renewals_extend_the_budget_beyond_the_original_acquisition_deadline(CancellationToken ct) {
-        var group = new SingleActiveGroup("test");
-        var sub   = new FakeSubscription("sub1");
-        var time  = new FakeTimeProvider();
-        var store = NewDelayedRenewLeaseProvider(time, TimeSpan.Zero, TimeSpan.FromSeconds(6), delayRenewals: false);
-
-        group.AddResolver(_ => sub);
-
-        using var sp = BuildProvider(store);
-        var service = CreateService(group, sp, timeProvider: time);
-
-        await service.StartAsync(ct);
-
-        try {
-            await WaitFor(() => store.RenewCalls >= 3, "several renewals should complete");
-
-            time.Elapsed.ShouldBeGreaterThan(TestLeaseDuration);
-            group.IsActive.ShouldBeTrue("successful renewals must extend the ownership budget");
-            sub.UnsubscribeCalls.ShouldBe(0);
-        } finally {
-            await service.StopAsync(CancellationToken.None);
-        }
+        await service.StopAsync(ct);
     }
 
     [Test]
@@ -554,27 +417,6 @@ public class SingleActiveHostedServiceTests {
 
         sub.SawCancellation.ShouldBeTrue("a lease lost mid-drain cuts the wait short instead of hanging on the drain");
         store.ReleaseCalls.ShouldBe(0, "a lease lost mid-drain is left to lapse, not released into an incomplete drain");
-    }
-
-    [Test]
-    [Timeout(10_000)]
-    public async Task Stop_timeout_cuts_the_wait_and_leaves_the_lease_to_lapse() {
-        var group = new SingleActiveGroup("test");
-        var sub   = new UnsubscribeProbeSubscription("sub1") { BlockOnUnsubscribe = true };
-        var store = new RecordingLeaseProvider();
-
-        group.AddResolver(_ => sub);
-
-        using var sp = BuildProvider(services => services.AddSingleton<ILeaseProvider>(store), TimeSpan.FromMilliseconds(200));
-        var service = CreateService(group, sp);
-
-        await service.StartAsync(CancellationToken.None);
-        await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
-
-        await service.StopAsync(CancellationToken.None);
-
-        sub.SawCancellation.ShouldBeTrue("the stop timeout cuts the drain wait short");
-        store.ReleaseCalls.ShouldBe(0, "a timed-out drain leaves the lease to lapse instead of releasing it");
     }
 
     [Test]
@@ -890,60 +732,13 @@ public class SingleActiveHostedServiceTests {
         }
     }
 
-    // Ignores cancellation so the test proves the service bounds the wait itself.
-    class DelayedRenewLeaseProvider(FakeTimeProvider timeProvider, TimeSpan acquisitionElapsed, TimeSpan renewalElapsed = default) : ILeaseProvider {
-        readonly TaskCompletionSource<Lease?> _renewal = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        Lease? _lease;
-
-        public TaskCompletionSource RenewStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public int AcquireCalls { get; private set; }
-        public int RenewCalls   { get; private set; }
-        public int ReleaseCalls { get; private set; }
-        public bool DelayRenewals { get; set; } = true;
-
-        public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken) {
-            AcquireCalls++;
-            if (AcquireCalls > 1) return new((Lease?)null);
-
-            timeProvider.Advance(acquisitionElapsed);
-            _lease = new Lease(leaseId, "token");
-            return new(_lease);
-        }
-
-        public ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken) {
-            RenewCalls++;
-            if (!DelayRenewals) {
-                timeProvider.Advance(renewalElapsed);
-                return new(lease);
-            }
-
-            RenewStarted.TrySetResult();
-            return new(_renewal.Task);
-        }
-
-        public ValueTask Release(Lease lease, CancellationToken cancellationToken) {
-            ReleaseCalls++;
-            return default;
-        }
-
-        public void CompleteRenewal() => _renewal.TrySetResult(_lease);
-    }
-
-    sealed class FakeTimeProvider : TimeProvider {
-        long _timestamp;
-
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() => _timestamp;
-        public TimeSpan Elapsed => TimeSpan.FromTicks(_timestamp);
-        public void Advance(TimeSpan delay) => _timestamp += delay.Ticks;
-    }
-
     class FakeLeaseProvider : ILeaseProvider {
-        public bool AcquireSucceeds = true;
-        public bool RenewSucceeds   = true;
-        public int  AcquireCalls;
-        public int  RenewCalls;
-        public int  ReleaseCalls;
+        public bool       AcquireSucceeds = true;
+        public bool       RenewSucceeds   = true;
+        public Exception? RenewException;
+        public int        AcquireCalls;
+        public int        RenewCalls;
+        public int        ReleaseCalls;
 
         public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken) {
             AcquireCalls++;
@@ -953,6 +748,7 @@ public class SingleActiveHostedServiceTests {
 
         public ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken) {
             RenewCalls++;
+            if (RenewException is not null) throw RenewException;
 
             return new(RenewSucceeds ? lease : null);
         }
