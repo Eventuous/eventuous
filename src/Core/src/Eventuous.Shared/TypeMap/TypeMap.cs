@@ -48,21 +48,21 @@ public class TypeMap<TV> {
     }
 
     // ReSharper disable once StaticMemberInGenericType
-    static volatile int index = -1;
+    static volatile int lastIndex = -1;
 
     const int DefaultCapacity = 10;
 
     // ReSharper disable once UnusedTypeParameter
     static class TypeSlot<T> {
         // ReSharper disable once StaticMemberInGenericType
-        internal static readonly int Index = Interlocked.Increment(ref index);
+        internal static readonly int Index = Interlocked.Increment(ref lastIndex);
     }
 
     static int GetIndex<TK>() => TypeSlot<TK>.Index;
 
     static int RecommendedCapacity {
         get {
-            var capacity = index + 1;
+            var capacity = lastIndex + 1;
 
             if (capacity < DefaultCapacity) {
                 capacity = DefaultCapacity;

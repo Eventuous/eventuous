@@ -309,7 +309,7 @@ sealed class CommitDiagnosticCounter : IObserver<DiagnosticListener>, IObserver<
     readonly string            _subscriptionId;
     readonly IDisposable       _allListeners;
     readonly List<IDisposable> _subscriptions = [];
-    readonly object            _positionLock  = new();
+    readonly Lock              _positionLock  = new();
 
     ulong? _maxPosition;
 

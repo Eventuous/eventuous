@@ -27,11 +27,11 @@ public class EndOfStreamSourceKeyTests {
 
         await Assert.That(first.EndOfStreamSourceKey).IsEqualTo(same.EndOfStreamSourceKey);
         await Assert.That(first.EndOfStreamSourceKey).IsEqualTo(overridden.EndOfStreamSourceKey);
-        await Assert.That(first.EndOfStreamSourceKey).IsNotEqualTo(other.EndOfStreamSourceKey);
-        await Assert.That(first.EndOfStreamSourceKey).IsNotEqualTo(otherSchema.EndOfStreamSourceKey);
-        await Assert.That(first.EndOfStreamSourceKey).IsNotEqualTo(stream.EndOfStreamSourceKey);
+        await Assert.That<object?>(first.EndOfStreamSourceKey).IsNotEqualTo(other.EndOfStreamSourceKey);
+        await Assert.That<object?>(first.EndOfStreamSourceKey).IsNotEqualTo(otherSchema.EndOfStreamSourceKey);
+        await Assert.That<object?>(first.EndOfStreamSourceKey).IsNotEqualTo(stream.EndOfStreamSourceKey);
         await Assert.That(stream.EndOfStreamSourceKey).IsEqualTo(sameStream.EndOfStreamSourceKey);
-        await Assert.That(stream.EndOfStreamSourceKey).IsNotEqualTo(otherStream.EndOfStreamSourceKey);
+        await Assert.That<object?>(stream.EndOfStreamSourceKey).IsNotEqualTo(otherStream.EndOfStreamSourceKey);
     }
 
     [Test]
@@ -64,9 +64,9 @@ public class EndOfStreamSourceKeyTests {
 
         await Assert.That(Equals(first.EndOfStreamSourceKey, second.EndOfStreamSourceKey)).IsEqualTo(!customConfiguration);
         await Assert.That(Equals(stream.EndOfStreamSourceKey, sameStream.EndOfStreamSourceKey)).IsEqualTo(!customConfiguration);
-        await Assert.That(first.EndOfStreamSourceKey).IsNotEqualTo(otherSchema.EndOfStreamSourceKey);
-        await Assert.That(first.EndOfStreamSourceKey).IsNotEqualTo(stream.EndOfStreamSourceKey);
-        await Assert.That(stream.EndOfStreamSourceKey).IsNotEqualTo(otherStream.EndOfStreamSourceKey);
+        await Assert.That<object?>(first.EndOfStreamSourceKey).IsNotEqualTo(otherSchema.EndOfStreamSourceKey);
+        await Assert.That<object?>(first.EndOfStreamSourceKey).IsNotEqualTo(stream.EndOfStreamSourceKey);
+        await Assert.That<object?>(stream.EndOfStreamSourceKey).IsNotEqualTo(otherStream.EndOfStreamSourceKey);
     }
 
     [Test]
@@ -75,7 +75,7 @@ public class EndOfStreamSourceKeyTests {
         await using var otherSource = NpgsqlDataSource.Create("Host=localhost;Database=one");
         await using var first = All(source, "first", "schema");
         await using var second = All(otherSource, "second", "schema");
-        await Assert.That(first.EndOfStreamSourceKey).IsNotEqualTo(second.EndOfStreamSourceKey);
+        await Assert.That<object?>(first.EndOfStreamSourceKey).IsNotEqualTo(second.EndOfStreamSourceKey);
     }
 
     [Test]

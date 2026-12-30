@@ -254,3 +254,11 @@ resharper_web_config_wrong_module_highlighting = warning
 indent_style = space
 indent_size = 4
 tab_width = 4
+
+# Names that repeat the names of the interfaces they refer to, such as IDefineExecution
+[src/Core/gen/Eventuous.Shared.Generators/{EventUsageAnalyzer,WellKnownTypeNames}.cs]
+resharper_inconsistent_naming_highlighting = none
+
+# TUnit is read as a type parameter prefix and a word
+[test/Eventuous.TestHelpers.TUnit/Logging/*.cs]
+resharper_inconsistent_naming_highlighting = none

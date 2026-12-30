@@ -47,7 +47,7 @@ public sealed class IntegrationFixture : IAsyncInitializer, IAsyncDisposable {
     }
 
     public async ValueTask DisposeAsync() {
-        _muxer.Dispose();
+        await _muxer.DisposeAsync();
         await _redisContainer.DisposeAsync();
         _listener.Dispose();
     }

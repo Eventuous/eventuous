@@ -168,7 +168,7 @@ public partial class SubscriptionFixture<TSubscription, TSubscriptionOptions, TE
         }
     }
 
-    static string GetSchemaName() => NormaliseRegex().Replace(new Faker().Internet.UserName(), "").ToLower();
+    static string GetSchemaName() => NormaliseRegex().Replace(new Faker().Internet.UserName(), "").ToLowerInvariant();
 
     [GeneratedRegex(@"[\.\-\s]")]
     private static partial Regex NormaliseRegex();

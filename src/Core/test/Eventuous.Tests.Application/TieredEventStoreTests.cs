@@ -45,7 +45,7 @@ public class TieredEventStoreTests {
     [Arguments(true)]
     public async Task Archive_read_failure_is_not_reported_as_a_missing_stream(bool cancelled) {
         using var cancellation = new CancellationTokenSource();
-        if (cancelled) cancellation.Cancel();
+        if (cancelled) await cancellation.CancelAsync();
         Exception failure = cancelled ? new OperationCanceledException(cancellation.Token) : new IOException("Archive unavailable");
         var archive = new FailingReader(failure);
         var store = new TieredEventStore(new InMemoryEventStore(), archive);

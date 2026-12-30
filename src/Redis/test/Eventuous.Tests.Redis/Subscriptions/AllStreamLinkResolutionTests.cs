@@ -32,7 +32,7 @@ public class AllStreamLinkResolutionTests {
 
         events.Select(x => x.StreamPosition).ShouldBe([10000L, 10010L]);
 
-        ((RecordingDatabase)(object)database).Ranges
+        ((RecordingDatabase)database).Ranges
             .Select(r => $"{r.Key} {r.MinId} {r.MaxId} {r.Count}")
             .ShouldBe([$"{stream} 1000-0 1000-0 1", $"{stream} 1001-0 1001-0 1"], "each range must start and end at the linked entry");
     }
@@ -75,14 +75,14 @@ public class AllStreamLinkResolutionTests {
 
         public static IDatabase Create(StreamEntry[] links, StreamEntry[] entries) {
             var proxy = Create<IDatabase, RecordingDatabase>();
-            var self  = (RecordingDatabase)(object)proxy;
+            var self  = (RecordingDatabase)proxy;
             self._links   = links;
             self._entries = entries;
 
             return proxy;
         }
 
-        protected override object? Invoke(MethodInfo? method, object?[]? args) {
+        protected override object Invoke(MethodInfo? method, object?[]? args) {
             switch (method?.Name) {
                 case nameof(IDatabaseAsync.StreamReadAsync):
                     return Task.FromResult(_links);
