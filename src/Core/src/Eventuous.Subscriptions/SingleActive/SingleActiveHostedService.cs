@@ -95,38 +95,14 @@ public class SingleActiveHostedService : IHostedService {
 
         while (!ct.IsCancellationRequested) {
             try {
-                var heldLease = await HeldLease.Acquire(
-                    leaseProvider, _group.GroupName, intervals.LeaseDuration, intervals.RenewInterval, _timeProvider, _log, ct
-                ).NoContext();
+                var end = await RunIteration(leaseProvider, intervals, ct).NoContext();
 
-                if (heldLease == null) {
-                    _log?.LogDebug("Holding: lease {Group} is held by another instance", _group.GroupName);
-                }
-                else {
-                    ActiveEnd? end = null;
-
-                    await using (heldLease.NoContext()) {
-                        if (heldLease.LeaseLostToken.IsCancellationRequested) {
-                            if (heldLease.RenewalError is not null) {
-                                end = ActiveEnd.CircuitBreakerOpen;
-                            }
-                            else {
-                                _log?.LogWarning("Lease {Group} expired before activation", _group.GroupName);
-                            }
-                        }
-                        else {
-                            using var activePhase = new ActivePhase(this, heldLease, intervals, ct);
-                            end = await activePhase.Run().NoContext();
-                        }
-                    }
-
-                    if (end == ActiveEnd.CircuitBreakerOpen) {
-                        _log?.LogWarning(
-                            "Circuit breaker open for group {Group}; cooling down for {Delay} before rejoining",
-                            _group.GroupName, intervals.CircuitBreakerDelay
-                        );
-                        await DelayQuietly(intervals.CircuitBreakerDelay, ct).NoContext();
-                    }
+                if (end == ActiveEnd.CircuitBreakerOpen) {
+                    _log?.LogWarning(
+                        "Circuit breaker open for group {Group}; cooling down for {Delay} before rejoining",
+                        _group.GroupName, intervals.CircuitBreakerDelay
+                    );
+                    await DelayQuietly(intervals.CircuitBreakerDelay, ct).NoContext();
                 }
             } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
             } catch (Exception e) {
@@ -137,7 +113,32 @@ public class SingleActiveHostedService : IHostedService {
         }
     }
 
-    enum ActiveEnd { LeaseLost, CircuitBreakerOpen }
+    async Task<ActiveEnd> RunIteration(ILeaseProvider leaseProvider, SingleActiveIntervals intervals, CancellationToken ct) {
+        var heldLease = await HeldLease.Acquire(
+            leaseProvider, _group.GroupName, intervals.LeaseDuration, intervals.RenewInterval, _timeProvider, _log, ct
+        ).NoContext();
+
+        if (heldLease is null) {
+            _log?.LogDebug("Holding: lease {Group} is held by another instance", _group.GroupName);
+            return ActiveEnd.Retry;
+        }
+
+        await using (heldLease.NoContext()) {
+            if (heldLease.LeaseLostToken.IsCancellationRequested) return ClassifyAcquisitionEnd(heldLease);
+
+            using var activePhase = new ActivePhase(this, heldLease, intervals, ct);
+            return await activePhase.Run().NoContext();
+        }
+    }
+
+    ActiveEnd ClassifyAcquisitionEnd(HeldLease heldLease) {
+        if (heldLease.RenewalError is not null) return ActiveEnd.CircuitBreakerOpen;
+
+        _log?.LogWarning("Lease {Group} expired before activation", _group.GroupName);
+        return ActiveEnd.Retry;
+    }
+
+    enum ActiveEnd { Retry, LeaseLost, CircuitBreakerOpen }
 
     enum DrainEnd { Drained, LeaseLost, TimedOut }
 
@@ -166,6 +167,30 @@ public class SingleActiveHostedService : IHostedService {
         Task _startup = Task.CompletedTask;
         bool _leaseLost;
 
+        async Task<ActiveEnd> HoldAndClassify() {
+            GroupEnd end;
+            try {
+                end = await HoldGroup().NoContext();
+            } catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
+                host._log?.LogWarning(e, "Group {Group} startup failed", host._group.GroupName);
+                end = GroupEnd.SubscriptionStopped;
+            }
+
+            switch (end) {
+                case GroupEnd.LeaseLost:
+                    _leaseLost = true;
+                    host._log?.LogWarning("Lost lease {Group}, stopping subscriptions", host._group.GroupName);
+                    return ActiveEnd.LeaseLost;
+
+                case GroupEnd.SubscriptionStopped:
+                    host._log?.LogWarning("A subscription in group {Group} stopped; yielding the lease", host._group.GroupName);
+                    return ActiveEnd.CircuitBreakerOpen;
+
+                default:
+                    return ActiveEnd.LeaseLost;
+            }
+        }
+
         // Lease loss and host shutdown are terminal; the finally always tears down. Teardown determines whether
         // the lease is released or left to lapse.
         public async Task<ActiveEnd> Run() {
@@ -176,28 +201,7 @@ public class SingleActiveHostedService : IHostedService {
 
                 host._group.MarkActive();
 
-                GroupEnd end;
-                try {
-                    end = await HoldGroup().NoContext();
-                } catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
-                    host._log?.LogWarning(e, "Group {Group} startup failed", host._group.GroupName);
-                    end = GroupEnd.SubscriptionStopped;
-                }
-
-                switch (end) {
-                    case GroupEnd.LeaseLostDuringStartup:
-                    case GroupEnd.LeaseLost:
-                        _leaseLost = true;
-                        host._log?.LogWarning("Lost lease {Group}, stopping subscriptions", host._group.GroupName);
-                        return ActiveEnd.LeaseLost;
-
-                    case GroupEnd.SubscriptionStopped:
-                        host._log?.LogWarning("A subscription in group {Group} stopped; yielding the lease", host._group.GroupName);
-                        return ActiveEnd.CircuitBreakerOpen;
-
-                    default:
-                        return ActiveEnd.LeaseLost;
-                }
+                return await HoldAndClassify().NoContext();
             } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
                 throw;
             } finally {
@@ -214,34 +218,60 @@ public class SingleActiveHostedService : IHostedService {
 
             try {
                 while (!_startup.IsCompleted) {
-                    if (_started.Any(s => !s.IsRunning)) return GroupEnd.SubscriptionStopped;
-                    if (heldLease.LeaseLostToken.IsCancellationRequested) return ClassifyLeaseEnd(duringStartup: true);
-
-                    await Task.Delay(intervals.RenewInterval, holdCts.Token).NoContext();
+                    if (await PollSubscriptions(_started, holdCts.Token).NoContext() is { } end) return end;
                 }
 
                 // Surface failed startup rather than holding the lease with nothing running.
                 await _startup.NoContext();
 
-                if (heldLease.LeaseLostToken.IsCancellationRequested) return ClassifyLeaseEnd(duringStartup: true);
+                if (heldLease.LeaseLostToken.IsCancellationRequested) return ClassifyLeaseEnd();
 
                 while (true) {
-                    if (_subscriptions.Any(s => !s.IsRunning)) return GroupEnd.SubscriptionStopped;
-                    if (heldLease.LeaseLostToken.IsCancellationRequested) return ClassifyLeaseEnd(duringStartup: false);
-
-                    await Task.Delay(intervals.RenewInterval, holdCts.Token).NoContext();
+                    if (await PollSubscriptions(_subscriptions, holdCts.Token).NoContext() is { } end) return end;
                 }
             } catch (OperationCanceledException) when (
                 !cancellationToken.IsCancellationRequested && heldLease.LeaseLostToken.IsCancellationRequested
             ) {
-                return ClassifyLeaseEnd(duringStartup: !_startup.IsCompleted);
+                return ClassifyLeaseEnd();
             }
         }
 
-        GroupEnd ClassifyLeaseEnd(bool duringStartup) {
+        async Task<GroupEnd?> PollSubscriptions(IEnumerable<IMessageSubscription> subscriptions, CancellationToken ct) {
+            if (subscriptions.Any(s => !s.IsRunning)) return GroupEnd.SubscriptionStopped;
+            if (heldLease.LeaseLostToken.IsCancellationRequested) return ClassifyLeaseEnd();
+
+            await Task.Delay(intervals.RenewInterval, ct).NoContext();
+            return null;
+        }
+
+        GroupEnd ClassifyLeaseEnd() {
             // A provider exception is not confirmed loss; preserve it for Run's circuit-breaker path.
             heldLease.ThrowIfRenewalFailed();
-            return duringStartup ? GroupEnd.LeaseLostDuringStartup : GroupEnd.LeaseLost;
+            return GroupEnd.LeaseLost;
+        }
+
+        async Task<bool> StopAndDecideRelease() {
+            if (_leaseLost) {
+                await StopSubscriptions(new CancellationToken(true)).NoContext();
+
+                host._log?.LogWarning("Lost lease {Group}; transport teardown may still be in progress", host._group.GroupName);
+                return true;
+            }
+
+            var end = await Drain().NoContext();
+            ReportDrainEnd(end);
+            return end == DrainEnd.Drained;
+        }
+
+        void ReportDrainEnd(DrainEnd end) {
+            switch (end) {
+                case DrainEnd.TimedOut:
+                    host._log?.LogWarning("Stop timeout exceeded for group {Group}; leaving the lease to lapse", host._group.GroupName);
+                    break;
+                case DrainEnd.LeaseLost:
+                    host._log?.LogWarning("Lost lease {Group} during teardown; transport teardown may still be in progress", host._group.GroupName);
+                    break;
+            }
         }
 
         // Tears the active phase down: cancel startup and let it finish (so StopSubscriptions doesn't race an
@@ -258,33 +288,25 @@ public class SingleActiveHostedService : IHostedService {
                 // Surfaced by HoldGroup; here it only orders teardown after startup.
             }
 
-            var releaseLease = _leaseLost;
-
-            if (_leaseLost) {
-                await StopSubscriptions(new CancellationToken(true)).NoContext();
-
-                host._log?.LogWarning("Lost lease {Group}; transport teardown may still be in progress", host._group.GroupName);
-            } else {
-                var end = await Drain().NoContext();
-
-                releaseLease = end == DrainEnd.Drained;
-
-                switch (end) {
-                    case DrainEnd.TimedOut:
-                        host._log?.LogWarning("Stop timeout exceeded for group {Group}; leaving the lease to lapse", host._group.GroupName);
-                        break;
-                    case DrainEnd.LeaseLost:
-                        host._log?.LogWarning("Lost lease {Group} during teardown; transport teardown may still be in progress", host._group.GroupName);
-                        break;
-                }
-            }
+            var releaseLease = await StopAndDecideRelease().NoContext();
 
             RemoveHealthReports();
 
             if (releaseLease) await heldLease.ReleaseAsync().NoContext();
         }
 
-        enum GroupEnd { LeaseLostDuringStartup, LeaseLost, SubscriptionStopped }
+        enum GroupEnd { LeaseLost, SubscriptionStopped }
+
+        async Task<DrainEnd> WaitForDrain(Task draining, CancellationTokenSource timeoutCts, CancellationToken waitToken) {
+            try {
+                await draining.WaitAsync(waitToken).NoContext();
+                return heldLease.LeaseLostToken.IsCancellationRequested ? DrainEnd.LeaseLost : DrainEnd.Drained;
+            } catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested) {
+                return DrainEnd.TimedOut;
+            } catch (OperationCanceledException) when (heldLease.LeaseLostToken.IsCancellationRequested) {
+                return DrainEnd.LeaseLost;
+            }
+        }
 
         // HeldLease keeps renewing while the drain runs. The wait ends on drain completion, StopTimeout,
         // or lease loss; anything but a clean drain cancels the transport's own teardown token.
@@ -294,16 +316,7 @@ public class SingleActiveHostedService : IHostedService {
             using var waitCts    = CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, heldLease.LeaseLostToken);
 
             var draining = StopSubscriptions(drainCts.Token);
-            var end      = DrainEnd.Drained;
-
-            try {
-                await draining.WaitAsync(waitCts.Token).NoContext();
-                if (heldLease.LeaseLostToken.IsCancellationRequested) end = DrainEnd.LeaseLost;
-            } catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested) {
-                end = DrainEnd.TimedOut;
-            } catch (OperationCanceledException) when (heldLease.LeaseLostToken.IsCancellationRequested) {
-                end = DrainEnd.LeaseLost;
-            }
+            var end      = await WaitForDrain(draining, timeoutCts, waitCts.Token).NoContext();
 
             if (end != DrainEnd.Drained) drainCts.Cancel();
 
