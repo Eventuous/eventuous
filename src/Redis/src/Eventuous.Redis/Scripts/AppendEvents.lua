@@ -17,9 +17,10 @@ local function append_events(keys, args)
   local expected_version = tonumber(keys[2])
   local created = keys[3]
 
-  local info
   local stream_version = 0
-  if pcall( function() info = redis.call('XINFO', 'STREAM', stream_name) end ) then
+  if redis.call('EXISTS', stream_name) == 1 then
+    -- Fails with WRONGTYPE if the key isn't a stream
+    local info = redis.call('XINFO', 'STREAM', stream_name)
     if expected_version == -1 then
       error("WrongExpectedVersion")    
     end
@@ -28,6 +29,10 @@ local function append_events(keys, args)
       error("WrongExpectedVersion")
     end
   else
+    -- A missing stream only matches Any (-2) and NoStream (-1)
+    if expected_version ~= -2 and expected_version ~= -1 then
+      error("WrongExpectedVersion")
+    end
     stream_version = -1
   end
 
