@@ -11,6 +11,10 @@ public static class StateStoreFunctions {
         /// <summary>
         /// Reads the event stream and folds it into a state object. This function will fail if the stream does not exist.
         /// </summary>
+        /// <remarks>
+        /// If the state is declared with replay points, reading stops at the newest one. <see cref="FoldedEventStream{T}.Events"/> then start with that event,
+        /// so use the state to find out what happened earlier, or <c>LoadFullHistory</c> to get all the events.
+        /// </remarks>
         /// <param name="streamName">Name of the stream to read from</param>
         /// <param name="failIfNotFound">When set to false and there's no stream, the function will return an empty instance.</param>
         /// <param name="cancellationToken">Cancellation token</param>
@@ -34,6 +38,10 @@ public static class StateStoreFunctions {
         /// Reads the event stream declared for the identity type and folds it into a state object.
         /// The reader must be bound to a <see cref="PersistenceCatalog"/> with a stream declaration for the identity type.
         /// </summary>
+        /// <remarks>
+        /// If the state is declared with replay points, reading stops at the newest one. <see cref="FoldedEventStream{T}.Events"/> then start with that event,
+        /// so use the state to find out what happened earlier, or <c>LoadFullHistory</c> to get all the events.
+        /// </remarks>
         /// <param name="id">State identity value</param>
         /// <param name="failIfNotFound">When set to false and there's no stream, the function will return an empty instance.</param>
         /// <param name="cancellationToken">Cancellation token</param>
@@ -59,6 +67,10 @@ public static class StateStoreFunctions {
         /// <summary>
         /// Reads the event stream and folds it into a state object. This function will fail if the stream does not exist.
         /// </summary>
+        /// <remarks>
+        /// If the state is declared with replay points, reading stops at the newest one. <see cref="FoldedEventStream{T}.Events"/> then start with that event,
+        /// so use the state to find out what happened earlier, or <c>LoadFullHistory</c> to get all the events.
+        /// </remarks>
         /// <param name="id">State identity value</param>
         /// <param name="failIfNotFound">When set to false and there's no stream, the function will return an empty instance.</param>
         /// <param name="cancellationToken">Cancellation token</param>

@@ -19,3 +19,7 @@ public class OtherMethods(StoreFixture fixture) : StoreOtherOpsTests<StoreFixtur
 [InheritsTests]
 [ClassDataSource<StoreFixture>]
 public class Truncate(StoreFixture fixture) : StoreTruncateTests<StoreFixture>(fixture);
+
+[InheritsTests]
+[ClassDataSource<StoreFixture>]
+public class Replay(StoreFixture fixture) : StoreReplayTests<StoreFixture>(fixture);
