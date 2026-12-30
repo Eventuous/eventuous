@@ -35,15 +35,15 @@ public class KubernetesLeaseProvider : ILeaseProvider {
         : this(new k8s.Kubernetes(Ensure.NotNull(config)), namespaceParameter) { }
 
     public async ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken) {
-        leaseId = leaseId.ToLowerInvariant();
+        var leaseName = DnsNameNormalizer.Normalize(leaseId);
 
         var token           = Guid.NewGuid().ToString("N");
         var durationSeconds = (int)Math.Ceiling(ttl.TotalSeconds);
 
         try {
-            var existing = await _client.CoordinationV1.ReadNamespacedLeaseAsync(leaseId, _namespace, cancellationToken: cancellationToken).NoContext();
+            var existing = await _client.CoordinationV1.ReadNamespacedLeaseAsync(leaseName, _namespace, cancellationToken: cancellationToken).NoContext();
 
-            if (existing.Spec?.HolderIdentity is { } holder && !IsExpired(leaseId, existing))
+            if (existing.Spec?.HolderIdentity is { } holder && !IsExpired(leaseName, existing))
                 return null;
 
             var transitions = existing.Spec?.LeaseTransitions ?? 0;
@@ -55,17 +55,17 @@ public class KubernetesLeaseProvider : ILeaseProvider {
                 LeaseTransitions     = transitions + 1
             };
 
-            await _client.CoordinationV1.ReplaceNamespacedLeaseAsync(existing, leaseId, _namespace, cancellationToken: cancellationToken).NoContext();
+            await _client.CoordinationV1.ReplaceNamespacedLeaseAsync(existing, leaseName, _namespace, cancellationToken: cancellationToken).NoContext();
 
-            _observations.TryRemove(leaseId, out _);
+            _observations.TryRemove(leaseName, out _);
 
             return new Lease(leaseId, token);
         } catch (HttpOperationException e) when (e.Response.StatusCode == HttpStatusCode.NotFound) {
-            _observations.TryRemove(leaseId, out _);
+            _observations.TryRemove(leaseName, out _);
 
             // No lease yet: create one. A conflict means someone else created it first.
             var created = new V1Lease {
-                Metadata = new V1ObjectMeta { Name = leaseId, NamespaceProperty = _namespace },
+                Metadata = new V1ObjectMeta { Name = leaseName, NamespaceProperty = _namespace },
                 Spec = new V1LeaseSpec {
                     HolderIdentity       = token,
                     LeaseDurationSeconds = durationSeconds,
@@ -78,7 +78,7 @@ public class KubernetesLeaseProvider : ILeaseProvider {
             try {
                 await _client.CoordinationV1.CreateNamespacedLeaseAsync(created, _namespace, cancellationToken: cancellationToken).NoContext();
 
-                _observations.TryRemove(leaseId, out _);
+                _observations.TryRemove(leaseName, out _);
 
                 return new Lease(leaseId, token);
             } catch (HttpOperationException createEx) when (createEx.Response.StatusCode == HttpStatusCode.Conflict) {
@@ -91,30 +91,30 @@ public class KubernetesLeaseProvider : ILeaseProvider {
     }
 
     public async ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken) {
-        var leaseId = lease.Id.ToLowerInvariant();
+        var leaseName = DnsNameNormalizer.Normalize(lease.Id);
 
         try {
-            var existing = await _client.CoordinationV1.ReadNamespacedLeaseAsync(leaseId, _namespace, cancellationToken: cancellationToken).NoContext();
+            var existing = await _client.CoordinationV1.ReadNamespacedLeaseAsync(leaseName, _namespace, cancellationToken: cancellationToken).NoContext();
 
             if (existing.Spec?.HolderIdentity != lease.Token) return null;
 
             existing.Spec.RenewTime = DateTime.UtcNow;
 
-            await _client.CoordinationV1.ReplaceNamespacedLeaseAsync(existing, leaseId, _namespace, cancellationToken: cancellationToken).NoContext();
+            await _client.CoordinationV1.ReplaceNamespacedLeaseAsync(existing, leaseName, _namespace, cancellationToken: cancellationToken).NoContext();
 
-            _observations.TryRemove(leaseId, out _);
+            _observations.TryRemove(leaseName, out _);
 
-            return lease with { Id = leaseId };
+            return lease;
         } catch (HttpOperationException e) when (e.Response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Conflict) {
             return null;
         }
     }
 
     public async ValueTask Release(Lease lease, CancellationToken cancellationToken) {
-        var leaseId = lease.Id.ToLowerInvariant();
+        var leaseName = DnsNameNormalizer.Normalize(lease.Id);
 
         try {
-            var existing = await _client.CoordinationV1.ReadNamespacedLeaseAsync(leaseId, _namespace, cancellationToken: cancellationToken).NoContext();
+            var existing = await _client.CoordinationV1.ReadNamespacedLeaseAsync(leaseName, _namespace, cancellationToken: cancellationToken).NoContext();
 
             if (existing.Spec?.HolderIdentity != lease.Token) return;
 
@@ -122,23 +122,23 @@ public class KubernetesLeaseProvider : ILeaseProvider {
             existing.Spec.HolderIdentity = null;
             existing.Spec.RenewTime      = null;
 
-            await _client.CoordinationV1.ReplaceNamespacedLeaseAsync(existing, leaseId, _namespace, cancellationToken: cancellationToken).NoContext();
+            await _client.CoordinationV1.ReplaceNamespacedLeaseAsync(existing, leaseName, _namespace, cancellationToken: cancellationToken).NoContext();
 
-            _observations.TryRemove(leaseId, out _);
+            _observations.TryRemove(leaseName, out _);
         } catch (HttpOperationException e) when (e.Response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Conflict) {
-            _observations.TryRemove(leaseId, out _);
+            _observations.TryRemove(leaseName, out _);
 
             // Already gone or someone else took over — releasing is best-effort.
         }
     }
 
-    bool IsExpired(string leaseId, V1Lease lease) {
+    bool IsExpired(string leaseName, V1Lease lease) {
         if (lease.Spec is not { HolderIdentity: { } holder, RenewTime: { } renewTime, LeaseDurationSeconds: { } durationSeconds })
             return false;
 
         var observation = new LeaseObservation(lease.Metadata?.ResourceVersion, holder, renewTime, _timeProvider.GetTimestamp());
         var current = _observations.AddOrUpdate(
-            leaseId,
+            leaseName,
             observation,
             (_, existing) => existing.ResourceVersion == observation.ResourceVersion &&
                              existing.HolderIdentity == observation.HolderIdentity &&

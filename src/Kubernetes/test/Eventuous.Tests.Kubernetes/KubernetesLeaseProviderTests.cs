@@ -36,29 +36,60 @@ public class KubernetesLeaseProviderTests(K3sFixture fixture) {
     }
 
     [Test]
-    public async Task Lease_names_are_lowercase_for_all_operations() {
-        var provider     = NewProvider();
-        var id           = $"Group-{Guid.NewGuid():N}";
-        var normalizedId = id.ToLowerInvariant();
+    public async Task Case_sensitive_ids_keep_logical_identity_and_distinct_dns_safe_leases() {
+        var provider = NewProvider();
+        var upperId  = $"Group-{Guid.NewGuid():N}";
+        var lowerId  = upperId.ToLowerInvariant();
+
+        var upper = await provider.TryAcquire(upperId, TimeSpan.FromSeconds(15), CancellationToken.None);
+        var lower = await provider.TryAcquire(lowerId, TimeSpan.FromSeconds(15), CancellationToken.None);
+
+        await Assert.That(upper).IsNotNull();
+        await Assert.That(lower).IsNotNull();
+        await Assert.That(upper!.Id).IsEqualTo(upperId);
+        await Assert.That(lower!.Id).IsEqualTo(lowerId);
+
+        var docs = await fixture.Client.CoordinationV1.ListNamespacedLeaseAsync(Namespace, cancellationToken: CancellationToken.None);
+        var upperDoc = docs.Items.Single(d => d.Spec?.HolderIdentity == upper.Token);
+        var lowerDoc = docs.Items.Single(d => d.Spec?.HolderIdentity == lower.Token);
+
+        await Assert.That(upperDoc.Metadata.Name).IsNotEqualTo(lowerDoc.Metadata.Name);
+        await Assert.That(upperDoc.Metadata.Name).IsEqualTo(upperDoc.Metadata.Name.ToLowerInvariant());
+        await Assert.That(lowerDoc.Metadata.Name).IsEqualTo(lowerDoc.Metadata.Name.ToLowerInvariant());
+
+        var renewed = await provider.Renew(upper, CancellationToken.None);
+        await Assert.That(renewed).IsNotNull();
+        await Assert.That(renewed!.Id).IsEqualTo(upperId);
+
+        await provider.Release(renewed, CancellationToken.None);
+
+        var released = await ReadLease(upperDoc.Metadata.Name);
+        await Assert.That(released).IsNotNull();
+        await Assert.That(released!.Spec!.HolderIdentity).IsNull();
+
+        var reacquired = await provider.TryAcquire(upperId, TimeSpan.FromSeconds(15), CancellationToken.None);
+        await Assert.That(reacquired).IsNotNull();
+        await Assert.That(reacquired!.Id).IsEqualTo(upperId);
+
+        await provider.Release(lower, CancellationToken.None);
+        await provider.Release(reacquired, CancellationToken.None);
+    }
+
+    [Test]
+    public async Task Lowercase_dns_safe_ids_keep_their_existing_resource_name() {
+        var provider = NewProvider();
+        var id       = $"group-{Guid.NewGuid():N}";
 
         var lease = await provider.TryAcquire(id, TimeSpan.FromSeconds(15), CancellationToken.None);
 
         await Assert.That(lease).IsNotNull();
-        await Assert.That(lease!.Id).IsEqualTo(normalizedId);
+        await Assert.That(lease!.Id).IsEqualTo(id);
 
-        var doc = await ReadLease(normalizedId);
+        var doc = await ReadLease(id);
         await Assert.That(doc).IsNotNull();
-        await Assert.That(doc!.Metadata.Name).IsEqualTo(normalizedId);
+        await Assert.That(doc!.Spec!.HolderIdentity).IsEqualTo(lease.Token);
 
-        var uppercaseLease = lease with { Id = id };
-        var renewed        = await provider.Renew(uppercaseLease, CancellationToken.None);
-        await Assert.That(renewed).IsNotNull();
-        await Assert.That(renewed!.Id).IsEqualTo(normalizedId);
-
-        await provider.Release(renewed with { Id = id }, CancellationToken.None);
-
-        var reacquired = await provider.TryAcquire(id, TimeSpan.FromSeconds(15), CancellationToken.None);
-        await Assert.That(reacquired).IsNotNull();
+        await provider.Release(lease, CancellationToken.None);
     }
 
     [Test]
