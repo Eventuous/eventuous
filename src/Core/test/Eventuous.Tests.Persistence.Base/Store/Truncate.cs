@@ -95,6 +95,20 @@ public abstract class StoreTruncateTests<T> where T : StoreFixtureBase {
         await Assert.That(await _fixture.EventStore.StreamExists(stream, cancellationToken)).IsFalse();
     }
 
+    [Test]
+    [Category("Store")]
+    public async Task ShouldReadTruncatedStreamBackwards(CancellationToken cancellationToken) {
+        var stream = await CreateStream();
+
+        await _fixture.EventStore.TruncateStream(stream, new(2), ExpectedStreamVersion.Any, cancellationToken);
+
+        var remaining = await _fixture.EventStore.ReadEventsBackwards(stream, StreamReadPosition.End, 100, true, cancellationToken);
+        var truncated = await _fixture.EventStore.ReadEventsBackwards(stream, new(1), 100, true, cancellationToken);
+
+        await Assert.That(remaining.Select(x => x.Revision).SequenceEqual([4, 3, 2])).IsTrue();
+        await Assert.That(truncated).IsEmpty();
+    }
+
     const int EventCount = 5;
 
     async Task<StreamName> CreateStream() {

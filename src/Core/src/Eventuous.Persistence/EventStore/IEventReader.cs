@@ -22,7 +22,10 @@ public interface IEventReader {
     IAsyncEnumerable<StreamEvent> ReadEvents(StreamName stream, StreamReadPosition start, int count, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Read a number of events from a given stream, backwards (from the stream end).
+    /// Read a number of events from a given stream, backwards, so their revisions go down.
+    /// The start position is inclusive. Any position after the last event, such as <see cref="StreamReadPosition.End"/>,
+    /// starts from the last event. Implementations must yield exactly <paramref name="count"/> events unless the first available
+    /// event of the stream is reached, and must return an empty sequence, not throw, when reading an existing stream before that event.
     /// Throws <see cref="StreamNotFound"/> if the stream does not exist.
     /// Implementations either stream events as they arrive from the store, or buffer events in an amount
     /// proportional to <paramref name="count"/> before yielding, so memory usage can grow with

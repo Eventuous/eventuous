@@ -1,3 +1,4 @@
+using System.Text;
 using Eventuous.KurrentDB;
 using Eventuous.Sut.Domain;
 using Eventuous.Tests.Persistence.Base.Fixtures;
@@ -100,6 +101,30 @@ public class StreamingReadTests {
 
         IEnumerable<object> actual = result.Select(x => x.Payload)!;
         await Assert.That(actual).IsEquivalentTo(events);
+    }
+
+    [Test]
+    [Category("Store")]
+    public async Task ShouldReadSameEventsInBothDirectionsWithLinks(CancellationToken cancellationToken) {
+        var linkedStream = Helpers.GetStreamName();
+        var streamName   = Helpers.GetStreamName();
+        await _fixture.AppendEvents(linkedStream, [.. _fixture.CreateEvents(1)], ExpectedStreamVersion.NoStream);
+        await _fixture.AppendEvents(streamName, [.. _fixture.CreateEvents(1)], ExpectedStreamVersion.NoStream);
+
+        await _fixture.Client.AppendToStreamAsync(
+            streamName.ToString(),
+            StreamState.Any,
+            [new EventData(Uuid.NewUuid(), "$>", Encoding.UTF8.GetBytes($"0@{linkedStream}"), contentType: "application/octet-stream")],
+            cancellationToken: cancellationToken
+        );
+
+        await _fixture.AppendEvents(streamName, [.. _fixture.CreateEvents(1)], ExpectedStreamVersion.Any);
+
+        var forwards  = await _fixture.EventStore.ReadEvents(streamName, StreamReadPosition.Start, 100, true, cancellationToken);
+        var backwards = await _fixture.EventStore.ReadEventsBackwards(streamName, StreamReadPosition.End, 100, true, cancellationToken);
+
+        await Assert.That(forwards.Select(x => x.Revision).SequenceEqual([0, 2])).IsTrue();
+        await Assert.That(backwards.Select(x => x.Revision).SequenceEqual([2, 0])).IsTrue();
     }
 
     // Seeds a stream of 12 events where revision 5 is a non-deserializable $-typed event,
