@@ -185,13 +185,13 @@ public sealed class LogicalStoreBuilder {
             );
         }
 
-        var state = new DeclaredState(new(stateType, idType, [], events), [], new TState().GetRegisteredEventTypes());
+        var state = new DeclaredState(new(stateType, idType, [], null, [], events), new(), new TState().GetRegisteredEventTypes());
 
         if (!_states.TryAdd(stateType, state)) {
             throw new PersistenceConfigurationException($"{stateType.FullName} is already declared in {DisplayName}");
         }
 
-        return new(_catalog, state.ReplayFrom, state.HandledEventTypes);
+        return new(_catalog, state.Rules, state.HandledEventTypes);
     }
 
     /// <summary>
@@ -217,7 +217,79 @@ public sealed class LogicalStoreBuilder {
             foreach (var eventType in handledEventTypes) EnsureCanHandle(profile, eventType, typeMapper);
         }
 
-        return new(Key, _streams.Values, _states.Values.Select(x => x.Profile with { ReplayFrom = x.ReplayFrom.ToFrozenSet() }));
+        StateProfile[] profiles = [
+            .. _states.Values.Select(x => x.Profile with {
+                    ReplayFrom = x.Rules.ReplayFrom.ToFrozenSet(),
+                    Snapshot = x.Rules.Snapshot?.Build(x.Profile.StateType),
+                }
+            ),
+        ];
+
+        var reservedTypes = GetReservedTypes(profiles, typeMapper);
+
+        return new(Key, _streams.Values, profiles.Select(x => x with { ReservedTypes = reservedTypes }));
+    }
+
+    /// <summary>
+    /// Gets the domain types and the stored contracts of all the snapshots, and checks that nothing else in the store uses them
+    /// </summary>
+    FrozenSet<Type> GetReservedTypes(StateProfile[] profiles, ITypeMapper typeMapper) {
+        var owners = new Dictionary<Type, Type>();
+
+        foreach (var profile in profiles) {
+            if (profile.Snapshot is not { } snapshot) continue;
+
+            EnsureCanWrite(profile, snapshot.EventType, typeMapper);
+            foreach (var eventType in snapshot.OrAfter) EnsureCanWrite(profile, eventType, typeMapper);
+
+            var storedType = profile.Events.GetStoredType(snapshot.EventType) ?? snapshot.EventType;
+
+            foreach (var type in new[] { snapshot.EventType, storedType }.Distinct()) {
+                if (owners.TryAdd(type, profile.StateType)) continue;
+
+                throw new PersistenceConfigurationException(
+                    $"{profile.StateType.FullName} and {owners[type].FullName} use {type.FullName} for a snapshot in {DisplayName}. "
+                  + "Each state needs its own snapshot type and stored contract"
+                );
+            }
+
+            foreach (var map in _maps) {
+                if (map.GetDomainType(storedType) is not { } domainType || domainType == snapshot.EventType) continue;
+
+                throw new PersistenceConfigurationException(
+                    $"{storedType.FullName} is the stored contract of the snapshot {snapshot.EventType.FullName} of {profile.StateType.FullName}, "
+                  + $"but another event map in {DisplayName} reads it as {domainType.FullName}"
+                );
+            }
+        }
+
+        // It covers replay points as well, since a state must handle them
+        foreach (var state in _states.Values) {
+            foreach (var eventType in state.HandledEventTypes) {
+                if (!owners.TryGetValue(eventType, out var owner) || owner == state.Profile.StateType) continue;
+
+                throw new PersistenceConfigurationException(
+                    $"{state.Profile.StateType.FullName} handles {eventType.FullName}, which is used for a snapshot of {owner.FullName} in {DisplayName}. "
+                  + "Only the state itself can use its snapshots"
+                );
+            }
+        }
+
+        return owners.Keys.ToFrozenSet();
+    }
+
+    static void EnsureCanWrite(StateProfile profile, Type eventType, ITypeMapper typeMapper) {
+        var events = profile.Events;
+
+        if (events.CanWrite(eventType)) return;
+
+        // Without any rule in the map, events are stored as they are
+        if (!events.Produces(eventType) && events.GetDomainType(eventType) == null && typeMapper.TryGetTypeName(eventType, out _)) return;
+
+        throw new PersistenceConfigurationException(
+            $"{profile.StateType.FullName} uses {eventType.FullName} in the rules of its snapshot, but this event cannot be stored. "
+          + "Add it to the event map with Map, or register it in the type mapper"
+        );
     }
 
     static void EnsureCanHandle(StateProfile profile, Type eventType, ITypeMapper typeMapper) {
@@ -252,7 +324,7 @@ public sealed class LogicalStoreBuilder {
     }
 
     // The rules can be added until the catalog is created, so the profile gets them only then
-    readonly record struct DeclaredState(StateProfile Profile, HashSet<Type> ReplayFrom, ICollection<Type> HandledEventTypes);
+    readonly record struct DeclaredState(StateProfile Profile, StateRules Rules, ICollection<Type> HandledEventTypes);
 }
 
 /// <summary>

@@ -119,4 +119,17 @@ sealed class StoreEntry(string? key, IEnumerable<StreamDescription> streams, IEn
 /// Persistence rules of a state in one store. The ID type is null when the state is declared without a stream.
 /// Without any types to replay from, the state is loaded by replaying the whole stream.
 /// </summary>
-sealed record StateProfile(Type StateType, Type? IdType, FrozenSet<Type> ReplayFrom, EventMap Events);
+/// <param name="StateType">State type</param>
+/// <param name="IdType">ID type of the stream</param>
+/// <param name="ReplayFrom">Business events that are enough to build the state</param>
+/// <param name="Snapshot">Rule to create snapshots, if the state has one</param>
+/// <param name="ReservedTypes">Domain types and stored contracts of all the snapshots in the store, business events cannot use them</param>
+/// <param name="Events">Event map</param>
+sealed record StateProfile(
+        Type            StateType,
+        Type?           IdType,
+        FrozenSet<Type> ReplayFrom,
+        SnapshotRule?   Snapshot,
+        FrozenSet<Type> ReservedTypes,
+        EventMap        Events
+    );

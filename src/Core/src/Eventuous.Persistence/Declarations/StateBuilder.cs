@@ -10,12 +10,12 @@ namespace Eventuous;
 [PublicAPI]
 public sealed class StateBuilder<TState> where TState : State<TState>, new() {
     readonly PersistenceCatalogBuilder _catalog;
-    readonly HashSet<Type>             _replayFrom;
+    readonly StateRules                _rules;
     readonly ICollection<Type>         _handledEventTypes;
 
-    internal StateBuilder(PersistenceCatalogBuilder catalog, HashSet<Type> replayFrom, ICollection<Type> handledEventTypes) {
+    internal StateBuilder(PersistenceCatalogBuilder catalog, StateRules rules, ICollection<Type> handledEventTypes) {
         _catalog           = catalog;
-        _replayFrom        = replayFrom;
+        _rules             = rules;
         _handledEventTypes = handledEventTypes;
     }
 
@@ -33,14 +33,53 @@ public sealed class StateBuilder<TState> where TState : State<TState>, new() {
     public StateBuilder<TState> ReplayFrom<TEvent>() where TEvent : class {
         _catalog.EnsureNotFrozen();
 
-        if (!_handledEventTypes.Contains(typeof(TEvent))) {
-            throw new PersistenceConfigurationException(
-                $"{typeof(TState).FullName} cannot be replayed from {typeof(TEvent).FullName}, because it doesn't handle this event. Add On<{typeof(TEvent).Name}>() to the state"
-            );
-        }
+        EnsureHandled(typeof(TEvent));
 
-        _replayFrom.Add(typeof(TEvent));
+        if (_rules.Snapshot?.EventType == typeof(TEvent)) throw UsedTwice(typeof(TEvent));
+
+        _rules.ReplayFrom.Add(typeof(TEvent));
 
         return this;
     }
+
+    /// <summary>
+    /// Declares an event that is created from the state and stored with the events, so that the next load doesn't need the older ones.
+    /// A state can have one snapshot. Finish the declaration with <see cref="SnapshotBuilder{TState}.Every"/> and
+    /// <see cref="SnapshotBuilder{TState}.InSameStream"/>.
+    /// </summary>
+    /// <param name="create">Function that creates the snapshot from the final state. If it fails, the error is logged and the events are stored without a snapshot.</param>
+    /// <typeparam name="TEvent">Domain type of the snapshot. The state must handle it, and it cannot be used for business events.</typeparam>
+    /// <exception cref="PersistenceConfigurationException">Thrown if the state doesn't handle the snapshot or already has one, if the type is also used
+    /// with <see cref="ReplayFrom{TEvent}"/>, or if the catalog is already created</exception>
+    public SnapshotBuilder<TState> Snapshot<TEvent>(Func<TState, TEvent> create) where TEvent : class {
+        ArgumentNullException.ThrowIfNull(create);
+        _catalog.EnsureNotFrozen();
+        EnsureHandled(typeof(TEvent));
+
+        if (_rules.Snapshot is { } other) {
+            throw new PersistenceConfigurationException(
+                $"{typeof(TState).FullName} cannot have the snapshot {typeof(TEvent).FullName}, because it already has {other.EventType.FullName}"
+            );
+        }
+
+        if (_rules.ReplayFrom.Contains(typeof(TEvent))) throw UsedTwice(typeof(TEvent));
+
+        _rules.Snapshot = new(typeof(TEvent), state => create((TState)state));
+
+        return new(_catalog, this, _rules.Snapshot);
+    }
+
+    void EnsureHandled(Type eventType) {
+        if (_handledEventTypes.Contains(eventType)) return;
+
+        throw new PersistenceConfigurationException(
+            $"{typeof(TState).FullName} cannot be replayed from {eventType.FullName}, because it doesn't handle this event. Add On<{eventType.Name}>() to the state"
+        );
+    }
+
+    static PersistenceConfigurationException UsedTwice(Type eventType)
+        => new(
+            $"{typeof(TState).FullName} uses {eventType.FullName} for both {nameof(ReplayFrom)} and {nameof(Snapshot)}. "
+          + "A snapshot is generated, so it cannot be a business event too"
+        );
 }

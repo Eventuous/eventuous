@@ -101,6 +101,11 @@ public sealed class EventMap {
     internal Type? GetDomainType(Type storedType) => _readers.TryGetValue(storedType, out var reader) ? reader.DomainType : null;
 
     /// <summary>
+    /// Gets the contract that a domain event type is stored as, or null if the map has no rule to write it.
+    /// </summary>
+    internal Type? GetStoredType(Type domainType) => _writers.TryGetValue(domainType, out var writer) ? writer.StoredType : null;
+
+    /// <summary>
     /// Registers the names of stored contracts. A <see cref="TypeMapper"/> gets the types added,
     /// any other mapper is only checked to know them already.
     /// The operation isn't atomic: types added before a conflict is found stay registered.
