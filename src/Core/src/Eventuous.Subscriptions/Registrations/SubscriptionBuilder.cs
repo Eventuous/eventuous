@@ -354,6 +354,11 @@ public class SubscriptionBuilder
     T?                _resolvedSubscription;
     IMessageConsumer? _resolvedConsumer;
 
+    // Serialises ResolveSubscription: the group hosted service calls it on its background loop while the
+    // metrics path calls it through the container, and an unlocked check-and-build would let both callers
+    // add the same filter to the pipe and each build their own instance.
+    readonly object _resolveLock = new();
+
     public Action<TOptions> ConfigureOptions { get; private set; }
 
     /// <summary>
@@ -399,29 +404,32 @@ public class SubscriptionBuilder
     /// <param name="sp">Service provider used to resolve dependencies</param>
     /// <returns>The resolved and configured subscription instance</returns>
     public T ResolveSubscription(IServiceProvider sp) {
-        if (_resolvedSubscription != null) {
-            return _resolvedSubscription;
+        lock (_resolveLock) {
+            if (_resolvedSubscription != null) {
+                return _resolvedSubscription;
+            }
+
+            // Only called under _resolveLock, so the consumer cache check-and-set below is safe too.
+            var consumer = GetConsumer(sp);
+            TransferHandlersOwnership();
+
+            if (EventuousDiagnostics.Enabled) {
+                Pipe.AddFilterLast(new TracingFilter(consumer.GetType().Name));
+            }
+
+            // After tracing, which needs the original context to get the partition
+            if (EventMaps != null) Pipe.AddFilterLast(new EventMapFilter(EventMaps));
+
+            Pipe.AddFilterLast(new ConsumerFilter(consumer));
+
+            var opt      = Ensure.NotNull(sp.GetService<IOptionsMonitor<TOptions>>(), typeof(TOptions).Name);
+            var provider = new KeyedServiceProvider(sp, SubscriptionId);
+
+            var instance = ActivatorUtilities.CreateInstance<T>(provider, opt.Get(SubscriptionId), Pipe);
+            _resolvedSubscription = instance;
+
+            return instance;
         }
-
-        var consumer = GetConsumer(sp);
-        TransferHandlersOwnership();
-
-        if (EventuousDiagnostics.Enabled) {
-            Pipe.AddFilterLast(new TracingFilter(consumer.GetType().Name));
-        }
-
-        // After tracing, which needs the original context to get the partition
-        if (EventMaps != null) Pipe.AddFilterLast(new EventMapFilter(EventMaps));
-
-        Pipe.AddFilterLast(new ConsumerFilter(consumer));
-
-        var opt      = Ensure.NotNull(sp.GetService<IOptionsMonitor<TOptions>>(), typeof(TOptions).Name);
-        var provider = new KeyedServiceProvider(sp, SubscriptionId);
-
-        var instance = ActivatorUtilities.CreateInstance<T>(provider, opt.Get(SubscriptionId), Pipe);
-        _resolvedSubscription = instance;
-
-        return instance;
     }
 }
 
