@@ -21,6 +21,10 @@ record SchemaMigration(int Version, string Name, string Sql);
 /// <summary>
 /// Schema scripts of one store: numbered migrations, and routines
 /// </summary>
+/// <remarks>
+/// The stores are separate packages that use this internal class, and an application can combine an older store with a newer
+/// version of this package. In 1.x, existing members must stay, and signatures can't change. That includes the script records.
+/// </remarks>
 sealed class SchemaScripts {
     const string MigrationsFolder = ".Scripts.Migrations.";
     const string RoutinesFolder   = ".Scripts.Routines.";

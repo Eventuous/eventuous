@@ -15,6 +15,9 @@ sealed class PostgresSchemaMigrator(string schema, SchemaScripts scripts, ILogge
 
     protected override string VersionTable { get; } = $"{schema}.schema_versions";
 
+    // Without USAGE on the schema, SELECT on the table isn't enough
+    protected override string PermissionAdvice { get; } = $"Grant USAGE on schema {schema} and SELECT on {schema}.schema_versions to the application's user.";
+
     protected override bool IsPermissionDenied(DbException exception) => exception.SqlState == PostgresErrorCodes.InsufficientPrivilege;
 
     protected override async Task AcquireLock(DbConnection connection, DbTransaction transaction, CancellationToken cancellationToken) {

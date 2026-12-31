@@ -42,6 +42,8 @@ IF NOT EXISTS (
 
 COMMIT TRANSACTION;
 
+-- Nothing changes these columns and checks in an existing table, so a later migration can't rely on this definition. In databases
+-- created before 0.16.0, JsonMetadata and Created are nullable, and CK_JsonDataIsJson and CK_JsonMetadataIsJson are missing.
 IF OBJECT_ID('__schema__.Messages', 'U') IS NULL
     BEGIN
         CREATE TABLE __schema__.Messages

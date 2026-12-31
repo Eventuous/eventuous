@@ -10,6 +10,10 @@ namespace Eventuous.Sql.Base.Migrations;
 /// <summary>
 /// Brings the schema of a store to the version of its scripts
 /// </summary>
+/// <remarks>
+/// The stores are separate packages that use this internal class, and an application can combine an older store with a newer
+/// version of this package. In 1.x, new members must be virtual, not abstract, and signatures can't change.
+/// </remarks>
 abstract class SchemaMigrator(string schema, SchemaScripts scripts, ILogger? log) {
     protected ILogger? Log { get; } = log;
 
@@ -102,7 +106,7 @@ abstract class SchemaMigrator(string schema, SchemaScripts scripts, ILogger? log
             version = await FindVersion(connection, null, cancellationToken).NoContext();
         } catch (DbException e) when (IsPermissionDenied(e)) {
             throw new SchemaVersionException(
-                $"Unable to read the version of database schema '{schema}'. Grant SELECT on {VersionTable} to the application's user.",
+                $"Unable to read the version of database schema '{schema}'. {PermissionAdvice}",
                 schema,
                 null,
                 scripts.Version,
@@ -167,6 +171,11 @@ abstract class SchemaMigrator(string schema, SchemaScripts scripts, ILogger? log
     /// Text added to the error about a database without a version. It starts with a space.
     /// </summary>
     protected virtual string MissingVersionHint => "";
+
+    /// <summary>
+    /// Tells which permissions the application's user needs to read the version
+    /// </summary>
+    protected virtual string PermissionAdvice => $"Grant SELECT on {VersionTable} to the application's user.";
 
     /// <summary>
     /// Tells if the database refused to read the version because of missing permissions

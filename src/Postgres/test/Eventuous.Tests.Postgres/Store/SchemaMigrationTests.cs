@@ -12,7 +12,7 @@ namespace Eventuous.Tests.Postgres.Store;
 
 [ClassDataSource<PostgresServer>(Shared = SharedType.PerClass)]
 public class SchemaMigrationTests(PostgresServer server) {
-    const string ScriptsHash = "EF408E0D43B28E1050CFAEDD4DB2D203D2216D85AB6F15CCD746FEAE6FE37837";
+    const string ScriptsHash = "91800710868EC372D72AD6C953BCFD7DC58EC7B657831F7A362CC2F48BB8ACED";
 
     static readonly SchemaScripts Loaded = SchemaScripts.Load(typeof(Schema).Assembly);
 

@@ -13,6 +13,9 @@ namespace Eventuous.Tests.Postgres.Store;
 
 [ClassDataSource<PostgresServer>(Shared = SharedType.PerClass)]
 public class SchemaCheckTests(PostgresServer server) {
+    const string UnreadableMessage =
+        "Unable to read the version of database schema 'eventuous'. Grant USAGE on schema eventuous and SELECT on eventuous.schema_versions to the application's user.";
+
     readonly LogCollector _log = new();
 
     SchemaTestDatabase _database = null!;
@@ -111,10 +114,8 @@ public class SchemaCheckTests(PostgresServer server) {
     [Category("Store")]
     public async Task ShouldCheckVersionWithLimitedUser() {
         await _database.CreateSchema(new());
-        // Roles belong to the server, not to the database
-        var user = $"limited_{Guid.NewGuid():N}";
-        await _database.Execute($"create role {user} login password 'limited'; grant usage on schema eventuous to {user};");
-        var connectionString = new NpgsqlConnectionStringBuilder(_database.ConnectionString) { Username = user, Password = "limited" }.ConnectionString;
+        var connectionString = await CreateUser();
+        await _database.Execute($"grant usage on schema eventuous to {new NpgsqlConnectionStringBuilder(connectionString).Username}");
 
         await Start(connectionString);
         await Assert.That(_log.Messages(LogLevel.Warning)).IsEmpty();
@@ -126,8 +127,20 @@ public class SchemaCheckTests(PostgresServer server) {
         var exception = await Assert.That(() => Start(connectionString)).Throws<SchemaVersionException>();
 
         await Assert.That(exception!.DatabaseVersion).IsNull();
-        await Assert.That(exception.Message).Contains("Grant SELECT on eventuous.schema_versions");
+        await Assert.That(exception.Message).IsEqualTo(UnreadableMessage);
         await Assert.That(exception.InnerException).IsTypeOf<PostgresException>();
+    }
+
+    [Test]
+    [Category("Store")]
+    public async Task ShouldFailWithoutSchemaPermission() {
+        await _database.CreateSchema(new());
+        var connectionString = await CreateUser();
+
+        var exception = await Assert.That(() => Start(connectionString)).Throws<SchemaVersionException>();
+
+        await Assert.That(exception!.DatabaseVersion).IsNull();
+        await Assert.That(exception.Message).IsEqualTo(UnreadableMessage);
     }
 
     [Test]
@@ -194,6 +207,18 @@ public class SchemaCheckTests(PostgresServer server) {
         using var host = BuildHost(false, ServiceLifetime.Singleton);
 
         await Assert.That(() => host.StartAsync()).Throws<SchemaVersionException>();
+    }
+
+    /// <summary>
+    /// Creates a user without any permissions
+    /// </summary>
+    /// <returns>Its connection string</returns>
+    async Task<string> CreateUser() {
+        // Roles belong to the server, not to the database
+        var user = $"limited_{Guid.NewGuid():N}";
+        await _database.Execute($"create role {user} login password 'limited'");
+
+        return new NpgsqlConnectionStringBuilder(_database.ConnectionString) { Username = user, Password = "limited" }.ConnectionString;
     }
 
     /// <summary>

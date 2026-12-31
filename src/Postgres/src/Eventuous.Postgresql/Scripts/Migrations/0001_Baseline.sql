@@ -8,6 +8,8 @@ create table if not exists __schema__.streams (
     constraint ck_version_gte_negative_one check (version >= -1)
 );
 
+-- Nothing changes an existing table, so a later migration can't rely on this definition: message_id is nullable in databases
+-- created before 0.16.0.
 create table if not exists __schema__.messages (
     message_id      uuid not null,
     message_type    varchar not null,

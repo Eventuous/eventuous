@@ -37,6 +37,13 @@ public class Schema(string schema = Schema.DefaultSchema) {
 
     internal Schema(string schema, SchemaScripts scripts) : this(schema) => _scripts = scripts;
 
+    /// <summary>
+    /// Creates the database schema, or upgrades it to the version that the application needs. It runs in one transaction and
+    /// is safe to run again. A database with a newer version isn't changed.
+    /// </summary>
+    /// <param name="dataSource">Data source</param>
+    /// <param name="log">Logger</param>
+    /// <param name="cancellationToken">Cancellation token</param>
     public async Task CreateSchema(NpgsqlDataSource dataSource, ILogger<Schema>? log, CancellationToken cancellationToken = default) {
         // Loading the types needs a connection too, and the pool might only allow one
         await using (var connection = await dataSource.OpenConnectionAsync(cancellationToken).NoContext()) {

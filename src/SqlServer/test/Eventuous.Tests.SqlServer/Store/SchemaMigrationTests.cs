@@ -11,7 +11,7 @@ namespace Eventuous.Tests.SqlServer.Store;
 
 [ClassDataSource<SqlServerInstance>(Shared = SharedType.PerClass)]
 public class SchemaMigrationTests(SqlServerInstance server) {
-    const string ScriptsHash = "D17ED4396251157804505C0FC7F99B598E7808705E83FED8B54F42819A231A5E";
+    const string ScriptsHash = "16EDEFD6241102D22602979437EF3490D7DD6EE8FCDE1C267C732818CAFF827C";
 
     static readonly SchemaScripts Loaded = SchemaScripts.Load(typeof(Schema).Assembly);
 
