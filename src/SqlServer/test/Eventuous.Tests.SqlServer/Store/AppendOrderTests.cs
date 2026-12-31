@@ -117,6 +117,8 @@ public class AppendOrderTests {
 
         // Running the scripts again must not bring back a permission that was revoked after the upgrade
         await Execute(connection, $"REVOKE EXECUTE ON {_schema.AppendOrderedEvents} FROM [app]]user];");
+        // Without a version, the baseline runs again
+        await Execute(connection, $"DROP TABLE {_schema.SchemaName}.SchemaVersions;");
         await CreateSchema();
         await Assert.That(await ReadPermissions(connection)).IsEquivalentTo(upgraded.Where(x => x != "append_ordered_events app]user GRANT"));
 
@@ -139,7 +141,7 @@ public class AppendOrderTests {
         // ReSharper disable once AccessToDisposedClosure
         var error = await Assert.That(async () => await Execute(connection, script)).Throws<SqlException>();
         await Execute(connection, "REVERT;");
-        await Assert.That(error!.Message).Contains("VIEW DEFINITION");
+        await Assert.That(error!.Message).Contains("Run the Eventuous schema scripts once as a member of db_owner");
 
         await using var command = new SqlCommand(
             $"SELECT COUNT(*) WHERE TYPE_ID('{_schema.SchemaName}.OrderedStreamMessage') IS NULL AND OBJECT_ID('{_schema.AppendOrderedEvents}') IS NULL;",
@@ -180,7 +182,7 @@ public class AppendOrderTests {
 
     async Task<string> ReadSchemaScript() {
         await using var stream = typeof(Schema).Assembly.GetManifestResourceStream(
-            typeof(Schema).Assembly.GetManifestResourceNames().Single(x => x.EndsWith("1_Schema.sql"))
+            typeof(Schema).Assembly.GetManifestResourceNames().Single(x => x.EndsWith("0001_Baseline.sql"))
         );
         using var reader = new StreamReader(stream!);
 
@@ -209,6 +211,7 @@ public class AppendOrderTests {
              DROP PROCEDURE {_schema.AppendEvents};
              DROP PROCEDURE {_schema.AppendOrderedEvents};
              DROP TYPE {_schema.SchemaName}.OrderedStreamMessage;
+             DROP TABLE {_schema.SchemaName}.SchemaVersions;
              """
         );
 

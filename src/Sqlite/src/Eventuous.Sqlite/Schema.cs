@@ -1,7 +1,7 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
-using System.Reflection;
+using Eventuous.Sql.Base.Migrations;
 using Microsoft.Extensions.Logging;
 
 namespace Eventuous.Sqlite;
@@ -19,41 +19,40 @@ public class Schema(string schema = Schema.DefaultSchema) {
     public readonly string AddCheckpointSql    = $"INSERT INTO {schema}_checkpoints (id) VALUES (@checkpointId)";
     public readonly string UpdateCheckpointSql = $"UPDATE {schema}_checkpoints SET position = @position WHERE id = @checkpointId";
 
-    static readonly Assembly Assembly = typeof(Schema).Assembly;
+    static readonly SchemaScripts EmbeddedScripts = SchemaScripts.Load(typeof(Schema).Assembly);
+
+    readonly SchemaScripts _scripts = EmbeddedScripts;
+
+    internal Schema(string schema, SchemaScripts scripts) : this(schema) => _scripts = scripts;
 
     public string SchemaName => schema;
 
+    /// <summary>
+    /// Creates the database schema, or upgrades it to the version that the application needs. It runs in one transaction and
+    /// is safe to run again. A database with a newer version isn't changed.
+    /// </summary>
+    /// <param name="connectionString">Connection string</param>
+    /// <param name="log">Logger</param>
+    /// <param name="cancellationToken">Cancellation token</param>
     [PublicAPI]
     public async Task CreateSchema(string connectionString, ILogger<Schema>? log, CancellationToken cancellationToken) {
-        log?.LogInformation("Creating schema {Schema}", schema);
+        await using var connection = await ConnectionFactory.GetConnection(connectionString, cancellationToken).NoContext();
 
-        var names = Assembly.GetManifestResourceNames()
-            .Where(x => x.EndsWith(".sql"))
-            .OrderBy(x => x, StringComparer.Ordinal);
+        await new SqliteSchemaMigrator(schema, _scripts, log).Migrate(connection, cancellationToken).NoContext();
+    }
 
-        await using var connection  = await ConnectionFactory.GetConnection(connectionString, cancellationToken).NoContext();
-        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).NoContext();
+    /// <summary>
+    /// Checks that the database has the schema version that the application needs, without running any scripts.
+    /// A newer version is accepted.
+    /// </summary>
+    /// <param name="connectionString">Connection string</param>
+    /// <param name="log">Logger</param>
+    /// <param name="cancellationToken">Cancellation token</param>
+    /// <exception cref="Sql.Base.SchemaVersionException">The database is older or has no version</exception>
+    [PublicAPI]
+    public async Task CheckVersion(string connectionString, ILogger<Schema>? log, CancellationToken cancellationToken) {
+        await using var connection = await ConnectionFactory.GetConnection(connectionString, cancellationToken).NoContext();
 
-        try {
-            foreach (var name in names) {
-                log?.LogInformation("Executing {Script}", name);
-                await using var stream = Assembly.GetManifestResourceStream(name);
-                using var       reader = new StreamReader(stream!);
-                var script = await reader.ReadToEndAsync(cancellationToken).NoContext();
-                var cmdScript = script.Replace("__schema__", schema);
-
-                await using var cmd = new SqliteCommand(cmdScript, connection, transaction);
-                await cmd.ExecuteNonQueryAsync(cancellationToken).NoContext();
-            }
-
-            await transaction.CommitAsync(cancellationToken).NoContext();
-        } catch (Exception e) {
-            log?.LogCritical(e, "Unable to initialize the database schema");
-            await transaction.RollbackAsync(cancellationToken);
-
-            throw;
-        }
-
-        log?.LogInformation("Database schema initialized");
+        await new SqliteSchemaMigrator(schema, _scripts, log).CheckVersion(connection, cancellationToken).NoContext();
     }
 }

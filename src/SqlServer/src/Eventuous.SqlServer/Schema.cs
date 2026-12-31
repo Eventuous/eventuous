@@ -1,7 +1,7 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
-using System.Reflection;
+using Eventuous.Sql.Base.Migrations;
 using Microsoft.Extensions.Logging;
 
 namespace Eventuous.SqlServer;
@@ -23,41 +23,44 @@ public class Schema(string schema = Schema.DefaultSchema) {
     public readonly string AddCheckpointSql    = $"INSERT INTO {schema}.Checkpoints (Id) VALUES ((@checkpointId))";
     public readonly string UpdateCheckpointSql = $"UPDATE {schema}.Checkpoints set Position=(@position) where Id=(@checkpointId)";
 
-    static readonly Assembly Assembly = typeof(Schema).Assembly;
+    static readonly SchemaScripts EmbeddedScripts = SchemaScripts.Load(typeof(Schema).Assembly);
+
+    readonly SchemaScripts _scripts = EmbeddedScripts;
+
+    internal Schema(string schema, SchemaScripts scripts) : this(schema) => _scripts = scripts;
 
     public string SchemaName => schema;
 
+    /// <summary>
+    /// Creates the database schema, or upgrades it to the version that the application needs. It runs in one transaction and
+    /// is safe to run again. A database with a newer version isn't changed.
+    /// </summary>
+    /// <remarks>
+    /// The login needs permission to change the schema, and to SELECT from and INSERT into the SchemaVersions table.
+    /// The db_ddladmin role doesn't include the last two, so a member of db_owner is the simplest choice.
+    /// </remarks>
+    /// <param name="connectionString">Connection string</param>
+    /// <param name="log">Logger</param>
+    /// <param name="cancellationToken">Cancellation token</param>
     [PublicAPI]
     public async Task CreateSchema(string connectionString, ILogger<Schema>? log, CancellationToken cancellationToken) {
-        log?.LogInformation("Creating schema {Schema}", schema);
+        await using var connection = await ConnectionFactory.GetConnection(connectionString, cancellationToken).NoContext();
 
-        var names = Assembly.GetManifestResourceNames()
-            .Where(x => x.EndsWith(".sql"))
-            .OrderBy(x => x, StringComparer.Ordinal);
+        await new SqlServerSchemaMigrator(schema, _scripts, log).Migrate(connection, cancellationToken).NoContext();
+    }
 
-        await using var connection  = await ConnectionFactory.GetConnection(connectionString, cancellationToken).NoContext();
-        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken).NoContext();
+    /// <summary>
+    /// Checks that the database has the schema version that the application needs, without running any scripts.
+    /// A newer version is accepted.
+    /// </summary>
+    /// <param name="connectionString">Connection string</param>
+    /// <param name="log">Logger</param>
+    /// <param name="cancellationToken">Cancellation token</param>
+    /// <exception cref="Sql.Base.SchemaVersionException">The database is older, has no version, or its version can't be read</exception>
+    [PublicAPI]
+    public async Task CheckVersion(string connectionString, ILogger<Schema>? log, CancellationToken cancellationToken) {
+        await using var connection = await ConnectionFactory.GetConnection(connectionString, cancellationToken).NoContext();
 
-        try {
-            foreach (var name in names) {
-                log?.LogInformation("Executing {Script}", name);
-                await using var stream = Assembly.GetManifestResourceStream(name);
-                using var       reader = new StreamReader(stream!);
-                var script = await reader.ReadToEndAsync(cancellationToken).NoContext();
-                var cmdScript = script.Replace("__schema__", schema);
-
-                await using var cmd = new SqlCommand(cmdScript, connection, transaction);
-                await cmd.ExecuteNonQueryAsync(cancellationToken).NoContext();
-            }
-
-            await transaction.CommitAsync(cancellationToken).NoContext();
-        } catch (Exception e) {
-            log?.LogCritical(e, "Unable to initialize the database schema");
-            await transaction.RollbackAsync(cancellationToken);
-
-            throw;
-        }
-
-        log?.LogInformation("Database schema initialized");
+        await new SqlServerSchemaMigrator(schema, _scripts, log).CheckVersion(connection, cancellationToken).NoContext();
     }
 }

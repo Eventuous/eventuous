@@ -21,6 +21,7 @@
     <ItemGroup>
         <InternalsVisibleTo Include="Eventuous.Spyglass"/>
         <InternalsVisibleTo Include="Eventuous.Application"/>
+        <InternalsVisibleTo Include="Eventuous.Sql.Base"/>
         <InternalsVisibleTo Include="Eventuous.Extensions.DependencyInjection"/>
         <InternalsVisibleTo Include="Eventuous.Testing"/>
         <InternalsVisibleTo Include="Eventuous.Tests"/>

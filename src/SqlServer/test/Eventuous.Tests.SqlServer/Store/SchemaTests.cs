@@ -38,9 +38,9 @@ public class SchemaTests(StoreFixture fixture) {
         await seed.ExecuteNonQueryAsync();
 
         await AssertIndexAbsent(!legacyIndex);
-        await schema.CreateSchema(fixture.Container.GetConnectionString(), null, default);
+        await RunBaseline(connection, schema);
         await AssertIndexAbsent(true);
-        await schema.CreateSchema(fixture.Container.GetConnectionString(), null, default);
+        await RunBaseline(connection, schema);
         await AssertIndexAbsent(true);
 
         await using var preserved = new SqlCommand($"SELECT JsonData FROM {schema.SchemaName}.Messages;", connection);
@@ -81,8 +81,8 @@ public class SchemaTests(StoreFixture fixture) {
         var streamId = (int)(await seed.ExecuteScalarAsync())!;
 
         // The first call upgrades the legacy constraint; subsequent calls must leave the covering index intact.
-        await schema.CreateSchema(fixture.Container.GetConnectionString(), null, default);
-        await schema.CreateSchema(fixture.Container.GetConnectionString(), null, default);
+        await RunBaseline(connection, schema);
+        await RunBaseline(connection, schema);
 
         await using var index = new SqlCommand(
             $"""
@@ -132,7 +132,7 @@ public class SchemaTests(StoreFixture fixture) {
         await Execute("CREATE TRIGGER FailCreateIndex ON DATABASE FOR CREATE_INDEX AS THROW 50000, N'Index creation failed', 1;");
 
         await using var stream = typeof(Schema).Assembly.GetManifestResourceStream(
-            typeof(Schema).Assembly.GetManifestResourceNames().Single(x => x.EndsWith("1_Schema.sql"))
+            typeof(Schema).Assembly.GetManifestResourceNames().Single(x => x.EndsWith("0001_Baseline.sql"))
         );
         using var reader = new StreamReader(stream!);
         var       script = (await reader.ReadToEndAsync()).Replace("__schema__", schema.SchemaName);
@@ -169,5 +169,14 @@ public class SchemaTests(StoreFixture fixture) {
 
             return (bool?)await command.ExecuteScalarAsync();
         }
+    }
+
+    /// <summary>
+    /// Creates the schema as if the database had no version, because the baseline only runs once
+    /// </summary>
+    async Task RunBaseline(SqlConnection connection, Schema schema) {
+        await using var command = new SqlCommand($"DROP TABLE {schema.SchemaName}.SchemaVersions;", connection);
+        await command.ExecuteNonQueryAsync();
+        await schema.CreateSchema(fixture.Container.GetConnectionString(), null, default);
     }
 }

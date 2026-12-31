@@ -1,7 +1,7 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
-using System.Reflection;
+using Eventuous.Sql.Base.Migrations;
 using Microsoft.Extensions.Logging;
 
 namespace Eventuous.Postgresql;
@@ -31,38 +31,39 @@ public class Schema(string schema = Schema.DefaultSchema) {
     public string UpdateCheckpointSql { get; } = $"update {schema}.checkpoints set position=(@position) where id=(@checkpointId)";
     public string TryInsertTombstone  { get; } = $"select {schema}.try_insert_tombstone(@_gap_position, @_stream_name, @_type, @_id)";
 
-    static readonly Assembly Assembly = typeof(Schema).Assembly;
+    static readonly SchemaScripts EmbeddedScripts = SchemaScripts.Load(typeof(Schema).Assembly);
 
+    readonly SchemaScripts _scripts = EmbeddedScripts;
+
+    internal Schema(string schema, SchemaScripts scripts) : this(schema) => _scripts = scripts;
+
+    /// <summary>
+    /// Creates the database schema, or upgrades it to the version that the application needs. It runs in one transaction and
+    /// is safe to run again. A database with a newer version isn't changed.
+    /// </summary>
+    /// <param name="dataSource">Data source</param>
+    /// <param name="log">Logger</param>
+    /// <param name="cancellationToken">Cancellation token</param>
     public async Task CreateSchema(NpgsqlDataSource dataSource, ILogger<Schema>? log, CancellationToken cancellationToken = default) {
-        log?.LogInformation("Creating schema {Schema}", schema);
-        var names = Assembly.GetManifestResourceNames().Where(x => x.EndsWith(".sql")).OrderBy(x => x, StringComparer.Ordinal);
-
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).NoContext();
-
-        var transaction = await connection.BeginTransactionAsync(cancellationToken).NoContext();
-
-        try {
-            foreach (var name in names) {
-                log?.LogInformation("Executing {Script}", name);
-                await using var stream = Assembly.GetManifestResourceStream(name);
-                using var       reader = new StreamReader(stream!);
-
-                var script = await reader.ReadToEndAsync(cancellationToken).NoContext();
-                var cmdScript = script.Replace("__schema__", schema);
-
-                await using var cmd = new NpgsqlCommand(cmdScript, connection, transaction);
-
-                await cmd.ExecuteNonQueryAsync(cancellationToken).NoContext();
-            }
-        } catch (Exception e) {
-            log?.LogCritical(e, "Unable to initialize the database schema");
-            await transaction.RollbackAsync(cancellationToken);
-
-            throw;
+        // Loading the types needs a connection too, and the pool might only allow one
+        await using (var connection = await dataSource.OpenConnectionAsync(cancellationToken).NoContext()) {
+            await new PostgresSchemaMigrator(schema, _scripts, log).Migrate(connection, cancellationToken).NoContext();
         }
 
-        await transaction.CommitAsync(cancellationToken).NoContext();
         await dataSource.ReloadTypesAsync(cancellationToken).NoContext();
-        log?.LogInformation("Database schema initialized");
+    }
+
+    /// <summary>
+    /// Checks that the database has the schema version that the application needs, without running any scripts.
+    /// A newer version is accepted.
+    /// </summary>
+    /// <param name="dataSource">Data source</param>
+    /// <param name="log">Logger</param>
+    /// <param name="cancellationToken">Cancellation token</param>
+    /// <exception cref="Sql.Base.SchemaVersionException">The database is older, has no version, or its version can't be read</exception>
+    public async Task CheckVersion(NpgsqlDataSource dataSource, ILogger<Schema>? log, CancellationToken cancellationToken = default) {
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).NoContext();
+
+        await new PostgresSchemaMigrator(schema, _scripts, log).CheckVersion(connection, cancellationToken).NoContext();
     }
 }

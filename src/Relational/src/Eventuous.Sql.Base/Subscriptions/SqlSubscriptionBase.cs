@@ -359,7 +359,7 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
                 evt.MessageId.ToString(),
                 evt.MessageType,
                 ContentType,
-                Ensure.NotEmptyString(evt.StreamName),
+                RequireStreamName(evt.StreamName),
                 (ulong)evt.StreamPosition,
                 (ulong)evt.StreamPosition,
                 (ulong)evt.GlobalPosition,
@@ -371,6 +371,12 @@ public abstract class SqlSubscriptionBase<TOptions, TConnection>(
                 cancellationToken
             )
         };
+
+    static string RequireStreamName(string? streamName) {
+        ArgumentException.ThrowIfNullOrWhiteSpace(streamName);
+
+        return streamName;
+    }
 
     const string ContentType = "application/json";
 

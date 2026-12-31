@@ -12,6 +12,11 @@ namespace Eventuous.Sqlite;
 public record SqliteStoreOptions {
     public string ConnectionString   { get; init; } = "Data Source=eventuous.db";
     public string Schema             { get; init; } = Sqlite.Schema.DefaultSchema;
+
+    /// <summary>
+    /// Creates or upgrades the schema on startup. When off, the application fails to start if the database doesn't have
+    /// the schema version it needs.
+    /// </summary>
     public bool   InitializeDatabase { get; init; }
 }
 

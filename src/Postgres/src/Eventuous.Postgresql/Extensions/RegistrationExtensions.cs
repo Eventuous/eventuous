@@ -22,7 +22,8 @@ public static class ServiceCollectionExtensions {
         /// </summary>
         /// <param name="connectionString">Connection string</param>
         /// <param name="schema">Schema name</param>
-        /// <param name="initializeDatabase">Set to true if you want the schema to be created on startup</param>
+        /// <param name="initializeDatabase">Set to true if you want the schema to be created or upgraded on startup.
+        /// Otherwise the application fails to start when the database doesn't have the schema version it needs.</param>
         /// <param name="configureBuilder">Optional: function to configure the data source builder</param>
         /// <param name="connectionLifetime">Optional: lifetime of the connection, default is transient</param>
         /// <param name="dataSourceLifetime">Optional> lifetime of the data source, default is singleton</param>

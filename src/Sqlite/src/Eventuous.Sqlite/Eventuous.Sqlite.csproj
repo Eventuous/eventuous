@@ -14,7 +14,7 @@
         <Using Include="Eventuous.Tools"/>
     </ItemGroup>
     <ItemGroup>
-        <EmbeddedResource Include="Scripts\1_Schema.sql"/>
+        <EmbeddedResource Include="Scripts\**\*.sql"/>
     </ItemGroup>
     <ItemGroup>
         <Compile Include="$(CoreRoot)\Eventuous.Shared\Tools\TaskExtensions.cs">
