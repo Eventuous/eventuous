@@ -537,6 +537,39 @@ public class SupervisorTests {
 
     [Test]
     [Timeout(10_000)]
+    public async Task Terminal_retry_exhaustion_stops_the_final_run_before_retiring_the_session(CancellationToken ct) {
+        var releaseStarted  = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completeRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var subscription = new FakeSubscription {
+            OnDisconnectAsync = _ => {
+                releaseStarted.TrySetResult();
+
+                return completeRelease.Task;
+            }
+        };
+        subscription.MaxConsecutiveFailures = 1;
+
+        await subscription.Subscribe(_ => { }, (_, _, _) => { }, ct);
+
+        subscription.Run!.Fail(DropReason.ServerError, new InvalidOperationException("connection lost"));
+
+        try {
+            (await Wait.Until(() => releaseStarted.Task.IsCompleted || !subscription.IsRunning, TimeSpan.FromSeconds(5)))
+                .ShouldBeTrue("the terminal path should stop the run or retire the session");
+
+            releaseStarted.Task.IsCompleted.ShouldBeTrue("the final run must be stopped before the supervisor exits");
+            subscription.IsRunning.ShouldBeTrue("the session must remain published until the final run's releases complete");
+        } finally {
+            completeRelease.TrySetResult();
+        }
+
+        (await Wait.Until(() => !subscription.IsRunning, TimeSpan.FromSeconds(5)))
+            .ShouldBeTrue("the session retires after the final run's releases complete");
+    }
+
+    [Test]
+    [Timeout(10_000)]
     public async Task Zero_MaxConsecutiveFailures_means_unlimited_retries(CancellationToken ct) {
         var drops = new ConcurrentQueue<DropReason>();
 

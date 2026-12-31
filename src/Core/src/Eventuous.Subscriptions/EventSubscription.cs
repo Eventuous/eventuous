@@ -200,6 +200,9 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
                     Log.SubscriptionRetriesExhausted(failures, settings.MaxConsecutiveFailures);
                     ReportConnectionDropped(session, new(DropReason.Terminal,
                         new InvalidOperationException($"{failures} consecutive failures, giving up")));
+
+                    using var graceful = GracefulStop(settings);
+                    await run.Stop(graceful.Token, Log).NoContext();
                     break;
                 }
 
