@@ -272,6 +272,13 @@ public abstract class SqlEventStoreBase<TConnection, TTransaction>(IEventSeriali
     }
 
     /// <summary>
+    /// Checks if the exception indicates that the truncate position is after the end of the stream
+    /// </summary>
+    /// <param name="exception">Exception returned by the database driver</param>
+    /// <returns></returns>
+    protected virtual bool IsInvalidTruncatePosition(Exception exception) => false;
+
+    /// <summary>
     /// Checks if the exception indicates that the stream is not found
     /// </summary>
     /// <param name="exception">Exception returned by the database driver</param>
@@ -300,6 +307,8 @@ public abstract class SqlEventStoreBase<TConnection, TTransaction>(IEventSeriali
 
         try {
             await cmd.ExecuteScalarAsync(cancellationToken).NoContext();
+        } catch (Exception e) when (IsInvalidTruncatePosition(e)) {
+            throw new ArgumentOutOfRangeException(nameof(truncatePosition), truncatePosition.Value, $"Truncate position {truncatePosition.Value} is after the end of stream {stream}");
         } catch (Exception e) when (IsStreamNotFound(e)) {
             throw new StreamNotFound(stream);
         } catch (Exception e) when (IsConflict(e)) {

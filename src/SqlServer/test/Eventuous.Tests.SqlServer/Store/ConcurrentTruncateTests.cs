@@ -38,7 +38,7 @@ public class ConcurrentTruncateTests {
             await hold.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        var  truncate = _fixture.EventStore.TruncateStream(stream, new(100), new(2), cancellationToken);
+        var  truncate = _fixture.EventStore.TruncateStream(stream, new(3), new(2), cancellationToken);
         bool locked;
 
         try {

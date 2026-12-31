@@ -36,7 +36,7 @@ public class ConcurrentTruncateTests {
             await append.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        var truncate = _fixture.EventStore.TruncateStream(stream, new(100), new(2), cancellationToken);
+        var truncate = _fixture.EventStore.TruncateStream(stream, new(3), new(2), cancellationToken);
         await WaitUntilBlockedOrCompleted(truncate, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 

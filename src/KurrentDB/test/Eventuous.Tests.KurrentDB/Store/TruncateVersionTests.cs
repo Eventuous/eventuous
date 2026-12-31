@@ -30,7 +30,7 @@ public class TruncateVersionTests(StoreFixture fixture) : TruncateVersionTestsBa
 
         var store = new KurrentDBEventStore(client, Fixture.Serializer);
 
-        await Assert.That(() => store.TruncateStream(stream, new(100), new(EventCount - 1), cancellationToken)).Throws<OptimisticConcurrencyException>();
+        await Assert.That(() => store.TruncateStream(stream, new(EventCount), new(EventCount - 1), cancellationToken)).Throws<OptimisticConcurrencyException>();
         await Assert.That(await ReadRevisions(stream, cancellationToken)).IsEquivalentTo([0L, 1L, 2L, 3L, 4L, 5L]);
     }
 }

@@ -45,6 +45,8 @@ public class SqlServerStore : SqlEventStoreBase<SqlConnection, SqlTransaction> {
             .Add("@from_position", SqlDbType.Int, (int)Math.Min(start.Value, int.MaxValue))
             .Add("@count", SqlDbType.Int, count);
 
+    protected override bool IsInvalidTruncatePosition(Exception exception) => exception is SqlException { Number: 50003 };
+
     protected override bool IsStreamNotFound(Exception exception) => exception is SqlException e && e.Message.StartsWith("StreamNotFound");
 
     protected override DbCommand GetAppendCommand(
@@ -74,5 +76,6 @@ public class SqlServerStore : SqlEventStoreBase<SqlConnection, SqlTransaction> {
         => connection.GetStoredProcCommand(Schema.TruncateStream)
             .Add("@stream_name", SqlDbType.NVarChar, stream.ToString())
             .Add("@expected_version", SqlDbType.Int, expectedVersion.Value)
-            .Add("@position", SqlDbType.Int, position.Value);
+            // Stream positions are 32-bit, so positions beyond int.MaxValue are clamped and still rejected by the procedure
+            .Add("@position", SqlDbType.Int, (int)Math.Min(position.Value, int.MaxValue));
 }

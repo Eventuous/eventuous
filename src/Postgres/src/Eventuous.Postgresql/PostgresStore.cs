@@ -60,6 +60,9 @@ public class PostgresStore : SqlEventStoreBase<NpgsqlConnection, NpgsqlTransacti
             .Add("_from_position", NpgsqlDbType.Integer, (int)Math.Min(start.Value, int.MaxValue))
             .Add("_count", NpgsqlDbType.Integer, count);
 
+    protected override bool IsInvalidTruncatePosition(Exception exception)
+        => exception is PostgresException e && e.MessageText.StartsWith("InvalidTruncatePosition");
+
     protected override bool IsStreamNotFound(Exception exception)
         => exception is PostgresException e && e.MessageText.StartsWith("StreamNotFound");
 
@@ -90,5 +93,6 @@ public class PostgresStore : SqlEventStoreBase<NpgsqlConnection, NpgsqlTransacti
         => connection.GetCommand(Schema.TruncateStream)
             .Add("_stream_name", NpgsqlDbType.Varchar, stream.ToString())
             .Add("_expected_version", NpgsqlDbType.Integer, expectedVersion.Value)
-            .Add("_position", NpgsqlDbType.Integer, position.Value);
+            // Stream positions are 32-bit, so positions beyond int.MaxValue are clamped and still rejected by the function
+            .Add("_position", NpgsqlDbType.Integer, (int)Math.Min(position.Value, int.MaxValue));
 }

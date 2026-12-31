@@ -17,13 +17,26 @@ public abstract class StoreTruncateTests<T> where T : StoreFixtureBase {
     [Arguments(2, new long[] { 2, 3, 4 })]
     [Arguments(4, new long[] { 4 })]
     [Arguments(5, new long[0])]
-    [Arguments(100, new long[0])]
     public async Task ShouldDeleteEventsBeforePosition(int position, long[] expected, CancellationToken cancellationToken) {
         var stream = await CreateStream();
 
         await _fixture.EventStore.TruncateStream(stream, new(position), ExpectedStreamVersion.Any, cancellationToken);
 
         await Assert.That(await ReadRevisions(stream, cancellationToken)).IsEquivalentTo(expected);
+    }
+
+    [Test]
+    [Category("Store")]
+    [Arguments(6L)]
+    [Arguments(100L)]
+    [Arguments(2147483648L)]
+    public async Task ShouldRejectPositionAfterLastEvent(long position, CancellationToken cancellationToken) {
+        var stream = await CreateStream();
+
+        await Assert.That(() => _fixture.EventStore.TruncateStream(stream, new(position), ExpectedStreamVersion.Any, cancellationToken))
+            .Throws<ArgumentOutOfRangeException>();
+
+        await Assert.That(await ReadRevisions(stream, cancellationToken)).IsEquivalentTo([0L, 1L, 2L, 3L, 4L]);
     }
 
     [Test]

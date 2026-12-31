@@ -348,19 +348,24 @@ public partial class KurrentDBEventStore : IEventStore {
             // Deleting a stream changes its metadata. Reading the metadata before the stream version ensures that
             // a stream deleted after the version check isn't restored by the metadata write.
             var (current, metaState) = await ReadStreamMetadata(metaStream, cancellationToken).NoContext();
-            var metadata = SetTruncateBefore(current, truncateBefore);
-
-            if (expectedVersion == ExpectedStreamVersion.Any) return await TryWriteMetadata(metadata, metaState).NoContext();
-
-            var expectedState  = ToStreamState(expectedVersion);
             var currentVersion = await GetStreamVersion(stream, cancellationToken).NoContext();
 
             if (currentVersion == ExpectedStreamVersion.NoStream && expectedVersion.ExistingStream) throw new StreamNotFoundException(stream);
 
-            if (currentVersion != expectedVersion) throw new WrongExpectedVersionException(stream, expectedState, ToStreamState(currentVersion));
+            if (expectedVersion != ExpectedStreamVersion.Any && currentVersion != expectedVersion) {
+                throw new WrongExpectedVersionException(stream, ToStreamState(expectedVersion), ToStreamState(currentVersion));
+            }
 
             // Setting the metadata of a missing stream would hide events appended to it later
             if (currentVersion == ExpectedStreamVersion.NoStream) return true;
+
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(truncatePosition.Value, currentVersion.Value + 1, nameof(truncatePosition));
+
+            var metadata = SetTruncateBefore(current, truncateBefore);
+
+            if (expectedVersion == ExpectedStreamVersion.Any) return await TryWriteMetadata(metadata, metaState).NoContext();
+
+            var expectedState = ToStreamState(expectedVersion);
 
             // The stream can change after the version is read, so the server checks the version again when it writes the metadata
             try {
@@ -475,6 +480,8 @@ public partial class KurrentDBEventStore : IEventStore {
             }
 
             throw new StreamNotFound(stream);
+        } catch (ArgumentOutOfRangeException) {
+            throw;
         } catch (Exception ex) when (!IsVersionConflict(ex) && cancellationToken.IsCancellationRequested) {
             // The client reports a cancelled call as RpcException or AggregateException, depending on the call type
             if (ex is OperationCanceledException) throw;
