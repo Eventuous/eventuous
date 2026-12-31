@@ -15,7 +15,8 @@ public record SqlServerStoreOptions {
 
     /// <summary>
     /// Set to true to create or upgrade the database schema on startup. Default is false. When off, the application fails
-    /// to start if the database doesn't have the schema version it needs.
+    /// to start if the database doesn't have the schema version it needs. When on, the login needs permission to change the
+    /// schema, and to SELECT from and INSERT into the SchemaVersions table, for example as a member of db_owner.
     /// </summary>
     public bool InitializeDatabase { get; init; }
 }

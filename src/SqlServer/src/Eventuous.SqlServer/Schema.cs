@@ -31,6 +31,17 @@ public class Schema(string schema = Schema.DefaultSchema) {
 
     public string SchemaName => schema;
 
+    /// <summary>
+    /// Creates the database schema, or upgrades it to the version that the application needs. It runs in one transaction and
+    /// is safe to run again. A database with a newer version isn't changed.
+    /// </summary>
+    /// <remarks>
+    /// The login needs permission to change the schema, and to SELECT from and INSERT into the SchemaVersions table.
+    /// The db_ddladmin role doesn't include the last two, so a member of db_owner is the simplest choice.
+    /// </remarks>
+    /// <param name="connectionString">Connection string</param>
+    /// <param name="log">Logger</param>
+    /// <param name="cancellationToken">Cancellation token</param>
     [PublicAPI]
     public async Task CreateSchema(string connectionString, ILogger<Schema>? log, CancellationToken cancellationToken) {
         await using var connection = await ConnectionFactory.GetConnection(connectionString, cancellationToken).NoContext();

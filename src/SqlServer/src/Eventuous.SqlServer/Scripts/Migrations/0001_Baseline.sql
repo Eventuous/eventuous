@@ -103,7 +103,7 @@ IF @lock_result < 0 THROW 50000, N'Unable to get the lock for the append_ordered
 IF OBJECT_ID('__schema__.append_events', 'P') IS NOT NULL
     AND (TYPE_ID('__schema__.OrderedStreamMessage') IS NULL OR OBJECT_ID('__schema__.append_ordered_events', 'P') IS NULL)
     AND ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), 'DATABASE', 'VIEW DEFINITION'), 0) = 0
-    THROW 50003, N'Unable to read the permissions on append_events, which the new append_ordered_events needs. Run the Eventuous schema scripts once as a member of db_owner, or grant VIEW DEFINITION on the database to the current user', 1;
+    THROW 50003, N'Unable to read the permissions on append_events, which the new append_ordered_events needs. Run the Eventuous schema scripts once as a member of db_owner', 1;
 
 DECLARE @permissions NVARCHAR(MAX) = N'';
 

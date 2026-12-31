@@ -141,7 +141,7 @@ public class AppendOrderTests {
         // ReSharper disable once AccessToDisposedClosure
         var error = await Assert.That(async () => await Execute(connection, script)).Throws<SqlException>();
         await Execute(connection, "REVERT;");
-        await Assert.That(error!.Message).Contains("VIEW DEFINITION");
+        await Assert.That(error!.Message).Contains("Run the Eventuous schema scripts once as a member of db_owner");
 
         await using var command = new SqlCommand(
             $"SELECT COUNT(*) WHERE TYPE_ID('{_schema.SchemaName}.OrderedStreamMessage') IS NULL AND OBJECT_ID('{_schema.AppendOrderedEvents}') IS NULL;",

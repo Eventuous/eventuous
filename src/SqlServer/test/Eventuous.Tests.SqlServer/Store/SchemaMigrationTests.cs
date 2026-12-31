@@ -11,7 +11,7 @@ namespace Eventuous.Tests.SqlServer.Store;
 
 [ClassDataSource<SqlServerInstance>(Shared = SharedType.PerClass)]
 public class SchemaMigrationTests(SqlServerInstance server) {
-    const string ScriptsHash = "31FA2842F70DFA57AEE9759C369CD1631C21A46E50CA0B44B918972FF3D82256";
+    const string ScriptsHash = "D17ED4396251157804505C0FC7F99B598E7808705E83FED8B54F42819A231A5E";
 
     static readonly SchemaScripts Loaded = SchemaScripts.Load(typeof(Schema).Assembly);
 
@@ -202,7 +202,20 @@ public class SchemaMigrationTests(SqlServerInstance server) {
     [Arguments(false)]
     [Arguments(true)]
     public async Task ShouldRunConcurrently(bool legacy) {
-        if (legacy) await _database.CreateLegacySchema();
+        if (legacy) {
+            await _database.CreateLegacySchema();
+
+            await _database.Execute(
+                """
+                CREATE USER app WITHOUT LOGIN;
+                CREATE USER denied WITHOUT LOGIN;
+                GRANT EXECUTE ON eventuous.append_events TO app;
+                GRANT EXECUTE ON TYPE::eventuous.StreamMessage TO app;
+                DENY EXECUTE ON eventuous.append_events TO denied;
+                DENY EXECUTE ON TYPE::eventuous.StreamMessage TO denied;
+                """
+            );
+        }
 
         var schema = WithMigration(CreateX);
 
@@ -211,6 +224,18 @@ public class SchemaMigrationTests(SqlServerInstance server) {
         var versions = await GetVersions();
         await Assert.That(versions.Select(x => x.Version).SequenceEqual([1, 2])).IsTrue();
         await Assert.That((await GetMessages()).Length).IsEqualTo(legacy ? 2 : 0);
+
+        if (!legacy) return;
+
+        await Assert.That(await GetUserPermissions("app")).IsEquivalentTo(ExpectedPermissions("GRANT"));
+        await Assert.That(await GetUserPermissions("denied")).IsEquivalentTo(ExpectedPermissions("DENY"));
+
+        static string[] ExpectedPermissions(string state) => [
+            $"append_events EXECUTE {state}",
+            $"append_ordered_events EXECUTE {state}",
+            $"OrderedStreamMessage EXECUTE {state}",
+            $"StreamMessage EXECUTE {state}"
+        ];
     }
 
     [Test]
