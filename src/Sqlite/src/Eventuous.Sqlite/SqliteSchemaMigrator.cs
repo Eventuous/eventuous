@@ -39,7 +39,7 @@ sealed class SqliteSchemaMigrator(string schema, SchemaScripts scripts, ILogger?
                 return transaction;
             } catch (SqliteException e) when (e.SqliteErrorCode == DatabaseIsLocked) {
                 // Another instance still holds the lock
-                if (!waiting) Log?.LogInformation("Waiting for another instance to finish");
+                if (!waiting) LogWaiting();
                 waiting = true;
             }
         }

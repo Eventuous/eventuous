@@ -151,12 +151,17 @@ abstract class SchemaMigrator(string schema, SchemaScripts scripts, ILogger? log
 
     void LogFailure(Exception exception, CancellationToken cancellationToken) {
         if (cancellationToken.IsCancellationRequested) {
-            Log?.LogInformation("Schema initialization was cancelled");
+            Log?.LogInformation(exception, "Schema initialization was cancelled");
         }
         else {
             Log?.LogCritical(exception, "Unable to initialize the database schema");
         }
     }
+
+    /// <summary>
+    /// Tells that another instance holds the lock, so this one has to wait
+    /// </summary>
+    protected void LogWaiting() => Log?.LogInformation("Waiting for another instance before creating schema {Schema}", schema);
 
     /// <summary>
     /// Text added to the error about a database without a version. It starts with a space.

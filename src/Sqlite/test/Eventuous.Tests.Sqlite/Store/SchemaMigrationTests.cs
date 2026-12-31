@@ -178,7 +178,7 @@ public sealed class SchemaMigrationTests : IDisposable {
         await create.WaitAsync(TimeSpan.FromSeconds(10));
 
         await Assert.That(await GetVersion()).IsEqualTo(1);
-        await Assert.That(log.Messages(LogLevel.Information).Count(x => x.Contains("Waiting for another instance"))).IsEqualTo(1);
+        await Assert.That(log.Messages(LogLevel.Information).Count(x => x == "Waiting for another instance before creating schema eventuous")).IsEqualTo(1);
     }
 
     [Test]
