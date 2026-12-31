@@ -642,10 +642,12 @@ public class DeclaredPersistenceTests {
     }
 
     // Counts the calls made through the interfaces
-    class RecordingStore : InMemoryEventStore, IEventStore {
+    internal class RecordingStore : InMemoryEventStore, IEventStore {
         public int        Reads         { get; private set; }
         public int        Writes        { get; private set; }
         public Exception? AppendFailure { get; set; }
+
+        public List<NewStreamEvent> Appended { get; } = [];
 
         IAsyncEnumerable<StreamEvent> IEventReader.ReadEvents(StreamName stream, StreamReadPosition start, int count, CancellationToken cancellationToken) {
             Reads++;
@@ -666,6 +668,7 @@ public class DeclaredPersistenceTests {
                 CancellationToken                   cancellationToken
             ) {
             Writes++;
+            Appended.AddRange(events);
 
             return AppendFailure == null
                 ? AppendEvents(stream, expectedVersion, events, cancellationToken)

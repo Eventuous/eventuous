@@ -25,4 +25,6 @@ public record FoldedEventStream<T> where T : State<T>, new() {
     public object[] Events { get; }
 
     public T State { get; init; }
+
+    internal LoadOrigin? Origin { get; init; }
 }

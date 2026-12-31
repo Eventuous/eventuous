@@ -36,7 +36,6 @@ eventuous/
 │   ├── Kafka/                   # Apache Kafka integration
 │   ├── GooglePubSub/            # Google Pub/Sub integration
 │   ├── Azure/                   # Azure Service Bus integration
-│   ├── Redis/                   # Redis integration (experimental)
 │   ├── Diagnostics/             # OpenTelemetry, Logging
 │   ├── Extensions/              # ASP.NET Core extensions
 │   ├── Gateway/                 # Event-Driven Architecture gateway

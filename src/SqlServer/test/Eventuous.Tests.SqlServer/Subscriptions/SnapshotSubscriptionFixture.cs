@@ -101,11 +101,11 @@ public class SnapshotSubscriptionFixture(
 
             command.CommandText = $"""
                                    DECLARE @result TABLE (version INT, position BIGINT);
-                                   INSERT INTO @result EXEC {Schema.AppendEvents} @stream_name, @expected_version, @created, @messages;
+                                   INSERT INTO @result EXEC {Schema.AppendOrderedEvents} @stream_name, @expected_version, @created, @messages;
                                    WAITFOR DELAY @delay;
                                    SELECT version, position FROM @result;
                                    """;
-            command.Parameters["@messages"].TypeName = $"{Schema.SchemaName}.StreamMessage";
+            command.Parameters["@messages"].TypeName = $"{Schema.SchemaName}.OrderedStreamMessage";
             command.Parameters.AddWithValue("@delay", $"00:00:00.{Random.Shared.Next(100):000}");
 
             return command;

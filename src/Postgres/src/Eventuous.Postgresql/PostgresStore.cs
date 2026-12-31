@@ -23,7 +23,8 @@ public class PostgresStoreOptions(string schema) {
     public string ConnectionString { get; set; } = null!;
 
     /// <summary>
-    /// Set to true to initialize the database schema on startup. Default is false.
+    /// Set to true to create or upgrade the database schema on startup. Default is false. When off, the application fails
+    /// to start if the database doesn't have the schema version it needs.
     /// </summary>
     public bool InitializeDatabase { get; set; }
 }

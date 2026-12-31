@@ -15,6 +15,8 @@ public class PersistenceEventSource : EventSource {
     const int UnableToStoreAggregateId = 5;
     const int UnableToReadAggregateId  = 6;
     const int UnableToAppendEventsId   = 7;
+    const int SnapshotSkippedId        = 8;
+    const int UnableToCreateSnapshotId = 9;
 
     [NonEvent]
     public void UnableToLoadAggregate<T, TState>(StreamName streamName, Exception exception) where T : Aggregate<TState> where TState : State<TState>, new() {
@@ -36,6 +38,16 @@ public class PersistenceEventSource : EventSource {
         if (IsEnabled(EventLevel.Warning, EventKeywords.All)) UnableToLoadStream(streamName, exception.ToString());
     }
 
+    [NonEvent]
+    internal void SnapshotSkipped(Type stateType, StreamName streamName, long revision, string reason) {
+        if (IsEnabled(EventLevel.Warning, EventKeywords.All)) SnapshotSkipped(stateType.Name, streamName.ToString(), revision.ToString(), reason);
+    }
+
+    [NonEvent]
+    internal void UnableToCreateSnapshot(Type stateType, StreamName streamName, Exception exception) {
+        if (IsEnabled(EventLevel.Error, EventKeywords.All)) UnableToCreateSnapshot(stateType.Name, streamName, exception.ToString());
+    }
+
     [Event(UnableToAppendEventsId, Message = "Unable to append events to {0}: {1}", Level = EventLevel.Error)]
     void UnableToAppendEvents(string stream, string exception) => WriteEvent(UnableToAppendEventsId, stream, exception);
 
@@ -47,4 +59,10 @@ public class PersistenceEventSource : EventSource {
 
     [Event(UnableToLoadStreamId, Message = "Unable to load stream {0}: {1}", Level = EventLevel.Warning)]
     void UnableToLoadStream(string stream, string exception) => WriteEvent(UnableToLoadStreamId, stream, exception);
+
+    [Event(SnapshotSkippedId, Message = "Skipped a snapshot when loading {0} from stream {1}, revision {2}: {3}", Level = EventLevel.Warning)]
+    void SnapshotSkipped(string state, string stream, string revision, string reason) => WriteEvent(SnapshotSkippedId, state, stream, revision, reason);
+
+    [Event(UnableToCreateSnapshotId, Message = "Unable to create a snapshot of {0} for stream {1}, only the events are stored: {2}", Level = EventLevel.Error)]
+    void UnableToCreateSnapshot(string state, string stream, string exception) => WriteEvent(UnableToCreateSnapshotId, state, stream, exception);
 }

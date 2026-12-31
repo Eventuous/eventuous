@@ -64,7 +64,7 @@ public record Result<TState> where TState : class, new() {
     /// </summary>
     /// <param name="state">State instance</param>
     /// <param name="changes">List of new events</param>
-    /// <param name="globalPosition">Global position of the last new event in the log</param>
+    /// <param name="globalPosition">Global position of the last new event in the log, which can be a generated snapshot</param>
     /// <returns>New result instance</returns>
     public static Result<TState> FromSuccess(TState state, IEnumerable<Change> changes, ulong globalPosition)
         => new() { _value = new(state, changes, globalPosition) };
@@ -152,7 +152,7 @@ public record Result<TState> where TState : class, new() {
     /// </summary>
     /// <param name="State">New state instance</param>
     /// <param name="Changes">Collection of new events</param>
-    /// <param name="GlobalPosition">Global position of the last new event in the log</param>
+    /// <param name="GlobalPosition">Global position of the last new event in the log, which can be a generated snapshot</param>
     public record Ok(TState State, IEnumerable<Change> Changes, ulong GlobalPosition);
 
     /// <summary>

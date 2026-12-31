@@ -1,5 +1,6 @@
 using Bogus;
 using DotNet.Testcontainers.Containers;
+using Eventuous.Sut.Domain.Accounts;
 using Eventuous.Tests.Persistence.Base.Fixtures;
 using JetBrains.Annotations;
 
@@ -85,6 +86,37 @@ public abstract class TieredStoreTestsBase<TContainer> where TContainer : Docker
         var loaded = await combined.ReadEventsBackwards(stream, StreamReadPosition.End, count * 2, true, CancellationToken.None);
 
         await Assert.That(loaded.Select(x => (TestEventForTiers)x.Payload!).Reverse()).IsEquivalentTo(testEvents);
+    }
+
+    [Test]
+    [Category("Store")]
+    [Arguments(2)]
+    // The snapshot is only in the archive
+    [Arguments(3)]
+    public async Task Should_load_from_snapshot(int truncateHotAt, CancellationToken cancellationToken) {
+        var catalog    = SnapshotCatalog.Create(_storeFixture.TypeMapper);
+        var store      = _storeFixture.EventStore;
+        var archive    = new ArchiveStore(store);
+        var stream     = new StreamName($"Account-{Guid.NewGuid():N}");
+        var snapshotId = Guid.NewGuid();
+
+        NewStreamEvent[] events = [
+            // The snapshot doesn't match these events, so using them would give another balance
+            new(Guid.NewGuid(), new DepositV2(1), new()),
+            new(Guid.NewGuid(), new DepositV2(1), new()),
+            new(snapshotId, new BalanceV1(100), new() { [MetaTags.Snapshot] = snapshotId.ToString("D") }),
+            new(Guid.NewGuid(), new DepositV2(5), new()),
+        ];
+
+        await store.AppendEvents(stream, ExpectedStreamVersion.NoStream, events, cancellationToken);
+        await archive.AppendEvents(stream, ExpectedStreamVersion.NoStream, events, cancellationToken);
+        await store.TruncateStream(stream, new(truncateHotAt), ExpectedStreamVersion.Any, cancellationToken);
+
+        var state = await new TieredEventReader(store, archive).WithPersistence(catalog).LoadState<AccountState>(stream, cancellationToken: cancellationToken);
+
+        await Assert.That(state.State.Balance).IsEqualTo(new Money(105));
+        await Assert.That(state.Events.Length).IsEqualTo(2);
+        await Assert.That(state.StreamVersion).IsEqualTo(new ExpectedStreamVersion(3));
     }
 
     async Task<(TieredEventReader Reader, StreamName Stream, TestEventForTiers[] Events)> SeedTieredStream(int count, long? truncateHotAt = null) {

@@ -148,6 +148,9 @@ append**. Either everything is stored or nothing is.
 * If the function fails, returns null or a derived type, or the conversion fails, the business events are stored without the
   snapshot and an error is logged. A broken snapshot must not block commands. The store serializes events as part of the
   append, so a snapshot that cannot be serialized or is too large fails the whole append.
+* If the state has an identity (`State<T, TId>`) but no ID, because its stream is addressed by name, the function isn't called.
+  It's handled as a failed function: an error is logged and only the events are stored. Otherwise a snapshot could be stored
+  with an empty ID, and the state might not be able to load it.
 * A declared state that emits a snapshot type of the same store, before or after conversion, is rejected before anything is
   written, with the same exception as for a changed payload.
 
@@ -170,7 +173,8 @@ These go into the docs, the first two prominently.
 
 ## Startup checks
 
-Creating the catalog fails with `PersistenceConfigurationException` if
+Creating the catalog fails with one `PersistenceConfigurationException`, which has all the issues found, not only the first one.
+Declaration calls record issues instead of throwing. It fails if
 
 * the state has no `On<E>` for a `ReplayFrom` or `Snapshot` type;
 * a snapshot or `OrAfter` type cannot be written. It must have a writer in the event map, or be unknown to the map and
@@ -178,7 +182,9 @@ Creating the catalog fails with `PersistenceConfigurationException` if
 * an `OrAfter` type is the snapshot type;
 * the same type is used for both `ReplayFrom` and `Snapshot`;
 * two states in one store share a snapshot type or its stored contract;
-* another event map in the same store uses the stored contract of a snapshot for a different type;
+* another event map in the same store uses the stored contract of a snapshot for a different type, or stores another event as
+  the snapshot type;
+* an `OrAfter` type is used for the snapshot of any state in the same store;
 * a state handles or replays from the snapshot of another state in the same store;
 * a state has two snapshots, `n` is less than 1, or `.InSameStream()` is missing.
 
@@ -250,6 +256,14 @@ rules for failed writes, for a slow writer that would replace a newer snapshot, 
 It fits next to `.InSameStream()`, for example as `.InStore<T>()`, with an interface that reads the latest snapshot and
 writes one if it's newer. A separate stream can be one implementation. The triggers, the event map and `State.When` stay
 the same, so adding it after 1.0 breaks nothing.
+
+Outside the stream, a snapshot must record the revision of the last event it includes, and that event's ID. In the same
+stream its own position says this: the append is atomic and checks the version, so the snapshot includes everything before
+it. A load from another place reads the snapshot first, and then the stream forwards from the recorded revision:
+
+* The first event must have the recorded ID. It's already in the snapshot, so it isn't folded. If it's missing or has
+  another ID, the stream was truncated or created again, and the snapshot isn't used.
+* The version is the revision of the last event read. Without newer events, that's the recorded revision.
 
 ## Delivery
 

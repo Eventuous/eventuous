@@ -71,7 +71,6 @@
     <PackageVersion Include="Testcontainers.MongoDb" Version="$(TestcontainersVersion)" />
     <PackageVersion Include="Testcontainers.PostgreSql" Version="$(TestcontainersVersion)" />
     <PackageVersion Include="Testcontainers.RabbitMq" Version="$(TestcontainersVersion)" />
-    <PackageVersion Include="Testcontainers.Redis" Version="$(TestcontainersVersion)" />
     <PackageVersion Include="Testcontainers.MsSql" Version="$(TestcontainersVersion)" />
     <PackageVersion Include="Testcontainers.ServiceBus" Version="$(TestcontainersVersion)" />
     <PackageVersion Include="Testcontainers.K3s" Version="$(TestcontainersVersion)" />

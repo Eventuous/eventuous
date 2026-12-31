@@ -22,4 +22,7 @@
         <ProjectReference Include="$(CoreTestRoot)\Eventuous.Tests.Subscriptions.Base\Eventuous.Tests.Subscriptions.Base.csproj"/>
         <ProjectReference Include="$(CoreRoot)\Eventuous.Serialization.Json.Dynamic\Eventuous.Serialization.Json.Dynamic.csproj"/>
     </ItemGroup>
+    <ItemGroup>
+        <EmbeddedResource Include="Legacy\**\*.sql"/>
+    </ItemGroup>
 </Project>

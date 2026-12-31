@@ -14,6 +14,7 @@ public static class StateStoreFunctions {
         /// <remarks>
         /// If the state is declared with replay points, reading stops at the newest one. <see cref="FoldedEventStream{T}.Events"/> then start with that event,
         /// so use the state to find out what happened earlier, or <c>LoadFullHistory</c> to get all the events.
+        /// Generated snapshots that the state isn't loaded from are skipped, but they count for the version.
         /// </remarks>
         /// <param name="streamName">Name of the stream to read from</param>
         /// <param name="failIfNotFound">When set to false and there's no stream, the function will return an empty instance.</param>
@@ -41,6 +42,7 @@ public static class StateStoreFunctions {
         /// <remarks>
         /// If the state is declared with replay points, reading stops at the newest one. <see cref="FoldedEventStream{T}.Events"/> then start with that event,
         /// so use the state to find out what happened earlier, or <c>LoadFullHistory</c> to get all the events.
+        /// Generated snapshots that the state isn't loaded from are skipped, but they count for the version.
         /// </remarks>
         /// <param name="id">State identity value</param>
         /// <param name="failIfNotFound">When set to false and there's no stream, the function will return an empty instance.</param>
@@ -70,6 +72,7 @@ public static class StateStoreFunctions {
         /// <remarks>
         /// If the state is declared with replay points, reading stops at the newest one. <see cref="FoldedEventStream{T}.Events"/> then start with that event,
         /// so use the state to find out what happened earlier, or <c>LoadFullHistory</c> to get all the events.
+        /// Generated snapshots that the state isn't loaded from are skipped, but they count for the version.
         /// </remarks>
         /// <param name="id">State identity value</param>
         /// <param name="failIfNotFound">When set to false and there's no stream, the function will return an empty instance.</param>
@@ -97,6 +100,7 @@ public static class StateStoreFunctions {
 
         /// <summary>
         /// Reads the whole event stream and folds it into a state object, even if the state is declared with replay points.
+        /// Generated snapshots are skipped, but they count for the version.
         /// Use it for audits and to check replay points, <c>LoadState</c> is the one for handling commands.
         /// </summary>
         /// <param name="streamName">Name of the stream to read from</param>
@@ -120,6 +124,7 @@ public static class StateStoreFunctions {
 
         /// <summary>
         /// Reads the whole event stream declared for the identity type and folds it into a state object, even if the state is declared with replay points.
+        /// Generated snapshots are skipped, but they count for the version.
         /// The reader must be bound to a <see cref="PersistenceCatalog"/> with a stream declaration for the identity type.
         /// </summary>
         /// <param name="id">State identity value</param>
@@ -164,9 +169,9 @@ public static class StateStoreFunctions {
     static async Task<FoldedEventStream<TState>> Fold<TState>(PersistenceTarget target, bool failIfNotFound, Task<LoadedEvents> load)
         where TState : State<TState>, new() {
         try {
-            var (version, _, events) = await load.NoContext();
+            var (version, _, sinceReplayPoint, events) = await load.NoContext();
 
-            return new(target.Stream, version, events);
+            return new(target.Stream, version, events) { Origin = new(target, version, sinceReplayPoint) };
         } catch (StreamNotFound) when (!failIfNotFound) {
             return new(target.Stream, ExpectedStreamVersion.NoStream, []);
         } catch (Exception e) {

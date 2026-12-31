@@ -149,6 +149,8 @@ public class CommandServiceFixture<TState> : IServiceFixtureGiven<TState>, IServ
 
         public Result<TState> Result { get; }
 
+        IEnumerable<StreamEvent> BusinessEvents => _streamEvents.Where(x => !SnapshotMark.IsSnapshot(x));
+
         internal FixtureResult(Result<TState> result, StreamEvent[] streamEvents, long version) {
             _streamEvents = streamEvents;
             _version      = version;
@@ -237,33 +239,33 @@ public class CommandServiceFixture<TState> : IServiceFixtureGiven<TState>, IServ
         }
 
         /// <summary>
-        /// Asserts if the whole stream is identical to the provided events
+        /// Asserts if the whole stream is identical to the provided events. Generated snapshots are left out.
         /// </summary>
         /// <param name="events">Events to be found in the stream</param>
         /// <returns></returns>
         [StackTraceHidden]
         public FixtureResult FullStreamEventsAre(params object[] events) {
-            var stream = _streamEvents.Select(x => x.Payload);
+            var stream = BusinessEvents.Select(x => x.Payload);
             stream.ShouldBe(events);
 
             return this;
         }
 
         /// <summary>
-        /// Asserts if newly appended events are identical to the provided events
+        /// Asserts if newly appended events are identical to the provided events. Generated snapshots are left out.
         /// </summary>
         /// <param name="events">Events that are expected to be new</param>
         /// <returns></returns>
         [StackTraceHidden]
         public FixtureResult NewStreamEventsAre(params object[] events) {
-            var stream = _streamEvents.Where(x => x.Revision >= _version).Select(x => x.Payload);
+            var stream = BusinessEvents.Where(x => x.Revision >= _version).Select(x => x.Payload);
             stream.ShouldBe(events);
 
             return this;
         }
 
         /// <summary>
-        /// Asserts stream events using an async function
+        /// Asserts stream events using an async function. It also gets generated snapshots.
         /// </summary>
         /// <param name="assert">Assertion function to check StreamEvent collection</param>
         /// <returns></returns>
@@ -275,7 +277,7 @@ public class CommandServiceFixture<TState> : IServiceFixtureGiven<TState>, IServ
         }
 
         /// <summary>
-        /// Asserts stream events
+        /// Asserts stream events. The function also gets generated snapshots.
         /// </summary>
         /// <param name="assert">Assertion function to check StreamEvent collection</param>
         /// <returns></returns>
