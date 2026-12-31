@@ -54,7 +54,7 @@ public class SqlServerStore : SqlEventStoreBase<SqlConnection, SqlTransaction> {
             ExpectedStreamVersion expectedVersion,
             NewPersistedEvent[]   events
         )
-        => connection.GetStoredProcCommand(Schema.AppendEvents, transaction)
+        => connection.GetStoredProcCommand(Schema.AppendOrderedEvents, transaction)
             .Add("@stream_name", SqlDbType.NVarChar, stream.ToString())
             .Add("@expected_version", SqlDbType.Int, expectedVersion.Value)
             .Add("@created", SqlDbType.DateTime2, DateTime.UtcNow)

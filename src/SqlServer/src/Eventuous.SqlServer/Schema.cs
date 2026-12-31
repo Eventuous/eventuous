@@ -10,6 +10,7 @@ public class Schema(string schema = Schema.DefaultSchema) {
     public const string DefaultSchema = "eventuous";
 
     public readonly string AppendEvents        = $"{schema}.append_events";
+    public readonly string AppendOrderedEvents = $"{schema}.append_ordered_events";
     public readonly string ReadStreamForwards  = $"{schema}.read_stream_forwards";
     public readonly string ReadStreamBackwards = $"{schema}.read_stream_backwards";
     public readonly string ReadStreamSub       = $"{schema}.read_stream_sub";
