@@ -537,6 +537,34 @@ public class SupervisorTests {
 
     [Test]
     [Timeout(10_000)]
+    public async Task Failed_reconnects_do_not_reset_the_consecutive_failure_counter(CancellationToken ct) {
+        var drops = new ConcurrentQueue<DropReason>();
+
+        var subscription = new FakeSubscription(retryDelay: TimeSpan.FromMilliseconds(20)) {
+            FailConnect = attempt => attempt == 0 ? null : new InvalidOperationException("still down")
+        };
+        subscription.MaxConsecutiveFailures = 3;
+
+        await subscription.Subscribe(_ => { }, (_, reason, _) => {
+            drops.Enqueue(reason);
+            Thread.Sleep(50);
+        }, ct);
+
+        subscription.Run!.Fail(DropReason.ServerError, new InvalidOperationException("connection lost"));
+
+        try {
+            (await Wait.Until(() => !subscription.IsRunning, TimeSpan.FromSeconds(2)))
+                .ShouldBeTrue("failed reconnects must exhaust the limit even when drop callbacks take longer than RetryDelay");
+
+            drops.Contains(DropReason.Terminal).ShouldBeTrue("the exhausted limit reports Terminal");
+            subscription.Connects.ShouldBe(3, "three consecutive failures means the initial run and two failed reconnects");
+        } finally {
+            await subscription.Unsubscribe(_ => { }, ct);
+        }
+    }
+
+    [Test]
+    [Timeout(10_000)]
     public async Task Terminal_retry_exhaustion_stops_the_final_run_before_retiring_the_session(CancellationToken ct) {
         var releaseStarted  = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var completeRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

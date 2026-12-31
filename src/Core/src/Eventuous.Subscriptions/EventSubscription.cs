@@ -169,13 +169,15 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
         var lifetime = session.Lifetime.Token;
         var settings = session.Settings;
 
-        var failures    = 0;
-        var connectedAt = DateTime.UtcNow;
+        var failures         = 0;
+        var connectedAt      = DateTime.UtcNow;
+        var connectSucceeded = true; // The initial run arrives already connected.
 
         try {
             while (true) {
                 // Fires on a reported drop, a dying pump, or shutdown cancelling the run's token.
                 await run.Ended.NoContext();
+                var endedAt = DateTime.UtcNow;
 
                 // Skipped during shutdown: a transport whose client reacts to token cancellation would
                 // double-report otherwise; Fail is first-wins, so this only fires for a genuine failure.
@@ -189,9 +191,9 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
                     break;
                 }
 
-                // A run that stayed up longer than the retry delay was stable; the next failure starts
-                // a new consecutive sequence rather than extending the previous one.
-                if (DateTime.UtcNow - connectedAt > settings.RetryDelay) failures = 0;
+                // A successfully connected run that stayed up longer than the retry delay was stable; the next failure starts
+                // a new consecutive sequence. Measure before drop callbacks so their duration isn't counted as connected time.
+                if (connectSucceeded && endedAt - connectedAt > settings.RetryDelay) failures = 0;
                 failures++;
 
                 if (settings.MaxConsecutiveFailures > 0 && failures >= settings.MaxConsecutiveFailures) {
@@ -225,13 +227,12 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
 
                 try {
                     await Connect(run).NoContext();
-                    connectedAt = DateTime.UtcNow;
+                    connectedAt      = DateTime.UtcNow;
+                    connectSucceeded = true;
                     Log.SubscriptionResubscribed();
                     ReportConnected(session);
                 } catch (Exception e) {
-                    // Stamp connectedAt even on failure: without this, the next iteration would see a
-                    // large gap since the last successful connect and incorrectly reset the counter.
-                    connectedAt = DateTime.UtcNow;
+                    connectSucceeded = false;
                     // Handled by the top of the loop, same path as a mid-run drop.
                     run.Fail(DropReason.ServerError, e);
                 }
