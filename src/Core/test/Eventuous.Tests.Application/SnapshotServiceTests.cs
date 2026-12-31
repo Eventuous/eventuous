@@ -416,12 +416,13 @@ public class SnapshotServiceTests {
             )
         );
 
-        ICommandService<BookingState> service = type == ServiceType.Aggregate ? new BookingService(store, typeMapper: typeMapper) : new BookingFuncService(store, typeMapper);
+        ICommandService<BookingState> service = type == ServiceType.Aggregate ? new BookingService(store, typeMapper: typeMapper) : new BookingByIdService(store);
 
         var payment = new Commands.RecordPayment(new("1"), "payment", new(10), DateTimeOffset.UnixEpoch);
 
         (await service.Handle(new Commands.BookRoom("1", "room", new(2026, 1, 1), new(2026, 1, 2), 100), cancellationToken)).ThrowIfError();
         (await service.Handle(payment, cancellationToken)).ThrowIfError();
+        await Assert.That(_raw.Appended.Count(x => x.Payload is BookingEvents.BookingSnapshot)).IsEqualTo(2);
         var writes = _raw.Writes;
 
         var repeated = await service.Handle(payment, cancellationToken);
@@ -508,6 +509,21 @@ public class SnapshotServiceTests {
     }
 
     record Marked(object Payload);
+
+    // A state with an identity only gets snapshots when it's used by ID
+    class BookingByIdService : CommandService<BookingState> {
+        public BookingByIdService(IEventStore store) : base(store) {
+            On<Commands.BookRoom>()
+                .InState(ExpectedState.New)
+                .GetId(cmd => new BookingId(cmd.BookingId))
+                .Act(cmd => [new BookingEvents.RoomBooked(cmd.RoomId, cmd.CheckIn, cmd.CheckOut, cmd.Price)]);
+
+            On<Commands.RecordPayment>()
+                .InState(ExpectedState.Existing)
+                .GetId(cmd => cmd.BookingId)
+                .Act((state, _, cmd) => state.HasPayment(cmd.PaymentId) ? [] : [new BookingEvents.BookingPaymentRegistered(cmd.PaymentId, cmd.Amount.Amount)]);
+        }
+    }
 
     record DerivedBalance(Money Balance) : BalanceBroughtForward(Balance);
 
