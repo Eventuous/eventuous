@@ -14,15 +14,10 @@ sealed class SchemaTestDatabase(string connectionString) : IAsyncDisposable {
     public Task CreateSchema(Schema schema) => schema.CreateSchema(DataSource, null, CancellationToken.None);
 
     /// <summary>
-    /// Creates the schema with the scripts of version 0.17.1, and a stream with two events in it
+    /// Creates the schema with the scripts of an old version, and a stream with two events in it
     /// </summary>
-    public async Task CreateLegacySchema() {
-        var assembly = typeof(SchemaTestDatabase).Assembly;
-
-        foreach (var name in assembly.GetManifestResourceNames().Where(x => x.Contains(".Legacy.")).Order(StringComparer.Ordinal)) {
-            using var reader = new StreamReader(assembly.GetManifestResourceStream(name)!);
-            await Execute((await reader.ReadToEndAsync()).Replace("__schema__", Schema.DefaultSchema));
-        }
+    public async Task CreateLegacySchema(string version = "0.17.1") {
+        await RunLegacyScripts(version);
 
         await Execute(
             """
@@ -32,6 +27,23 @@ sealed class SchemaTestDatabase(string connectionString) : IAsyncDisposable {
                    ('7a4a4f3c-3d0f-4f0e-8a51-0b6f1a4d0002', 'V1.Second', 1, 1, '{"a":2}', null, '2025-01-02T00:00:00');
             """
         );
+    }
+
+    /// <summary>
+    /// Runs all the scripts of an old version, as its instances do when they start
+    /// </summary>
+    public async Task RunLegacyScripts(string version) {
+        var assembly = typeof(SchemaTestDatabase).Assembly;
+        // Folder names that start with a digit get an underscore in resource names
+        var folder = $".Legacy._{version.Replace(".", "._")}.";
+        var names  = assembly.GetManifestResourceNames().Where(x => x.Contains(folder)).Order(StringComparer.Ordinal).ToArray();
+
+        if (names.Length == 0) throw new InvalidOperationException($"No scripts of version {version} found");
+
+        foreach (var name in names) {
+            using var reader = new StreamReader(assembly.GetManifestResourceStream(name)!);
+            await Execute((await reader.ReadToEndAsync()).Replace("__schema__", Schema.DefaultSchema));
+        }
     }
 
     public Task<int> GetVersion(string schema = Schema.DefaultSchema) => Query<int>($"select max(version) from {schema}.schema_versions");

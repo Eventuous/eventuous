@@ -1,3 +1,7 @@
+-- Before 0.16.0 the function had no _enable_delay parameter, and "create or replace" doesn't remove that version.
+-- Calls with four arguments are ambiguous when both exist. An old instance can bring it back, so this isn't a migration.
+drop function if exists __schema__.append_events(varchar, integer, timestamptz, __schema__.stream_message[]);
+
 create or replace function __schema__.append_events(
     _stream_name varchar(1000),
     _expected_version integer,

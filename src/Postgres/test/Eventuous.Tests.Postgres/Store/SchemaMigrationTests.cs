@@ -12,7 +12,7 @@ namespace Eventuous.Tests.Postgres.Store;
 
 [ClassDataSource<PostgresServer>(Shared = SharedType.PerClass)]
 public class SchemaMigrationTests(PostgresServer server) {
-    const string ScriptsHash = "564CB162966D655FD49796015455BA2647A4C74EB8CED1790D1943773E31DD0C";
+    const string ScriptsHash = "EF408E0D43B28E1050CFAEDD4DB2D203D2216D85AB6F15CCD746FEAE6FE37837";
 
     static readonly SchemaScripts Loaded = SchemaScripts.Load(typeof(Schema).Assembly);
 
@@ -59,20 +59,45 @@ public class SchemaMigrationTests(PostgresServer server) {
         // 0.17.1 didn't lock the stream
         await Assert.That(await _database.Query<string>("select pg_get_functiondef('eventuous.truncate_stream'::regproc)")).Contains("for update");
 
-        var typeMapper = new TypeMapper();
-        typeMapper.RegisterKnownEventTypes(typeof(BookingEvents.BookingImported).Assembly);
-
-        var builder = new NpgsqlDataSourceBuilder(_database.ConnectionString);
-        builder.MapComposite<NewPersistedEvent>(Schema.GetStreamMessageTypeName());
-        await using var dataSource = builder.Build();
-        var store = new PostgresStore(dataSource, null, new DefaultEventSerializer(TestPrimitives.DefaultOptions, typeMapper));
-
-        await store.AppendEvents(new("legacy"), new(1), [new(Guid.NewGuid(), Helpers.CreateEvent(), new())], CancellationToken.None);
+        await AppendEvent(1);
 
         var after = await GetMessages();
         await Assert.That(after.Length).IsEqualTo(3);
         await Assert.That(after[..2].SequenceEqual(before)).IsTrue();
         await Assert.That(after[2].StreamPosition).IsEqualTo(2);
+    }
+
+    /// <summary>
+    /// Before 0.16.0, append_events had four parameters. Next to the current function, which has a default value for the fifth one,
+    /// it makes the call of the store ambiguous.
+    /// </summary>
+    [Test]
+    [Category("Store")]
+    public async Task ShouldAppendAfterUpgradeFromOldFunctionSignature() {
+        await _database.CreateLegacySchema("0.15.2");
+        var before = await GetMessages();
+
+        await _database.CreateSchema(new());
+        await AppendEvent(1);
+
+        var after = await GetMessages();
+        await Assert.That(after.Length).IsEqualTo(3);
+        await Assert.That(after[..2].SequenceEqual(before)).IsTrue();
+        await Assert.That(await _database.GetVersion()).IsEqualTo(2);
+    }
+
+    [Test]
+    [Category("Store")]
+    public async Task ShouldAppendAfterOldInstanceRunsItsScripts() {
+        await _database.CreateLegacySchema("0.15.2");
+        await _database.CreateSchema(new());
+        await _database.RunLegacyScripts("0.15.2");
+
+        await _database.CreateSchema(new());
+        await AppendEvent(1);
+
+        await Assert.That((await GetMessages()).Length).IsEqualTo(3);
+        await Assert.That(await _database.Query<long>("select count(*) from pg_proc where proname = 'append_events'")).IsEqualTo(1);
     }
 
     [Test]
@@ -306,6 +331,18 @@ public class SchemaMigrationTests(PostgresServer server) {
 
     static Schema WithMigration(SchemaMigration extra, string name = Schema.DefaultSchema)
         => new(name, new([.. Loaded.Migrations, extra], Loaded.Routines));
+
+    async Task AppendEvent(int expectedVersion) {
+        var typeMapper = new TypeMapper();
+        typeMapper.RegisterKnownEventTypes(typeof(BookingEvents.BookingImported).Assembly);
+
+        var builder = new NpgsqlDataSourceBuilder(_database.ConnectionString);
+        builder.MapComposite<NewPersistedEvent>(Schema.GetStreamMessageTypeName());
+        await using var dataSource = builder.Build();
+        var store = new PostgresStore(dataSource, null, new DefaultEventSerializer(TestPrimitives.DefaultOptions, typeMapper));
+
+        await store.AppendEvents(new("legacy"), new(expectedVersion), [new(Guid.NewGuid(), Helpers.CreateEvent(), new())], CancellationToken.None);
+    }
 
     static string[] WaitMessages(LogCollector log) => [.. log.Messages(LogLevel.Information).Where(x => x.Contains("Waiting for another instance"))];
 
