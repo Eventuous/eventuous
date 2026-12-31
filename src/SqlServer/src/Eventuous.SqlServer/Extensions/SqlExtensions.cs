@@ -10,13 +10,18 @@ static class SqlExtensions {
         internal SqlCommand AddPersistedEvent(string parameterName, IEnumerable<NewPersistedEvent> persistedEvents) {
             var tableVariable = new DataTable();
 
+            // Columns are matched with the table type by position
+            tableVariable.Columns.Add("ordinal", typeof(int));
             tableVariable.Columns.Add("message_id", typeof(Guid));
             tableVariable.Columns.Add("message_type", typeof(string));
             tableVariable.Columns.Add("json_data", typeof(string));
             tableVariable.Columns.Add("json_metadata", typeof(string));
 
+            var ordinal = 0;
+
             foreach (var persistedEvent in persistedEvents) {
                 var row = tableVariable.NewRow();
+                row["ordinal"]       = ordinal++;
                 row["message_id"]    = persistedEvent.MessageId;
                 row["message_type"]  = persistedEvent.MessageType;
                 row["json_data"]     = persistedEvent.JsonData;

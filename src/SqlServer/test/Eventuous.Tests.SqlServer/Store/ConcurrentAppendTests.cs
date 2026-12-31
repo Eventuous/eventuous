@@ -229,7 +229,7 @@ public class ConcurrentAppendTests {
                    FROM sys.dm_exec_requests AS r
                    CROSS APPLY sys.dm_exec_input_buffer(r.session_id, r.request_id) AS b
                    WHERE r.blocking_session_id <> 0
-                     AND b.event_info LIKE N'%{_fixture.SchemaName}.append_events%';
+                     AND b.event_info LIKE N'%{_fixture.SchemaName}.append_ordered_events%';
                    """;
 
         await using var connection = new SqlConnection(_fixture.Container.GetConnectionString());

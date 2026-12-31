@@ -88,3 +88,75 @@ IF TYPE_ID('__schema__.StreamMessage') IS NULL
             json_metadata NVARCHAR(MAX)    NOT NULL
         )
     END
+
+-- StreamMessage has no ordinal, and a table type can't be altered. Replacing it would break the clients that still use it,
+-- so append_ordered_events and its type are separate objects. Users who can append with the old objects must be able to
+-- append with the new ones, so the permissions are copied, but only once: later changes made by an administrator stay.
+-- The transaction is for running this script on its own: the objects must not exist without the permissions. The lock makes
+-- concurrent upgrades wait, so that the checks below see the result of the first one.
+BEGIN TRANSACTION;
+
+EXEC @lock_result = sp_getapplock @Resource = @upgrade_lock, @LockMode = 'Exclusive', @LockOwner = 'Transaction';
+IF @lock_result < 0 THROW 50000, N'Unable to get the lock for the append_ordered_events upgrade', 1;
+
+-- Without VIEW DEFINITION, which db_ddladmin doesn't have, permissions of other users are hidden and would be lost silently
+IF OBJECT_ID('__schema__.append_events', 'P') IS NOT NULL
+    AND (TYPE_ID('__schema__.OrderedStreamMessage') IS NULL OR OBJECT_ID('__schema__.append_ordered_events', 'P') IS NULL)
+    AND ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), 'DATABASE', 'VIEW DEFINITION'), 0) = 0
+    THROW 50003, N'Unable to read the permissions on append_events, which the new append_ordered_events needs. Run the Eventuous schema scripts once as a member of db_owner, or grant VIEW DEFINITION on the database to the current user', 1;
+
+DECLARE @permissions NVARCHAR(MAX) = N'';
+
+IF TYPE_ID('__schema__.OrderedStreamMessage') IS NULL
+    BEGIN
+        CREATE TYPE __schema__.OrderedStreamMessage AS TABLE
+        (
+            ordinal       INT              NOT NULL PRIMARY KEY CLUSTERED,
+            message_id    UNIQUEIDENTIFIER NOT NULL,
+            message_type  NVARCHAR(128)    NOT NULL,
+            json_data     NVARCHAR(MAX)    NOT NULL,
+            json_metadata NVARCHAR(MAX)    NOT NULL
+        );
+
+        SET @permissions = CONCAT(@permissions, (
+            SELECT STRING_AGG(CAST(CONCAT(
+                IIF(p.state = 'D', N'DENY ', N'GRANT '), p.permission_name COLLATE DATABASE_DEFAULT,
+                N' ON TYPE::__schema__.OrderedStreamMessage TO ', QUOTENAME(r.name) COLLATE DATABASE_DEFAULT,
+                IIF(p.state = 'W', N' WITH GRANT OPTION;', N';')
+            ) AS NVARCHAR(MAX)), N' ')
+            FROM sys.database_permissions p
+            JOIN sys.database_principals r ON r.principal_id = p.grantee_principal_id
+            WHERE p.class_desc = N'TYPE' AND p.major_id = TYPE_ID('__schema__.StreamMessage')
+        ));
+    END
+
+-- This is only a placeholder to hold the permissions, 2_AppendOrderedEvents.sql replaces it
+IF OBJECT_ID('__schema__.append_ordered_events', 'P') IS NULL
+    BEGIN
+        EXEC (N'CREATE PROCEDURE __schema__.append_ordered_events AS THROW 50003, N''Run all the Eventuous schema scripts to create this procedure'', 1;');
+
+        SET @permissions = CONCAT(@permissions, (
+            SELECT STRING_AGG(CAST(CONCAT(
+                IIF(p.state = 'D', N'DENY ', N'GRANT '), p.permission_name COLLATE DATABASE_DEFAULT,
+                N' ON OBJECT::__schema__.append_ordered_events TO ', QUOTENAME(r.name) COLLATE DATABASE_DEFAULT,
+                IIF(p.state = 'W', N' WITH GRANT OPTION;', N';')
+            ) AS NVARCHAR(MAX)), N' ')
+            FROM sys.database_permissions p
+            JOIN sys.database_principals r ON r.principal_id = p.grantee_principal_id
+            WHERE p.class_desc = N'OBJECT_OR_COLUMN' AND p.major_id = OBJECT_ID('__schema__.append_events')
+        ));
+    END
+
+-- Users can't change their own permissions: SQL Server skips such a statement without an error. A member of db_owner can do it
+-- as dbo, and the upgrade fails for others. Other upgrades don't need dbo, which can be unusable in a restored database.
+IF @permissions <> N'' AND EXISTS (
+    SELECT 1 FROM sys.database_permissions
+    WHERE grantee_principal_id = DATABASE_PRINCIPAL_ID()
+      AND ((class_desc = N'TYPE' AND major_id = TYPE_ID('__schema__.StreamMessage'))
+        OR (class_desc = N'OBJECT_OR_COLUMN' AND major_id = OBJECT_ID('__schema__.append_events')))
+)
+    EXEC (@permissions) AS USER = 'dbo';
+ELSE
+    EXEC (@permissions);
+
+COMMIT TRANSACTION;

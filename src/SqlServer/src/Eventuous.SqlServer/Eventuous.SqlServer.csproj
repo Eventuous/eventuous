@@ -13,6 +13,7 @@
     <ItemGroup>
         <EmbeddedResource Include="Scripts\1_Schema.sql"/>
         <EmbeddedResource Include="Scripts\2_AppendEvents.sql"/>
+        <EmbeddedResource Include="Scripts\2_AppendOrderedEvents.sql"/>
         <EmbeddedResource Include="Scripts\3_CheckStream.sql"/>
         <EmbeddedResource Include="Scripts\4_ReadAllForwards.sql"/>
         <EmbeddedResource Include="Scripts\5_ReadStreamBackwards.sql" />
