@@ -22,68 +22,43 @@ public class SingleActiveIntervalsTests {
     }
 
     [Test]
-    public void Lease_duration_outside_the_supported_range_is_clamped() {
-        var (belowMin, _, _, _, _) = Effective(new SingleActiveOptions { LeaseDuration = TimeSpan.FromSeconds(1) });
-        var (aboveMax, _, _, _, _) = Effective(new SingleActiveOptions { LeaseDuration = TimeSpan.FromMinutes(10) });
+    [MethodDataSource(nameof(LeaseDurationCases))]
+    public void Lease_duration_outside_the_supported_range_is_clamped(TimeSpan input, TimeSpan expected) {
+        var (actual, _, _, _, _) = Effective(new SingleActiveOptions { LeaseDuration = input });
 
-        belowMin.ShouldBe(SingleActiveOptions.MinLeaseDuration);
-        aboveMax.ShouldBe(SingleActiveOptions.MaxLeaseDuration);
+        actual.ShouldBe(expected);
     }
 
     [Test]
-    public void Renew_interval_outside_the_supported_range_is_clamped() {
-        var expected = SingleActiveOptions.MaxRenewInterval(TimeSpan.FromSeconds(15));
+    [MethodDataSource(nameof(RenewIntervalCases))]
+    public void Renew_interval_outside_the_supported_range_is_clamped(TimeSpan input, TimeSpan expected) {
+        var (_, actual, _, _, _) = Effective(new SingleActiveOptions { RenewInterval = input });
 
-        var (_, tooLong, _, _, _)  = Effective(new SingleActiveOptions { RenewInterval = TimeSpan.FromSeconds(60) });
-        var (_, zero, _, _, _)     = Effective(new SingleActiveOptions { RenewInterval = TimeSpan.Zero });
-        var (_, negative, _, _, _) = Effective(new SingleActiveOptions { RenewInterval = TimeSpan.FromSeconds(-1) });
-
-        tooLong.ShouldBe(expected);
-        zero.ShouldBe(expected);
-        negative.ShouldBe(expected);
+        actual.ShouldBe(expected);
     }
 
     [Test]
-    public void Retry_interval_outside_the_supported_range_is_clamped_to_the_default() {
-        var (_, _, zero, _, _)     = Effective(new SingleActiveOptions { RetryInterval = TimeSpan.Zero });
-        var (_, _, negative, _, _) = Effective(new SingleActiveOptions { RetryInterval = TimeSpan.FromSeconds(-1) });
-        var (_, _, infinite, _, _) = Effective(new SingleActiveOptions { RetryInterval = Timeout.InfiniteTimeSpan });
-        var (_, _, tooLong, _, _)  = Effective(new SingleActiveOptions { RetryInterval = SingleActiveOptions.MaxRetryInterval + TimeSpan.FromMinutes(1) });
-        var (_, _, atMax, _, _)    = Effective(new SingleActiveOptions { RetryInterval = SingleActiveOptions.MaxRetryInterval });
+    [MethodDataSource(nameof(RetryIntervalCases))]
+    public void Retry_interval_outside_the_supported_range_is_clamped_to_the_default(TimeSpan input, TimeSpan expected) {
+        var (_, _, actual, _, _) = Effective(new SingleActiveOptions { RetryInterval = input });
 
-        zero.ShouldBe(SingleActiveOptions.DefaultRetryInterval);
-        negative.ShouldBe(SingleActiveOptions.DefaultRetryInterval);
-        infinite.ShouldBe(SingleActiveOptions.DefaultRetryInterval);
-        tooLong.ShouldBe(SingleActiveOptions.DefaultRetryInterval);
-        atMax.ShouldBe(SingleActiveOptions.MaxRetryInterval, "the boundary value itself passes through");
+        actual.ShouldBe(expected);
     }
 
     [Test]
-    public void Stop_timeout_outside_the_supported_range_is_clamped_to_the_default() {
-        var (_, _, _, zero, _)     = Effective(new SingleActiveOptions { StopTimeout = TimeSpan.Zero });
-        var (_, _, _, negative, _) = Effective(new SingleActiveOptions { StopTimeout = TimeSpan.FromSeconds(-1) });
-        var (_, _, _, infinite, _) = Effective(new SingleActiveOptions { StopTimeout = Timeout.InfiniteTimeSpan });
-        var (_, _, _, tooLong, _)  = Effective(new SingleActiveOptions { StopTimeout = SingleActiveOptions.MaxStopTimeout + TimeSpan.FromMinutes(1) });
-        var (_, _, _, atMax, _)    = Effective(new SingleActiveOptions { StopTimeout = SingleActiveOptions.MaxStopTimeout });
+    [MethodDataSource(nameof(StopTimeoutCases))]
+    public void Stop_timeout_outside_the_supported_range_is_clamped_to_the_default(TimeSpan input, TimeSpan expected) {
+        var (_, _, _, actual, _) = Effective(new SingleActiveOptions { StopTimeout = input });
 
-        zero.ShouldBe(SingleActiveOptions.DefaultStopTimeout);
-        negative.ShouldBe(SingleActiveOptions.DefaultStopTimeout);
-        infinite.ShouldBe(SingleActiveOptions.DefaultStopTimeout);
-        tooLong.ShouldBe(SingleActiveOptions.DefaultStopTimeout);
-        atMax.ShouldBe(SingleActiveOptions.MaxStopTimeout, "the boundary value itself passes through");
+        actual.ShouldBe(expected);
     }
 
     [Test]
-    public void Circuit_breaker_delay_outside_the_supported_range_is_clamped_to_the_default() {
-        var (_, _, _, _, zero)     = Effective(new SingleActiveOptions { CircuitBreakerDelay = TimeSpan.Zero });
-        var (_, _, _, _, negative) = Effective(new SingleActiveOptions { CircuitBreakerDelay = TimeSpan.FromSeconds(-1) });
-        var (_, _, _, _, tooLong)  = Effective(new SingleActiveOptions { CircuitBreakerDelay = SingleActiveOptions.MaxCircuitBreakerDelay + TimeSpan.FromMinutes(1) });
-        var (_, _, _, _, atMax)    = Effective(new SingleActiveOptions { CircuitBreakerDelay = SingleActiveOptions.MaxCircuitBreakerDelay });
+    [MethodDataSource(nameof(CircuitBreakerDelayCases))]
+    public void Circuit_breaker_delay_outside_the_supported_range_is_clamped_to_the_default(TimeSpan input, TimeSpan expected) {
+        var (_, _, _, _, actual) = Effective(new SingleActiveOptions { CircuitBreakerDelay = input });
 
-        zero.ShouldBe(SingleActiveOptions.DefaultCircuitBreakerDelay);
-        negative.ShouldBe(SingleActiveOptions.DefaultCircuitBreakerDelay);
-        tooLong.ShouldBe(SingleActiveOptions.DefaultCircuitBreakerDelay);
-        atMax.ShouldBe(SingleActiveOptions.MaxCircuitBreakerDelay, "the boundary value itself passes through");
+        actual.ShouldBe(expected);
     }
 
     [Test]
@@ -109,5 +84,41 @@ public class SingleActiveIntervalsTests {
         retry.ShouldBe(TimeSpan.FromSeconds(7));
         stop.ShouldBe(TimeSpan.FromSeconds(45));
         cbDelay.ShouldBe(TimeSpan.FromMinutes(2));
+    }
+
+    public static IEnumerable<Func<(TimeSpan Input, TimeSpan Expected)>> LeaseDurationCases() {
+        yield return () => (TimeSpan.FromSeconds(1), SingleActiveOptions.MinLeaseDuration);
+        yield return () => (TimeSpan.FromMinutes(10), SingleActiveOptions.MaxLeaseDuration);
+    }
+
+    public static IEnumerable<Func<(TimeSpan Input, TimeSpan Expected)>> RenewIntervalCases() {
+        var expected = SingleActiveOptions.MaxRenewInterval(TimeSpan.FromSeconds(15));
+
+        yield return () => (TimeSpan.FromSeconds(60), expected);
+        yield return () => (TimeSpan.Zero, expected);
+        yield return () => (TimeSpan.FromSeconds(-1), expected);
+    }
+
+    public static IEnumerable<Func<(TimeSpan Input, TimeSpan Expected)>> RetryIntervalCases() {
+        yield return () => (TimeSpan.Zero, SingleActiveOptions.DefaultRetryInterval);
+        yield return () => (TimeSpan.FromSeconds(-1), SingleActiveOptions.DefaultRetryInterval);
+        yield return () => (Timeout.InfiniteTimeSpan, SingleActiveOptions.DefaultRetryInterval);
+        yield return () => (SingleActiveOptions.MaxRetryInterval + TimeSpan.FromMinutes(1), SingleActiveOptions.DefaultRetryInterval);
+        yield return () => (SingleActiveOptions.MaxRetryInterval, SingleActiveOptions.MaxRetryInterval);
+    }
+
+    public static IEnumerable<Func<(TimeSpan Input, TimeSpan Expected)>> StopTimeoutCases() {
+        yield return () => (TimeSpan.Zero, SingleActiveOptions.DefaultStopTimeout);
+        yield return () => (TimeSpan.FromSeconds(-1), SingleActiveOptions.DefaultStopTimeout);
+        yield return () => (Timeout.InfiniteTimeSpan, SingleActiveOptions.DefaultStopTimeout);
+        yield return () => (SingleActiveOptions.MaxStopTimeout + TimeSpan.FromMinutes(1), SingleActiveOptions.DefaultStopTimeout);
+        yield return () => (SingleActiveOptions.MaxStopTimeout, SingleActiveOptions.MaxStopTimeout);
+    }
+
+    public static IEnumerable<Func<(TimeSpan Input, TimeSpan Expected)>> CircuitBreakerDelayCases() {
+        yield return () => (TimeSpan.Zero, SingleActiveOptions.DefaultCircuitBreakerDelay);
+        yield return () => (TimeSpan.FromSeconds(-1), SingleActiveOptions.DefaultCircuitBreakerDelay);
+        yield return () => (SingleActiveOptions.MaxCircuitBreakerDelay + TimeSpan.FromMinutes(1), SingleActiveOptions.DefaultCircuitBreakerDelay);
+        yield return () => (SingleActiveOptions.MaxCircuitBreakerDelay, SingleActiveOptions.MaxCircuitBreakerDelay);
     }
 }
