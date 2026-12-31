@@ -186,8 +186,7 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
                 if (lifetime.IsCancellationRequested) {
                     // Shutdown or group-stop: the caller holds a deadline (a group lease, say), so releases
                     // that ignore the budget are abandoned rather than awaited past it.
-                    using var graceful = GracefulStop(settings);
-                    await run.Stop(graceful.Token, Log).NoContext();
+                    await StopWithTeardownBudget(run, settings).NoContext();
                     break;
                 }
 
@@ -203,8 +202,7 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
                     ReportConnectionDropped(session, new(DropReason.Terminal,
                         new InvalidOperationException($"{failures} consecutive failures, giving up")));
 
-                    using var graceful = GracefulStop(settings);
-                    await run.Stop(graceful.Token, Log).NoContext();
+                    await StopWithTeardownBudget(run, settings).NoContext();
                     break;
                 }
 
@@ -274,9 +272,12 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
     }
 
     /// <summary>
-    /// The budget a run gets to stop itself in, on the one path that has no caller waiting to supply one.
+    /// Stops a run with the configured teardown budget, so releases that ignore cancellation are not awaited past it.
     /// </summary>
-    CancellationTokenSource GracefulStop(SupervisorSettings settings) => new(settings.TeardownTimeout);
+    async ValueTask StopWithTeardownBudget(SubscriptionRun run, SupervisorSettings settings) {
+        using var graceful = new CancellationTokenSource(settings.TeardownTimeout);
+        await run.Stop(graceful.Token, Log).NoContext();
+    }
 
     /// <summary>
     /// Creates the run for one attempt. Override to attach attempt-scoped state a base run field can't hold.
