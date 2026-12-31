@@ -2,8 +2,8 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Eventuous.Projections.MongoDB;
-using MongoDefaults = Eventuous.Projections.MongoDB.Tools.MongoDefaults;
 using Eventuous.Tests.Projections.MongoDB.Fixtures;
+using MongoDB.Bson;
 using MongoDB.Driver;
 
 namespace Eventuous.Tests.Projections.MongoDB;
@@ -13,6 +13,7 @@ public class MongoLeaseProviderTests(MongoLeaseFixture fixture) {
     MongoLeaseProvider NewStore() => new(fixture.Mongo);
 
     IMongoCollection<MongoLeaseProvider.LeaseDocument> Collection => fixture.Mongo.GetCollection<MongoLeaseProvider.LeaseDocument>("lease");
+    IMongoCollection<BsonDocument> RawCollection => fixture.Mongo.GetCollection<BsonDocument>("lease");
 
     [Test]
     public async Task Acquire_on_empty_collection_creates_lease_document() {
@@ -44,8 +45,6 @@ public class MongoLeaseProviderTests(MongoLeaseFixture fixture) {
 
     [Test]
     public async Task Acquire_while_held_with_registered_conventions_returns_null() {
-        MongoDefaults.RegisterConventions();
-
         var store = NewStore();
         var id    = Guid.NewGuid().ToString("N");
 
@@ -54,6 +53,15 @@ public class MongoLeaseProviderTests(MongoLeaseFixture fixture) {
 
         await Assert.That(first).IsNotNull();
         await Assert.That(second).IsNull();
+
+        var doc = await RawCollection.Find(Builders<BsonDocument>.Filter.Eq("_id", id)).SingleAsync();
+
+        await Assert.That(doc.Contains("token")).IsTrue();
+        await Assert.That(doc.Contains("lastRenewedAt")).IsTrue();
+        await Assert.That(doc.Contains("durationMillis")).IsTrue();
+        await Assert.That(doc.Contains("Token")).IsFalse();
+        await Assert.That(doc.Contains("LastRenewedAt")).IsFalse();
+        await Assert.That(doc.Contains("DurationMillis")).IsFalse();
     }
 
     [Test]

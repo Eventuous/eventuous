@@ -1,4 +1,5 @@
 using MongoDB.Driver;
+using MongoDefaults = Eventuous.Projections.MongoDB.Tools.MongoDefaults;
 using Testcontainers.MongoDb;
 using TUnit.Core.Interfaces;
 
@@ -10,6 +11,9 @@ public sealed class MongoLeaseFixture : IAsyncInitializer, IAsyncDisposable {
     MongoDbContainer _container = null!;
 
     public async Task InitializeAsync() {
+        // Conventions only apply to class maps created afterwards, so register before any lease serializer is used.
+        MongoDefaults.RegisterConventions();
+
         _container = new MongoDbBuilder().WithImage("mongo:8").Build();
         await _container.StartAsync();
         var settings = MongoClientSettings.FromConnectionString(_container.GetConnectionString());
