@@ -70,7 +70,14 @@ public class InMemoryEventStore : IEventStore {
             ExpectedStreamVersion  expectedVersion,
             CancellationToken      cancellationToken
         ) {
-        FindStream(stream, expectedVersion.ExistingStream).Truncate(expectedVersion, truncatePosition);
+        if (_storage.TryGetValue(stream, out var existing)) {
+            existing.Truncate(expectedVersion, truncatePosition);
+        } else {
+            if (expectedVersion.ExistingStream) throw new StreamNotFound(stream);
+
+            // Truncating a missing stream with Any is a no-op, but a wrong expected version is still reported
+            new InMemoryStream(stream).CheckVersion(expectedVersion);
+        }
 
         return Task.CompletedTask;
     }
@@ -132,7 +139,7 @@ class InMemoryStream(StreamName name) {
 
     public void Truncate(ExpectedStreamVersion version, StreamTruncatePosition position) {
         CheckVersion(version);
-        if (Version >= 0) ArgumentOutOfRangeException.ThrowIfGreaterThan(position.Value, (long)Version + 1, nameof(position));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(position.Value, (long)Version + 1, nameof(position));
         _events.RemoveAll(x => x.Position < position.Value);
     }
 }

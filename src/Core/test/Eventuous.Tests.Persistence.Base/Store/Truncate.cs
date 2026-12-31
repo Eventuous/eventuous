@@ -27,9 +27,10 @@ public abstract class StoreTruncateTests<T> where T : StoreFixtureBase {
 
     [Test]
     [Category("Store")]
-    [Arguments(6)]
-    [Arguments(100)]
-    public async Task ShouldRejectPositionAfterLastEvent(int position, CancellationToken cancellationToken) {
+    [Arguments(6L)]
+    [Arguments(100L)]
+    [Arguments(2147483648L)]
+    public async Task ShouldRejectPositionAfterLastEvent(long position, CancellationToken cancellationToken) {
         var stream = await CreateStream();
 
         await Assert.That(() => _fixture.EventStore.TruncateStream(stream, new(position), ExpectedStreamVersion.Any, cancellationToken))

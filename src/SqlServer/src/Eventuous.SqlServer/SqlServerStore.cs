@@ -76,5 +76,6 @@ public class SqlServerStore : SqlEventStoreBase<SqlConnection, SqlTransaction> {
         => connection.GetStoredProcCommand(Schema.TruncateStream)
             .Add("@stream_name", SqlDbType.NVarChar, stream.ToString())
             .Add("@expected_version", SqlDbType.Int, expectedVersion.Value)
-            .Add("@position", SqlDbType.Int, position.Value);
+            // Stream positions are 32-bit, so positions beyond int.MaxValue are clamped and still rejected by the procedure
+            .Add("@position", SqlDbType.Int, (int)Math.Min(position.Value, int.MaxValue));
 }

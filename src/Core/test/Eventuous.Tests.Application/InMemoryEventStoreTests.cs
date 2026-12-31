@@ -34,6 +34,22 @@ public class InMemoryEventStoreTests {
         => await Assert.That(() => _store.TruncateStream(Stream, new(0), new(3), cancellationToken)).Throws<OptimisticConcurrencyException>();
 
     [Test]
+    public async Task ShouldRejectTruncateAfterFailedFirstAppend(CancellationToken cancellationToken) {
+        var stream = new StreamName("test-2");
+
+        await Assert.That(() => _store.AppendEvents(stream, new(0), [NewEvent()], cancellationToken)).Throws<OptimisticConcurrencyException>();
+        await Assert.That(() => _store.TruncateStream(stream, new(1), ExpectedStreamVersion.Any, cancellationToken)).Throws<ArgumentOutOfRangeException>();
+    }
+
+    [Test]
+    public async Task ShouldIgnoreTruncateOfMissingStreamWithAny(CancellationToken cancellationToken) {
+        var stream = new StreamName("test-missing");
+
+        await _store.TruncateStream(stream, new(1), ExpectedStreamVersion.Any, cancellationToken);
+        await Assert.That(await _store.StreamExists(stream, cancellationToken)).IsFalse();
+    }
+
+    [Test]
     public async Task ShouldReportConflictOnDelete(CancellationToken cancellationToken)
         => await Assert.That(() => _store.DeleteStream(Stream, new(3), cancellationToken)).Throws<OptimisticConcurrencyException>();
 
