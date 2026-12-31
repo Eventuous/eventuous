@@ -16,8 +16,8 @@ namespace Eventuous.Subscriptions.SingleActive;
 /// connection for the group's subscriptions.
 ///
 /// Transient retries are handled inside each subscription (bounded by
-/// <see cref="SubscriptionOptions.MaxConsecutiveFailures"/>, set from
-/// <see cref="SingleActiveOptions.MaxConsecutiveFailures"/> unless overridden per subscription).
+/// <see cref="SubscriptionOptions.MaxConsecutiveFailures"/>, which defaults from
+/// <see cref="SingleActiveOptions.MaxConsecutiveFailures"/> during group registration and can be overridden per subscription).
 /// The group holds and renews the lease throughout, so another replica can't start the same
 /// subscriptions mid-retry. When a subscription exhausts its retries and stops (detected by polling
 /// <see cref="IMessageSubscription.IsRunning"/>), the group yields the lease and rejoins as a holding
@@ -341,9 +341,6 @@ public class SingleActiveHostedService : IHostedService {
         async Task StartSubscriptions() {
             foreach (var subscription in _subscriptions) {
                 try {
-                    if (subscription.MaxConsecutiveFailures == SubscriptionOptions.DefaultMaxConsecutiveFailures)
-                        subscription.MaxConsecutiveFailures = intervals.MaxConsecutiveFailures;
-
                     await subscription.Subscribe(OnSubscribed, OnDropped, _activeCts.Token).NoContext();
                     _started.Add(subscription);
                 } catch (Exception e) {

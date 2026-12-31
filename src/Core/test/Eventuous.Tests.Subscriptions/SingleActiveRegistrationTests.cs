@@ -165,6 +165,25 @@ public class SingleActiveRegistrationTests {
         options.LeaseDuration.ShouldBe(TimeSpan.FromSeconds(42));
     }
 
+    [Test]
+    [Arguments("inherited", 7)]
+    [Arguments("overridden", 3)]
+    [Arguments("top-level", 11)]
+    public async Task MaxConsecutiveFailures_defaults_only_for_groups_and_can_be_overridden(string subscriptionId, int expected) {
+        var services = new ServiceCollection();
+        services.Configure<SingleActiveOptions>(o => o.MaxConsecutiveFailures = 7);
+        services.AddSingleActiveSubscriptions("group", ap => {
+            ap.AddSubscription<TestSub, TestOptions>("inherited", _ => { });
+            ap.AddSubscription<TestSub, TestOptions>("overridden", b => b.Configure(o => o.MaxConsecutiveFailures = 3));
+        });
+        services.AddSubscription<TestSub, TestOptions>("top-level", b => b.Configure(o => o.MaxConsecutiveFailures = 11));
+
+        await using var sp = services.BuildServiceProvider();
+        var subscription = sp.GetServices<TestSub>().Single(s => s.SubscriptionId == subscriptionId);
+
+        subscription.MaxConsecutiveFailures.ShouldBe(expected);
+    }
+
     record TestOptions : SubscriptionOptions;
 
     class TestSub(TestOptions options, ConsumePipe consumePipe)

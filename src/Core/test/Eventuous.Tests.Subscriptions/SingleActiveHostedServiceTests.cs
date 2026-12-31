@@ -15,10 +15,10 @@ public class SingleActiveHostedServiceTests {
     static readonly TimeSpan TestLeaseDuration = TimeSpan.FromSeconds(15);
     static readonly TimeSpan LongRenewalDelay = TimeSpan.FromSeconds(5);
 
-    static ServiceProvider BuildProvider(ILeaseProvider leaseProvider, TimeSpan? stopTimeout = null, int? maxFailures = null, TimeSpan? circuitBreakerDelay = null, TimeSpan? renewInterval = null)
-        => BuildProvider(services => services.AddSingleton(leaseProvider), stopTimeout, maxFailures, circuitBreakerDelay, renewInterval);
+    static ServiceProvider BuildProvider(ILeaseProvider leaseProvider, TimeSpan? stopTimeout = null, TimeSpan? circuitBreakerDelay = null, TimeSpan? renewInterval = null)
+        => BuildProvider(services => services.AddSingleton(leaseProvider), stopTimeout, circuitBreakerDelay, renewInterval);
 
-    static ServiceProvider BuildProvider(Action<IServiceCollection> configureServices, TimeSpan? stopTimeout = null, int? maxFailures = null, TimeSpan? circuitBreakerDelay = null, TimeSpan? renewInterval = null) {
+    static ServiceProvider BuildProvider(Action<IServiceCollection> configureServices, TimeSpan? stopTimeout = null, TimeSpan? circuitBreakerDelay = null, TimeSpan? renewInterval = null) {
         var services = new ServiceCollection();
         services.Configure<SingleActiveOptions>(o => {
             o.LeaseDuration = TestLeaseDuration;
@@ -26,7 +26,6 @@ public class SingleActiveHostedServiceTests {
             o.RetryInterval = Fast;
 
             if (stopTimeout is { } timeout) o.StopTimeout = timeout;
-            if (maxFailures is { } mf) o.MaxConsecutiveFailures = mf;
             if (circuitBreakerDelay is { } cbd) o.CircuitBreakerDelay = cbd;
             if (renewInterval is { } interval) o.RenewInterval = interval;
         });
@@ -515,39 +514,42 @@ public class SingleActiveHostedServiceTests {
     }
 
     [Test]
-    public async Task Group_propagates_MaxConsecutiveFailures_to_subscriptions() {
+    public async Task Hosted_service_does_not_apply_group_MaxConsecutiveFailures_at_startup() {
         var group = new SingleActiveGroup("test");
         var sub   = new FakeSubscription("sub1");
         var store = new FakeLeaseProvider();
 
         group.AddResolver(_ => sub);
 
-        using var sp = BuildProvider(store, maxFailures: 7);
+        using var sp = BuildProvider(store);
         var service = CreateService(group, sp);
 
         await service.StartAsync(CancellationToken.None);
         await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
 
-        sub.MaxConsecutiveFailures.ShouldBe(7, "the group's MaxConsecutiveFailures is propagated to the subscription");
+        sub.MaxConsecutiveFailures.ShouldBe(
+            SubscriptionOptions.DefaultMaxConsecutiveFailures,
+            "group defaults are applied during registration, not by the hosted service"
+        );
 
         await service.StopAsync(CancellationToken.None);
     }
 
     [Test]
-    public async Task Per_subscription_MaxConsecutiveFailures_override_is_respected() {
+    public async Task Hosted_service_preserves_per_subscription_MaxConsecutiveFailures() {
         var group = new SingleActiveGroup("test");
         var sub   = new FakeSubscription("sub1") { MaxConsecutiveFailures = 3 };
         var store = new FakeLeaseProvider();
 
         group.AddResolver(_ => sub);
 
-        using var sp = BuildProvider(store, maxFailures: 7);
+        using var sp = BuildProvider(store);
         var service = CreateService(group, sp);
 
         await service.StartAsync(CancellationToken.None);
         await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
 
-        sub.MaxConsecutiveFailures.ShouldBe(3, "a non-default per-subscription value is not overridden by the group");
+        sub.MaxConsecutiveFailures.ShouldBe(3, "the hosted service must not mutate the configured subscription value");
 
         await service.StopAsync(CancellationToken.None);
     }

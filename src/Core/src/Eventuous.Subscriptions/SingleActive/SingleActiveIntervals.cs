@@ -7,7 +7,7 @@ using static Eventuous.Subscriptions.SingleActive.SingleActiveOptions;
 
 namespace Eventuous.Subscriptions.SingleActive;
 
-internal readonly record struct SingleActiveIntervals(TimeSpan LeaseDuration, TimeSpan RenewInterval, TimeSpan RetryInterval, TimeSpan StopTimeout, int MaxConsecutiveFailures, TimeSpan CircuitBreakerDelay) {
+internal readonly record struct SingleActiveIntervals(TimeSpan LeaseDuration, TimeSpan RenewInterval, TimeSpan RetryInterval, TimeSpan StopTimeout, TimeSpan CircuitBreakerDelay) {
     // Validates time-based intervals once per run, warning on each clamp.
     internal static SingleActiveIntervals From(SingleActiveOptions options, ILogger? log, string groupName) {
         var leaseDuration = options.LeaseDuration;
@@ -63,6 +63,6 @@ internal readonly record struct SingleActiveIntervals(TimeSpan LeaseDuration, Ti
             circuitBreakerDelay = DefaultCircuitBreakerDelay;
         }
 
-        return new(leaseDuration, renewInterval, retryInterval, stopTimeout, options.MaxConsecutiveFailures, circuitBreakerDelay);
+        return new(leaseDuration, renewInterval, retryInterval, stopTimeout, circuitBreakerDelay);
     }
 }

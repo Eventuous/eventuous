@@ -8,6 +8,7 @@ using Eventuous.Subscriptions.Diagnostics;
 using Eventuous.Subscriptions.SingleActive;
 using Eventuous.Subscriptions.Registrations;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 
 // ReSharper disable CheckNamespace
 namespace Microsoft.Extensions.DependencyInjection;
@@ -29,9 +30,9 @@ public static class SubscriptionRegistrationExtensions {
     /// <returns></returns>
     public static IHealthChecksBuilder AddSubscriptionsHealthCheck(
             this IHealthChecksBuilder builder,
-            string                    checkName,
-            HealthStatus?             failureStatus,
-            string[]                  tags
+            string checkName,
+            HealthStatus? failureStatus,
+            string[] tags
         ) {
         TryAddSubscriptionHealthCheck(builder.Services);
 
@@ -54,7 +55,7 @@ public static class SubscriptionRegistrationExtensions {
         }
 
         public IServiceCollection AddSubscription<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TOptions>(
-                string                                   subscriptionId,
+                string subscriptionId,
                 Action<SubscriptionBuilder<T, TOptions>> configureSubscription
             ) where T : EventSubscription<TOptions> where TOptions : SubscriptionOptions {
             var builder = AddSubscriptionCore<T, TOptions>(services, subscriptionId, configureSubscription);
@@ -73,21 +74,36 @@ public static class SubscriptionRegistrationExtensions {
     }
 
     internal static IServiceCollection AddSubscriptionToGroup<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TOptions>(
-            IServiceCollection                     services,
-            SingleActiveGroup                     group,
-            string                                 subscriptionId,
+            IServiceCollection services,
+            SingleActiveGroup group,
+            string subscriptionId,
             Action<SubscriptionBuilder<T, TOptions>> configureSubscription
         ) where T : EventSubscription<TOptions> where TOptions : SubscriptionOptions {
-        var builder = AddSubscriptionCore(services, subscriptionId, configureSubscription);
+        Ensure.NotNull(configureSubscription);
+
+        var builder = AddSubscriptionCore(services, subscriptionId, WrapConfigureToSetMaxConsecutiveFailures(subscriptionId, configureSubscription));
+
         RegisterSubscriptionServices(services, builder, group.GroupName);
         group.AddResolver(sp => builder.ResolveSubscription(sp));
 
         return services;
     }
 
+    private static Action<SubscriptionBuilder<T, TOptions>> WrapConfigureToSetMaxConsecutiveFailures<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TOptions>(string subscriptionId, Action<SubscriptionBuilder<T, TOptions>> configureSubscription)
+        where T : EventSubscription<TOptions>
+        where TOptions : SubscriptionOptions => b => {
+            // Register the group default first so the subscription's own options configuration can override it.
+            b.Services.AddOptions<TOptions>(subscriptionId)
+                .Configure<IOptions<SingleActiveOptions>>(
+                    (options, groupOptions) => options.MaxConsecutiveFailures = groupOptions.Value.MaxConsecutiveFailures
+                );
+
+            configureSubscription(b);
+        };
+
     static SubscriptionBuilder<T, TOptions> AddSubscriptionCore<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TOptions>(
-            IServiceCollection                     services,
-            string                                 subscriptionId,
+            IServiceCollection services,
+            string subscriptionId,
             Action<SubscriptionBuilder<T, TOptions>> configureSubscription
         ) where T : EventSubscription<TOptions> where TOptions : SubscriptionOptions {
         Ensure.NotNull(configureSubscription);
@@ -98,9 +114,9 @@ public static class SubscriptionRegistrationExtensions {
     }
 
     static void RegisterSubscriptionServices<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TOptions>(
-            IServiceCollection               services,
+            IServiceCollection services,
             SubscriptionBuilder<T, TOptions> builder,
-            string?                          groupName = null
+            string? groupName = null
         ) where T : EventSubscription<TOptions> where TOptions : SubscriptionOptions {
         TryAddSubscriptionHealthCheck(services);
 
@@ -113,9 +129,9 @@ public static class SubscriptionRegistrationExtensions {
         return;
 
         static GetSubscriptionEndOfStream GetEndOfStream(IServiceProvider sp, SubscriptionBuilder<T, TOptions> b, string? groupName) {
-            var resolved     = b.ResolveSubscription(sp);
+            var resolved = b.ResolveSubscription(sp);
             var subscription = (IMeasuredSubscription)resolved;
-            var measure      = subscription.GetMeasure();
+            var measure = subscription.GetMeasure();
 
             // Group subscriptions gate per subscription, so they cannot share a deduplicated source
             // read: one demoted group's Invalid must not poison another group's shared tail read, and

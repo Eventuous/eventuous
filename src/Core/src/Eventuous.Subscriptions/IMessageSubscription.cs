@@ -23,7 +23,7 @@ public interface IMessageSubscription {
     /// <summary>
     /// Maximum consecutive transient failures before the subscription gives up and stops.
     /// Zero means unlimited retries. Set before <see cref="Subscribe"/> to take effect.
-    /// Single-active groups set this from their options unless already non-default.
+    /// Grouped subscriptions receive the group default during options configuration, which their own configuration can override.
     /// </summary>
     int MaxConsecutiveFailures { get; set; }
 

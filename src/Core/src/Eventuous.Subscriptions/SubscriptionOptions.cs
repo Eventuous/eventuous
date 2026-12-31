@@ -49,8 +49,8 @@ public abstract record SubscriptionOptions {
     /// Maximum number of consecutive transient failures (drops with failed reconnects) before the
     /// subscription gives up, reports <see cref="DropReason.Terminal"/>, and stops. A period of stable
     /// connection longer than <see cref="RetryDelay"/> resets the counter. Default is 0 (unlimited retries).
-    /// Single-active groups set this from <see cref="SingleActive.SingleActiveOptions.MaxConsecutiveFailures"/>
-    /// unless already set to a non-default value.
+    /// Single-active groups use <see cref="SingleActive.SingleActiveOptions.MaxConsecutiveFailures"/> as the
+    /// default during registration; the subscription's own configuration can override it.
     /// </summary>
     public int MaxConsecutiveFailures { get; set; } = DefaultMaxConsecutiveFailures;
 

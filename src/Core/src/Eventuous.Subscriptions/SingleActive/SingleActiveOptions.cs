@@ -86,8 +86,9 @@ public class SingleActiveOptions {
 
     /// <summary>
     /// Maximum consecutive transient failures before a subscription stops and the group yields the lease.
-    /// Propagated to <see cref="SubscriptionOptions.MaxConsecutiveFailures"/> at startup unless already non-default.
-    /// Defaults to <see cref="DefaultMaxConsecutiveFailures"/>; zero or negative means unlimited retries.
+    /// Used as the default for grouped <see cref="SubscriptionOptions.MaxConsecutiveFailures"/> during registration;
+    /// the subscription's own configuration runs afterward and can override it. Defaults to
+    /// <see cref="DefaultMaxConsecutiveFailures"/>; zero or negative means unlimited retries.
     /// </summary>
     public int MaxConsecutiveFailures { get; set; } = DefaultMaxConsecutiveFailures;
 
