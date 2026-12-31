@@ -394,6 +394,82 @@ public class PersistenceCatalogTests {
     }
 
     [Test]
+    public async Task ShouldReportAllIssuesAtOnce() {
+        var typeMapper = new TypeMapper();
+        typeMapper.AddType<Total>("account.deposited.v2");
+
+        var exception = await Assert.That(() => PersistenceCatalog.Create(Configure, typeMapper)).Throws<PersistenceConfigurationException>();
+
+        string[][] expected = [
+            ["key cannot be blank"],
+            ["prefix 'Bad-Prefix'"],
+            [nameof(AccountId), "already has a stream declaration"],
+            [nameof(OtherIdState), "identified by"],
+            [nameof(FraudDetectionState), "already declared"],
+            [nameof(FraudDetectionState), nameof(PeriodOpened), "cannot be replayed"],
+            [nameof(AccountState), "every 0 events"],
+            [nameof(AccountState), "after", "snapshot itself"],
+            [nameof(AccountState), "InSameStream"],
+            [nameof(UnknownEventState), nameof(UnknownEvent)],
+            ["Cannot register", "account.deposited.v2"],
+        ];
+
+        foreach (var parts in expected) {
+            await Assert.That(exception!.Issues.Count(x => parts.All(x.Contains))).IsEqualTo(1).Because(string.Join(", ", parts));
+        }
+
+        await Assert.That(exception!.Issues.Count).IsEqualTo(expected.Length);
+        foreach (var issue in exception.Issues) await Assert.That(exception.Message).Contains(issue);
+
+        return;
+
+        static void Configure(PersistenceCatalogBuilder c) {
+            c.Store(" ");
+            c.Store("prefix").Stream<OtherId>("Bad-Prefix", Map, _ => { });
+            c.Store()
+                .Stream<AccountId>(
+                    "Account",
+                    Map,
+                    s => s.For<AccountState>(state => Snapshot(state).Every(0).OrAfter<BalanceBroughtForward>())
+                        .For<OtherIdState>()
+                        .For<FraudDetectionState>(state => state.ReplayFrom<PeriodOpened>())
+                )
+                .Stream<AccountId>("Other", Map, _ => { })
+                .State<FraudDetectionState>(Map)
+                .State<UnknownEventState>(Map);
+        }
+    }
+
+    [Test]
+    public async Task ShouldReportEachCauseOnce() {
+        // Both states also handle the shared snapshot
+        var exception = await AssertRejected(
+            c => c.Store()
+                .State<AccountState>(Map, AddSnapshot)
+                .State<OtherAccountState>(Map, state => state.Snapshot<BalanceBroughtForward>(_ => new(new(0))).Every(1).InSameStream())
+        );
+        await Assert.That(exception.Issues.Count).IsEqualTo(1);
+
+        // The state handles its snapshot, which is neither in the map nor in the type mapper
+        exception = await AssertRejected(
+            c => c.Store().State<TotalState>(Map, state => state.Snapshot<Total>(_ => new(0)).Every(1).InSameStream())
+        );
+        await Assert.That(exception.Issues.Count).IsEqualTo(1);
+        await Assert.That(exception.Message).IsEqualTo(exception.Issues[0]);
+
+        // The same stored contract
+        exception = await AssertRejected(
+            c => c.Store()
+                .State<AccountState>(Map, AddSnapshot)
+                .State<TotalState>(
+                    EventMap.Create(m => m.Map<Total, BalanceV1>("account.balance.v1", e => new(e.Value), e => new(e.Amount))),
+                    state => state.Snapshot<Total>(_ => new(0)).Every(1).InSameStream()
+                )
+        );
+        await Assert.That(exception.Issues.Count).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task ShouldRejectSnapshotRulesAfterCatalogIsCreated() {
         StateBuilder<AccountState>?    state    = null;
         SnapshotBuilder<AccountState>? snapshot = null;

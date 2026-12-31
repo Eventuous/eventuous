@@ -27,12 +27,12 @@ public sealed class SnapshotBuilder<TState> where TState : State<TState>, new() 
     /// or the last event declared with <see cref="StateBuilder{TState}.ReplayFrom{TEvent}"/>.
     /// </summary>
     /// <param name="events">Number of events, at least one</param>
-    /// <exception cref="PersistenceConfigurationException">Thrown if the number is less than one, or if the catalog is already created</exception>
+    /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created</exception>
     public SnapshotBuilder<TState> Every(int events) {
         _catalog.EnsureNotFrozen();
 
         if (events < 1) {
-            throw new PersistenceConfigurationException(
+            _catalog.Issues.Add(
                 $"{typeof(TState).FullName} cannot have a snapshot {_snapshot.EventType.FullName} every {events} events, the number must be at least 1"
             );
         }
@@ -46,17 +46,18 @@ public sealed class SnapshotBuilder<TState> where TState : State<TState>, new() 
     /// Also creates a snapshot after this business event. It can be used for several event types.
     /// </summary>
     /// <typeparam name="TEvent">Domain event type</typeparam>
-    /// <exception cref="PersistenceConfigurationException">Thrown if the event is the snapshot itself, or if the catalog is already created</exception>
+    /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created</exception>
     public SnapshotBuilder<TState> OrAfter<TEvent>() where TEvent : class {
         _catalog.EnsureNotFrozen();
 
         if (typeof(TEvent) == _snapshot.EventType) {
-            throw new PersistenceConfigurationException(
+            _catalog.Issues.Add(
                 $"{typeof(TState).FullName} cannot have a snapshot after {typeof(TEvent).FullName}, because this is the snapshot itself"
             );
         }
-
-        _snapshot.OrAfter.Add(typeof(TEvent));
+        else {
+            _snapshot.OrAfter.Add(typeof(TEvent));
+        }
 
         return this;
     }
@@ -92,13 +93,12 @@ sealed class SnapshotDeclaration(Type eventType, Func<object, object?> create) {
     public int?          Every        { get; set; }
     public bool          HasPlacement { get; set; }
 
-    public SnapshotRule Build(Type stateType) {
-        if (Every == null) throw Incomplete("Every(n)");
-        if (!HasPlacement) throw Incomplete("InSameStream()");
+    public SnapshotRule Build(Type stateType, PersistenceIssues issues) {
+        if (Every == null) AddIncomplete("Every(n)");
+        if (!HasPlacement) AddIncomplete("InSameStream()");
 
-        return new(EventType, Every.Value, OrAfter.ToFrozenSet(), create);
+        return new(EventType, Every ?? 1, OrAfter.ToFrozenSet(), create);
 
-        PersistenceConfigurationException Incomplete(string missing)
-            => new($"The snapshot {EventType.FullName} of {stateType.FullName} is incomplete, add {missing}");
+        void AddIncomplete(string missing) => issues.Add($"The snapshot {EventType.FullName} of {stateType.FullName} is incomplete, add {missing}");
     }
 }

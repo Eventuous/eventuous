@@ -33,14 +33,18 @@ public sealed class PersistenceCatalog {
     /// <param name="typeMapper">Type mapper used by the event serializer, the default is <see cref="TypeMap.Instance"/></param>
     /// <returns>New catalog</returns>
     /// <exception cref="PersistenceConfigurationException">Thrown if declarations are invalid or conflict with each other,
-    /// if stored types cannot be registered, or if a declared state handles an unknown event</exception>
+    /// if stored types cannot be registered, or if a declared state handles an unknown event. It has all the issues, not just the first one.</exception>
     public static PersistenceCatalog Create(Action<PersistenceCatalogBuilder> configure, ITypeMapper? typeMapper = null) {
         ArgumentNullException.ThrowIfNull(configure);
 
         var builder = new PersistenceCatalogBuilder();
         configure(builder);
 
-        return builder.Build([], typeMapper ?? TypeMap.Instance);
+        var issues  = new PersistenceIssues();
+        var catalog = builder.Build([], typeMapper ?? TypeMap.Instance, issues);
+        issues.ThrowIfAny();
+
+        return catalog;
     }
 
     /// <summary>
@@ -67,9 +71,16 @@ public sealed class PersistenceCatalog {
     /// Throws if the legacy map has a rule for an ID type that has a stream declaration in any store.
     /// </summary>
     internal void RejectLegacyMap(StreamNameMap map) {
-        foreach (var stream in _streams) {
-            if (stream.HasMapping(map)) throw LegacyMapConflict(stream.IdType);
-        }
+        var issues = new PersistenceIssues();
+        FindLegacyConflicts(map, issues);
+        issues.ThrowIfAny();
+    }
+
+    /// <summary>
+    /// Finds ID types that have both a rule in the legacy map and a stream declaration in any store.
+    /// </summary>
+    internal void FindLegacyConflicts(StreamNameMap map, PersistenceIssues issues) {
+        foreach (var stream in _streams.Where(x => x.HasMapping(map))) issues.Add(LegacyMapConflict(stream.IdType).Message);
     }
 
     /// <summary>

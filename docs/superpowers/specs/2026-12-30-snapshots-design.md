@@ -173,7 +173,8 @@ These go into the docs, the first two prominently.
 
 ## Startup checks
 
-Creating the catalog fails with `PersistenceConfigurationException` if
+Creating the catalog fails with one `PersistenceConfigurationException`, which has all the issues found, not only the first one.
+Declaration calls record issues instead of throwing. It fails if
 
 * the state has no `On<E>` for a `ReplayFrom` or `Snapshot` type;
 * a snapshot or `OrAfter` type cannot be written. It must have a writer in the event map, or be unknown to the map and

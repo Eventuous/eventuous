@@ -65,17 +65,18 @@ An event without a rule in the map is stored as is, so it still needs `[EventTyp
 
 ### Validation
 
-Invalid declarations cause `PersistenceConfigurationException`:
+Declarations are checked when the host starts, before any hosted service starts, or earlier if a store is resolved before that. If something is wrong, you get one `PersistenceConfigurationException` with all the issues, both in its message and in its `Issues` property. The declaration calls only throw if the catalog is already created. The checks find:
 
-- The declaration call itself throws if the prefix is invalid, if the store already has a declaration for the same ID type or state, or if the state has another ID type.
-- Other checks run when the host starts, before any hosted service starts, or earlier if a store is resolved before that. They find:
-  - stored type names that conflict with another map or the type mapper;
-  - states that handle unknown events;
-  - a `StreamNameMap` in the container with a rule for an ID type that has a stream declaration;
-  - an event serializer that uses another type mapper, with other names for the stored types. Only the default serializers are checked, either the one registered as `IEventSerializer` or `EventSerializer.Default`. A serializer that needs a scoped service is created in a temporary scope for this check;
-  - a direct registration, such as `AddSingleton<IEventStore>(...)` or the obsolete `AddAggregateStore`, that is made after one of these methods and overrides an interface of a declared store. It would ignore the declarations, so remove it;
-  - another `PersistenceCatalog` registered in the container;
-  - declarations added after building the service provider that uses them.
+- invalid stream prefixes, and states declared in the stream of another ID type;
+- an ID type or a state that is declared twice in one store;
+- invalid or incomplete rules for replay points and snapshots;
+- stored type names that conflict with another map or the type mapper;
+- states that handle unknown events;
+- a `StreamNameMap` in the container with a rule for an ID type that has a stream declaration;
+- an event serializer that uses another type mapper, with other names for the stored types. Only the default serializers are checked, either the one registered as `IEventSerializer` or `EventSerializer.Default`. A serializer that needs a scoped service is created in a temporary scope for this check;
+- a direct registration, such as `AddSingleton<IEventStore>(...)` or the obsolete `AddAggregateStore`, that is made after one of these methods and overrides an interface of a declared store. It would ignore the declarations, so remove it;
+- another `PersistenceCatalog` registered in the container;
+- declarations added after building the service provider that uses them. This one is reported on its own.
 
 The registration order doesn't matter, but only stores registered with `AddEventStore`, `AddEventReaderWriter`, `AddEventReader` and `AddEventWriter` use the declarations. An interface they don't supply, such as `AddSingleton<IEventStore>(...)` next to `AddEventReaderWriter`, isn't bound or checked. The host fails to start if a store has declarations, with or without a key, but no store, reader or writer is registered for it with one of these methods.
 

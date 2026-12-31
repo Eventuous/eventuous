@@ -7,6 +7,7 @@ namespace Eventuous;
 
 /// <summary>
 /// Collects the declarations of a <see cref="PersistenceCatalog"/>. It cannot be used after the catalog is created.
+/// Invalid declarations are reported all at once when the catalog is created.
 /// </summary>
 [PublicAPI]
 public sealed class PersistenceCatalogBuilder {
@@ -17,16 +18,19 @@ public sealed class PersistenceCatalogBuilder {
     internal PersistenceCatalogBuilder() { }
 
     /// <summary>
+    /// Issues found by the declaration calls. They are reported when the catalog is created, together with the ones found then.
+    /// </summary>
+    internal PersistenceIssues Issues { get; } = new();
+
+    /// <summary>
     /// Selects a logical store to declare its streams and states. Selecting the same store again adds to its declarations.
     /// </summary>
     /// <param name="key">Store key, omit it for the default store</param>
-    /// <exception cref="PersistenceConfigurationException">Thrown if the key is blank, or if the catalog is already created</exception>
+    /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created</exception>
     public LogicalStoreBuilder Store(string? key = null) {
         EnsureNotFrozen();
 
-        if (key != null && string.IsNullOrWhiteSpace(key)) {
-            throw new PersistenceConfigurationException("Store key cannot be blank");
-        }
+        if (key != null && string.IsNullOrWhiteSpace(key)) Issues.Add("Store key cannot be blank");
 
         var store = _stores.Find(x => x.Key == key);
 
@@ -44,23 +48,31 @@ public sealed class PersistenceCatalogBuilder {
     /// <param name="storeKeys">Keys of all the known stores. Those without declarations get empty entries, so using them for a declared state
     /// fails with a clear reason.</param>
     /// <param name="typeMapper">Type mapper used by the event serializer</param>
-    internal PersistenceCatalog Build(IEnumerable<string?> storeKeys, ITypeMapper typeMapper) {
+    /// <param name="issues">Gets all the issues of the declarations. If there are any, the catalog must not be used.</param>
+    internal PersistenceCatalog Build(IEnumerable<string?> storeKeys, ITypeMapper typeMapper, PersistenceIssues issues) {
         _frozen = true;
+        issues.AddRange(Issues);
 
         // A state can handle events registered by the map of another store, so all the maps go first
-        foreach (var store in _stores) store.RegisterTypes(typeMapper, true);
-        foreach (var store in _stores) store.RegisterTypes(typeMapper, false);
+        RegisterTypes(true);
+        RegisterTypes(false);
 
         var undeclared = storeKeys.Except(_stores.Select(x => x.Key)).Select(x => new StoreEntry(x, [], []));
 
-        return new([.. _stores.Select(x => x.Build(typeMapper)), .. undeclared]);
+        return new([.. _stores.Select(x => x.Build(typeMapper, issues)), .. undeclared]);
+
+        void RegisterTypes(bool named) {
+            // Stores can share a map, and its issues are only reported for the first one
+            var registered = new HashSet<EventMap>();
+            foreach (var store in _stores) store.RegisterTypes(typeMapper, named, registered, issues);
+        }
     }
 
     /// <summary>
-    /// Throws if the event serializer uses another type mapper, which has other names for the stored types.
+    /// Finds stored types that have other names in the type mapper of the event serializer.
     /// Types that it doesn't know at all are not checked, because the serializer rejects them.
     /// </summary>
-    internal void RejectOtherNames(ITypeMapper typeMapper, ITypeMapper serializerMapper) {
+    internal void FindOtherNames(ITypeMapper typeMapper, ITypeMapper serializerMapper, PersistenceIssues issues) {
         if (ReferenceEquals(typeMapper, serializerMapper)) return;
 
         foreach (var type in _stores.SelectMany(x => x.StoredTypes)) {
@@ -71,7 +83,7 @@ public sealed class PersistenceCatalogBuilder {
 
             if (!hasOtherName && !hasOtherType) continue;
 
-            throw new PersistenceConfigurationException(
+            issues.Add(
                 $"{type.FullName} is stored as {name}, but the event serializer uses another type mapper, where "
               + (hasOtherName ? $"its name is {otherName}" : $"this name belongs to {otherType!.FullName}")
               + ". Use the same type mapper for the event serializer and the persistence declarations"
@@ -108,12 +120,13 @@ public sealed class LogicalStoreBuilder {
     /// <param name="events">Event map for all the states of the stream</param>
     /// <param name="configure">Function that declares the states</param>
     /// <typeparam name="TId">ID type</typeparam>
-    /// <exception cref="PersistenceConfigurationException">Thrown if the prefix is invalid, if the declaration conflicts with another one
-    /// in the same store, or if the catalog is already created</exception>
+    /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created</exception>
     public LogicalStoreBuilder Stream<TId>(string prefix, EventMap events, Action<StreamBuilder<TId>> configure) where TId : Id {
+        _catalog.EnsureNotFrozen();
+
         // The category and the ID are split at the first hyphen
         if (string.IsNullOrWhiteSpace(prefix) || prefix.Contains('-')) {
-            throw new PersistenceConfigurationException(
+            _catalog.Issues.Add(
                 $"Stream prefix '{prefix}' for {typeof(TId).FullName} is invalid, it cannot be blank or contain a hyphen"
             );
         }
@@ -128,8 +141,7 @@ public sealed class LogicalStoreBuilder {
     /// <param name="events">Event map for all the states of the stream</param>
     /// <param name="configure">Function that declares the states</param>
     /// <typeparam name="TId">ID type</typeparam>
-    /// <exception cref="PersistenceConfigurationException">Thrown if the declaration conflicts with another one in the same store,
-    /// or if the catalog is already created</exception>
+    /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created</exception>
     public LogicalStoreBuilder Stream<TId>(Func<TId, StreamName> getName, EventMap events, Action<StreamBuilder<TId>> configure) where TId : Id {
         ArgumentNullException.ThrowIfNull(getName);
         ArgumentNullException.ThrowIfNull(events);
@@ -137,7 +149,7 @@ public sealed class LogicalStoreBuilder {
         _catalog.EnsureNotFrozen();
 
         if (!_streams.TryAdd(typeof(TId), new StreamDescription<TId>(getName))) {
-            throw new PersistenceConfigurationException($"{typeof(TId).FullName} already has a stream declaration in {DisplayName}");
+            _catalog.Issues.Add($"{typeof(TId).FullName} already has a stream declaration in {DisplayName}");
         }
 
         _maps.Add(events);
@@ -151,8 +163,7 @@ public sealed class LogicalStoreBuilder {
     /// </summary>
     /// <param name="events">Event map</param>
     /// <typeparam name="TState">State type</typeparam>
-    /// <exception cref="PersistenceConfigurationException">Thrown if the state is already declared in the same store,
-    /// or if the catalog is already created</exception>
+    /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created</exception>
     public LogicalStoreBuilder State<TState>(EventMap events) where TState : State<TState>, new() => State<TState>(events, _ => { });
 
     /// <summary>
@@ -161,8 +172,7 @@ public sealed class LogicalStoreBuilder {
     /// <param name="events">Event map</param>
     /// <param name="configure">Function that declares the rules of the state</param>
     /// <typeparam name="TState">State type</typeparam>
-    /// <exception cref="PersistenceConfigurationException">Thrown if the state is already declared in the same store, if a rule is invalid,
-    /// or if the catalog is already created</exception>
+    /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created</exception>
     public LogicalStoreBuilder State<TState>(EventMap events, Action<StateBuilder<TState>> configure) where TState : State<TState>, new() {
         ArgumentNullException.ThrowIfNull(events);
         ArgumentNullException.ThrowIfNull(configure);
@@ -180,16 +190,15 @@ public sealed class LogicalStoreBuilder {
         var stateType = typeof(TState);
 
         if (idType != null && GetStateIdType(stateType) is { } stateIdType && stateIdType != idType) {
-            throw new PersistenceConfigurationException(
+            _catalog.Issues.Add(
                 $"{stateType.FullName} is identified by {stateIdType.FullName}, it cannot be declared in the stream of {idType.FullName}"
             );
         }
 
         var state = new DeclaredState(new(stateType, idType, [], null, [], events), new(), new TState().GetRegisteredEventTypes());
 
-        if (!_states.TryAdd(stateType, state)) {
-            throw new PersistenceConfigurationException($"{stateType.FullName} is already declared in {DisplayName}");
-        }
+        // The rules of the second declaration are still checked
+        if (!_states.TryAdd(stateType, state)) _catalog.Issues.Add($"{stateType.FullName} is already declared in {DisplayName}");
 
         return new(_catalog, state.Rules, state.HandledEventTypes);
     }
@@ -202,30 +211,47 @@ public sealed class LogicalStoreBuilder {
             .Concat(_states.Values.SelectMany(x => x.HandledEventTypes.Where(e => !IsMapped(x.Profile.Events, e))))
             .Distinct();
 
-    internal void RegisterTypes(ITypeMapper typeMapper, bool named) {
-        foreach (var map in _maps) {
-            try {
-                map.RegisterTypes(typeMapper, named);
-            } catch (ArgumentException e) {
-                throw new PersistenceConfigurationException($"Cannot register the stored event types of {DisplayName}: {e.Message}", e);
-            }
+    internal void RegisterTypes(ITypeMapper typeMapper, bool named, HashSet<EventMap> registered, PersistenceIssues issues) {
+        foreach (var map in _maps.Where(registered.Add)) {
+            map.RegisterTypes(typeMapper, named, e => issues.Add($"Cannot register the stored event types of {DisplayName}: {e.Message}", e));
         }
     }
 
-    internal StoreEntry Build(ITypeMapper typeMapper) {
+    internal StoreEntry Build(ITypeMapper typeMapper, PersistenceIssues issues) {
+        // Rules that use such an event have the same cause
+        var unknown = new HashSet<(Type State, Type Event)>();
+
         foreach (var (profile, _, handledEventTypes) in _states.Values) {
-            foreach (var eventType in handledEventTypes) EnsureCanHandle(profile, eventType, typeMapper);
+            foreach (var eventType in handledEventTypes) {
+                if (GetHandlerIssue(profile, eventType, typeMapper) is not { } issue) continue;
+
+                issues.Add(issue);
+                unknown.Add((profile.StateType, eventType));
+            }
         }
 
         StateProfile[] profiles = [
             .. _states.Values.Select(x => x.Profile with {
                     ReplayFrom = x.Rules.ReplayFrom.ToFrozenSet(),
-                    Snapshot = x.Rules.Snapshot?.Build(x.Profile.StateType),
+                    Snapshot = x.Rules.Snapshot?.Build(x.Profile.StateType, issues),
                 }
             ),
         ];
 
-        var reservedTypes = GetReservedTypes(profiles, typeMapper);
+        foreach (var profile in profiles) {
+            if (profile.Snapshot is not { } snapshot) continue;
+
+            foreach (var eventType in snapshot.OrAfter.Prepend(snapshot.EventType)) {
+                if (CanWrite(profile, eventType, typeMapper) || unknown.Contains((profile.StateType, eventType))) continue;
+
+                issues.Add(
+                    $"{profile.StateType.FullName} uses {eventType.FullName} in the rules of its snapshot, but this event cannot be stored. "
+                  + "Add it to the event map with Map, or register it in the type mapper"
+                );
+            }
+        }
+
+        var reservedTypes = GetReservedTypes(profiles, issues);
 
         return new(Key, _streams.Values, profiles.Select(x => x with { ReservedTypes = reservedTypes }));
     }
@@ -233,103 +259,109 @@ public sealed class LogicalStoreBuilder {
     /// <summary>
     /// Gets the domain types and the stored contracts of all the snapshots, and checks that nothing else in the store uses them
     /// </summary>
-    FrozenSet<Type> GetReservedTypes(StateProfile[] profiles, ITypeMapper typeMapper) {
-        var owners = new Dictionary<Type, Type>();
+    FrozenSet<Type> GetReservedTypes(StateProfile[] profiles, PersistenceIssues issues) {
+        // States that use the type for a snapshot. There must be only one, and the first one is reported as the owner.
+        var owners = new Dictionary<Type, List<StateProfile>>();
 
         foreach (var profile in profiles) {
             if (profile.Snapshot is not { } snapshot) continue;
 
-            EnsureCanWrite(profile, snapshot.EventType, typeMapper);
-            foreach (var eventType in snapshot.OrAfter) EnsureCanWrite(profile, eventType, typeMapper);
+            var shared = false;
 
-            var storedType = profile.Events.GetStoredType(snapshot.EventType) ?? snapshot.EventType;
+            foreach (var type in new[] { snapshot.EventType, GetStoredType(profile, snapshot) }.Distinct()) {
+                if (!owners.TryGetValue(type, out var users)) owners.Add(type, users = []);
 
-            foreach (var type in new[] { snapshot.EventType, storedType }.Distinct()) {
-                if (owners.TryAdd(type, profile.StateType)) continue;
+                // States with the same snapshot type usually share the contract too
+                if (users.Count > 0 && !shared) {
+                    shared = true;
 
-                throw new PersistenceConfigurationException(
-                    $"{profile.StateType.FullName} and {owners[type].FullName} use {type.FullName} for a snapshot in {DisplayName}. "
-                  + "Each state needs its own snapshot type and stored contract"
-                );
-            }
+                    issues.Add(
+                        $"{profile.StateType.FullName} and {users[0].StateType.FullName} use {type.FullName} for a snapshot in {DisplayName}. "
+                      + "Each state needs its own snapshot type and stored contract"
+                    );
+                }
 
-            foreach (var map in _maps) {
-                if (map.GetDomainType(storedType) is not { } domainType || domainType == snapshot.EventType) continue;
-
-                throw new PersistenceConfigurationException(
-                    $"{storedType.FullName} is the stored contract of the snapshot {snapshot.EventType.FullName} of {profile.StateType.FullName}, "
-                  + $"but another event map in {DisplayName} reads it as {domainType.FullName}"
-                );
-            }
-
-            foreach (var map in _maps) {
-                // Reading old business events stored as this type is fine, but new ones would be rejected
-                if (map.GetDomainType(snapshot.EventType) is not { } domainType
-                 || domainType == snapshot.EventType
-                 || map.GetStoredType(domainType) != snapshot.EventType) continue;
-
-                throw new PersistenceConfigurationException(
-                    $"{snapshot.EventType.FullName} is the snapshot of {profile.StateType.FullName}, "
-                  + $"but another event map in {DisplayName} stores {domainType.FullName} as this type"
-                );
+                users.Add(profile);
             }
         }
 
         foreach (var profile in profiles) {
-            if (profile.Snapshot?.OrAfter.FirstOrDefault(owners.ContainsKey) is not { } eventType) continue;
+            if (profile.Snapshot is not { } snapshot) continue;
 
-            throw new PersistenceConfigurationException(
-                $"{profile.StateType.FullName} cannot have a snapshot after {eventType.FullName}, "
-              + $"because this type is used for a snapshot of {owners[eventType].FullName} in {DisplayName}"
-            );
+            var storedType = GetStoredType(profile, snapshot);
+
+            foreach (var map in _maps) {
+                if (map.GetDomainType(storedType) is { } readAs && readAs != snapshot.EventType && !IsSnapshot(readAs, storedType)) {
+                    issues.Add(
+                        $"{storedType.FullName} is the stored contract of the snapshot {snapshot.EventType.FullName} of {profile.StateType.FullName}, "
+                      + $"but another event map in {DisplayName} reads it as {readAs.FullName}"
+                    );
+                }
+
+                // Reading old business events stored as this type is fine, but new ones would be rejected
+                if (storedType != snapshot.EventType
+                 && map.GetDomainType(snapshot.EventType) is { } domainType
+                 && domainType != snapshot.EventType
+                 && map.GetStoredType(domainType) == snapshot.EventType
+                 && !IsSnapshot(domainType, snapshot.EventType)) {
+                    issues.Add(
+                        $"{snapshot.EventType.FullName} is the snapshot of {profile.StateType.FullName}, "
+                      + $"but another event map in {DisplayName} stores {domainType.FullName} as this type"
+                    );
+                }
+            }
+
+            foreach (var eventType in snapshot.OrAfter) {
+                if (!owners.TryGetValue(eventType, out var users)) continue;
+
+                issues.Add(
+                    $"{profile.StateType.FullName} cannot have a snapshot after {eventType.FullName}, "
+                  + $"because this type is used for a snapshot of {users[0].StateType.FullName} in {DisplayName}"
+                );
+            }
         }
 
         // It covers replay points as well, since a state must handle them
         foreach (var state in _states.Values) {
             foreach (var eventType in state.HandledEventTypes) {
-                if (!owners.TryGetValue(eventType, out var owner) || owner == state.Profile.StateType) continue;
+                if (!owners.TryGetValue(eventType, out var users) || users.Exists(x => x.StateType == state.Profile.StateType)) continue;
 
-                throw new PersistenceConfigurationException(
-                    $"{state.Profile.StateType.FullName} handles {eventType.FullName}, which is used for a snapshot of {owner.FullName} in {DisplayName}. "
+                issues.Add(
+                    $"{state.Profile.StateType.FullName} handles {eventType.FullName}, which is used for a snapshot of {users[0].StateType.FullName} in {DisplayName}. "
                   + "Only the state itself can use its snapshots"
                 );
             }
         }
 
         return owners.Keys.ToFrozenSet();
+
+        static Type GetStoredType(StateProfile profile, SnapshotRule snapshot) => profile.Events.GetStoredType(snapshot.EventType) ?? snapshot.EventType;
+
+        // Then the states share the contract, which is already reported
+        bool IsSnapshot(Type domainType, Type contract) => owners[contract].Exists(x => x.Snapshot!.EventType == domainType);
     }
 
-    static void EnsureCanWrite(StateProfile profile, Type eventType, ITypeMapper typeMapper) {
+    static bool CanWrite(StateProfile profile, Type eventType, ITypeMapper typeMapper) {
         var events = profile.Events;
-
-        if (events.CanWrite(eventType)) return;
 
         // Without any rule in the map, events are stored as they are
-        if (!events.Produces(eventType) && events.GetDomainType(eventType) == null && typeMapper.TryGetTypeName(eventType, out _)) return;
-
-        throw new PersistenceConfigurationException(
-            $"{profile.StateType.FullName} uses {eventType.FullName} in the rules of its snapshot, but this event cannot be stored. "
-          + "Add it to the event map with Map, or register it in the type mapper"
-        );
+        return events.CanWrite(eventType)
+            || !events.Produces(eventType) && events.GetDomainType(eventType) == null && typeMapper.TryGetTypeName(eventType, out _);
     }
 
-    static void EnsureCanHandle(StateProfile profile, Type eventType, ITypeMapper typeMapper) {
+    static string? GetHandlerIssue(StateProfile profile, Type eventType, ITypeMapper typeMapper) {
         var events = profile.Events;
 
-        if (IsMapped(events, eventType)) return;
+        if (IsMapped(events, eventType)) return null;
 
         // The contract is registered, but the state never gets it because it's converted on read
         if (events.GetDomainType(eventType) is { } domainType) {
-            throw new PersistenceConfigurationException(
-                $"{profile.StateType.FullName} handles {eventType.FullName}, which its event map reads as {domainType.FullName}, handle that type instead"
-            );
+            return $"{profile.StateType.FullName} handles {eventType.FullName}, which its event map reads as {domainType.FullName}, handle that type instead";
         }
 
-        if (!typeMapper.TryGetTypeName(eventType, out _)) {
-            throw new PersistenceConfigurationException(
-                $"{profile.StateType.FullName} handles {eventType.FullName}, which is neither in its event map nor registered in the type mapper"
-            );
-        }
+        return typeMapper.TryGetTypeName(eventType, out _)
+            ? null
+            : $"{profile.StateType.FullName} handles {eventType.FullName}, which is neither in its event map nor registered in the type mapper";
     }
 
     static bool IsMapped(EventMap events, Type eventType) => events.CanWrite(eventType) || events.Produces(eventType);
@@ -366,8 +398,7 @@ public sealed class StreamBuilder<TId> where TId : Id {
     /// Declares a state loaded by replaying the stream.
     /// </summary>
     /// <typeparam name="TState">State type</typeparam>
-    /// <exception cref="PersistenceConfigurationException">Thrown if the state has another ID type, if it is already declared
-    /// in the same store, or if the catalog is already created</exception>
+    /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created</exception>
     public StreamBuilder<TId> For<TState>() where TState : State<TState>, new() => For<TState>(_ => { });
 
     /// <summary>
@@ -375,8 +406,7 @@ public sealed class StreamBuilder<TId> where TId : Id {
     /// </summary>
     /// <param name="configure">Function that declares the rules of the state</param>
     /// <typeparam name="TState">State type</typeparam>
-    /// <exception cref="PersistenceConfigurationException">Thrown if the state has another ID type, if it is already declared
-    /// in the same store, if a rule is invalid, or if the catalog is already created</exception>
+    /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created</exception>
     public StreamBuilder<TId> For<TState>(Action<StateBuilder<TState>> configure) where TState : State<TState>, new() {
         ArgumentNullException.ThrowIfNull(configure);
 
