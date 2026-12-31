@@ -23,7 +23,7 @@ begin
         raise exception 'WrongExpectedVersion %, current version %', _expected_version, _current_version;
     end if;
 
-    if _position > _current_version + 1 then
+    if _position - 1 > _current_version then
         raise exception 'InvalidTruncatePosition %, current version %', _position, _current_version;
     end if;
 

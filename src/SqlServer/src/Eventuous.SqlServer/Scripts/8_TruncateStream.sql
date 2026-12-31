@@ -33,7 +33,7 @@ BEGIN
         ;THROW 50000, @customMessage, 1;
     END;
 
-    IF @position > @current_version + 1
+    IF @position - 1 > @current_version
     BEGIN
         DECLARE @positionMessage NVARCHAR(4000);
         SELECT @positionMessage = FORMATMESSAGE(N'InvalidTruncatePosition %i, current version %i', @position, @current_version);
