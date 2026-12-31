@@ -4,7 +4,6 @@ using Eventuous.Sut.Domain;
 using Eventuous.TestHelpers;
 using Eventuous.Tests.Persistence.Base.Fixtures;
 using Microsoft.Data.Sqlite;
-using Microsoft.Extensions.Logging;
 
 namespace Eventuous.Tests.Sqlite.Store;
 

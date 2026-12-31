@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using Eventuous.SqlServer;
-using Microsoft.Extensions.Logging;
 
 namespace Eventuous.Tests.SqlServer.Store;
 

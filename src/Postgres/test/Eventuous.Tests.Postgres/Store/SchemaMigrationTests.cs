@@ -5,7 +5,6 @@ using Eventuous.Sut.Domain;
 using Eventuous.TestHelpers;
 using Eventuous.Tests.Persistence.Base.Fixtures;
 using Eventuous.Tests.Postgres.Fixtures;
-using Microsoft.Extensions.Logging;
 using Npgsql;
 
 namespace Eventuous.Tests.Postgres.Store;

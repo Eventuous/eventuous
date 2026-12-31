@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using Eventuous.Postgresql;
-using Microsoft.Extensions.Logging;
 
 namespace Eventuous.Tests.Postgres.Store;
 

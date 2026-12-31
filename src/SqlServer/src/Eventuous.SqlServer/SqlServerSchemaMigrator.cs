@@ -12,15 +12,16 @@ namespace Eventuous.SqlServer;
 /// Runs schema migrations in SQL Server. An application lock on the whole database makes other instances wait, as the schema might not exist yet.
 /// </summary>
 sealed class SqlServerSchemaMigrator(string schema, SchemaScripts scripts, ILogger? log) : SchemaMigrator(schema, scripts, log) {
-    const int PermissionDenied = 229;
-    const int LockTimedOut     = -1;
+    const int PermissionDenied       = 229;
+    const int ColumnPermissionDenied = 230;
+    const int LockTimedOut           = -1;
 
     protected override string VersionTable { get; } = $"{schema}.SchemaVersions";
 
     // SQL Server hides the table from users without permissions on it
     protected override string MissingVersionHint => $" If the scripts have already run, grant SELECT on {VersionTable} to the application's user.";
 
-    protected override bool IsPermissionDenied(DbException exception) => exception is SqlException { Number: PermissionDenied };
+    protected override bool IsPermissionDenied(DbException exception) => exception is SqlException { Number: PermissionDenied or ColumnPermissionDenied };
 
     protected override async Task AcquireLock(DbConnection connection, DbTransaction transaction, CancellationToken cancellationToken) {
         var result = await GetLock(0).NoContext();

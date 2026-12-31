@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using Eventuous.Sqlite;
-using Microsoft.Extensions.Logging;
 
 namespace Eventuous.Tests.Sqlite.Store;
 

@@ -9,7 +9,6 @@ using Eventuous.Subscriptions.Checkpoints;
 using Eventuous.Subscriptions.Diagnostics;
 using Eventuous.Subscriptions.Registrations;
 using Eventuous.Tests.SqlServer.Fixtures;
-using Eventuous.Tools;
 using Microsoft.Data.SqlClient.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;

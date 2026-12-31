@@ -5,7 +5,6 @@ using Eventuous.Sut.App;
 using Eventuous.Sut.Domain;
 using Eventuous.Tests.Persistence.Base.Fixtures;
 using Eventuous.Tests.SqlServer.Subscriptions;
-using Eventuous.Tools;
 using Microsoft.Data.SqlClient;
 
 namespace Eventuous.Tests.SqlServer.Projections;

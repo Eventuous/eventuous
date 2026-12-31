@@ -1,7 +1,6 @@
 using Eventuous.Sql.Base;
 using Eventuous.Sqlite;
 using Microsoft.Data.Sqlite;
-using Microsoft.Extensions.Logging;
 
 namespace Eventuous.Tests.Sqlite.Store;
 

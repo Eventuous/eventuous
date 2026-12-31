@@ -4,7 +4,6 @@ using Eventuous.Tests.SqlServer.Fixtures;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
 
 namespace Eventuous.Tests.SqlServer.Store;
 
@@ -147,6 +146,12 @@ public class SchemaCheckTests(SqlServerInstance server) {
         await Assert.That(denied!.DatabaseVersion).IsNull();
         await Assert.That(denied.Message).Contains("Grant SELECT on eventuous.SchemaVersions");
         await Assert.That(denied.InnerException).IsTypeOf<SqlException>();
+
+        // SQL Server reports a different error for a single column
+        await _database.Execute($"GRANT SELECT ON eventuous.SchemaVersions TO {user}; DENY SELECT ON eventuous.SchemaVersions ([Version]) TO {user};");
+        var deniedColumn = await Assert.That(() => Start(connectionString)).Throws<SchemaVersionException>();
+        await Assert.That(deniedColumn!.DatabaseVersion).IsNull();
+        await Assert.That((deniedColumn.InnerException as SqlException)!.Number).IsEqualTo(230);
     }
 
     [Test]
