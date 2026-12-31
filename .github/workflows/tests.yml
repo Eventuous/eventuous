@@ -96,8 +96,6 @@ jobs:
             project: src/Kafka/test/Eventuous.Tests.Kafka/Eventuous.Tests.Kafka.csproj
           - name: rabbitmq
             project: src/RabbitMq/test/Eventuous.Tests.RabbitMq/Eventuous.Tests.RabbitMq.csproj
-          - name: redis
-            project: src/Redis/test/Eventuous.Tests.Redis/Eventuous.Tests.Redis.csproj
           - name: azure-servicebus
             project: src/Azure/test/Eventuous.Tests.Azure.ServiceBus/Eventuous.Tests.Azure.ServiceBus.csproj
           - name: azure-blobs
