@@ -33,4 +33,19 @@ public class Schema(string schema = Schema.DefaultSchema) {
 
         await new SqliteSchemaMigrator(schema, _scripts, log).Migrate(connection, cancellationToken).NoContext();
     }
+
+    /// <summary>
+    /// Checks that the database has the schema version that the application needs, without running any scripts.
+    /// A newer version is accepted.
+    /// </summary>
+    /// <param name="connectionString">Connection string</param>
+    /// <param name="log">Logger</param>
+    /// <param name="cancellationToken">Cancellation token</param>
+    /// <exception cref="Sql.Base.SchemaVersionException">The database is older or has no version</exception>
+    [PublicAPI]
+    public async Task CheckVersion(string connectionString, ILogger<Schema>? log, CancellationToken cancellationToken) {
+        await using var connection = await ConnectionFactory.GetConnection(connectionString, cancellationToken).NoContext();
+
+        await new SqliteSchemaMigrator(schema, _scripts, log).CheckVersion(connection, cancellationToken).NoContext();
+    }
 }

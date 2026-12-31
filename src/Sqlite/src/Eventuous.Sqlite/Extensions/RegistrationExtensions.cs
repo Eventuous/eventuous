@@ -21,7 +21,8 @@ public static class ServiceCollectionExtensions {
         /// </summary>
         /// <param name="connectionString">Connection string</param>
         /// <param name="schema">Schema name</param>
-        /// <param name="initializeDatabase">Set to true if you want the schema to be created on startup</param>
+        /// <param name="initializeDatabase">Set to true if you want the schema to be created or upgraded on startup.
+        /// Otherwise the application fails to start when the database doesn't have the schema version it needs.</param>
         /// <returns></returns>
         public IServiceCollection AddEventuousSqlite(
                 string connectionString,

@@ -11,21 +11,33 @@ namespace Eventuous.Sql.Base.Migrations;
 /// Brings the schema of a store to the version of its scripts
 /// </summary>
 abstract class SchemaMigrator(string schema, SchemaScripts scripts, ILogger? log) {
+    protected ILogger? Log { get; } = log;
+
     /// <summary>
     /// Runs the missing migrations and all the routines in one transaction, which is committed when the call returns.
     /// It changes nothing if the database is newer than the scripts.
     /// </summary>
     public async Task Migrate(DbConnection connection, CancellationToken cancellationToken) {
-        log?.LogInformation("Creating schema {Schema}", schema);
+        Log?.LogInformation("Creating schema {Schema}", schema);
 
-        await using var transaction = await BeginTransaction(connection, cancellationToken).NoContext();
+        DbTransaction started;
+
+        try {
+            started = await BeginTransaction(connection, cancellationToken).NoContext();
+        } catch (Exception e) {
+            LogFailure(e, cancellationToken);
+
+            throw;
+        }
+
+        await using var transaction = started;
 
         try {
             await AcquireLock(connection, transaction, cancellationToken).NoContext();
             var version = await ReadVersion(connection, transaction, cancellationToken).NoContext();
 
             if (version > scripts.Version) {
-                log?.LogWarning(
+                Log?.LogWarning(
                     "Schema {Schema} has version {DatabaseVersion}, which is newer than version {Version} of this application. It won't be changed.",
                     schema,
                     version,
@@ -52,18 +64,18 @@ abstract class SchemaMigrator(string schema, SchemaScripts scripts, ILogger? log
 
             await transaction.CommitAsync(cancellationToken).NoContext();
         } catch (Exception e) {
-            log?.LogCritical(e, "Unable to initialize the database schema");
+            LogFailure(e, cancellationToken);
             await Rollback().NoContext();
 
             throw;
         }
 
-        log?.LogInformation("Database schema initialized");
+        Log?.LogInformation("Database schema initialized");
 
         return;
 
         async Task Execute(string name, string sql) {
-            log?.LogInformation("Executing {Script}", name);
+            Log?.LogInformation("Executing {Script}", name);
             await using var command = CreateCommand(connection, transaction, sql.Replace("__schema__", schema));
             await command.ExecuteNonQueryAsync(cancellationToken).NoContext();
         }
@@ -74,21 +86,87 @@ abstract class SchemaMigrator(string schema, SchemaScripts scripts, ILogger? log
                 await transaction.RollbackAsync(CancellationToken.None).NoContext();
             } catch (Exception e) {
                 // The database might have ended the transaction already. The caller needs the original error.
-                log?.LogError(e, "Unable to roll back the schema transaction");
+                Log?.LogError(e, "Unable to roll back the schema transaction");
             }
         }
     }
 
     /// <summary>
+    /// Checks that the database has at least the version of the scripts, without changing it
+    /// </summary>
+    /// <exception cref="SchemaVersionException">The database is older, has no version, or its version can't be read</exception>
+    public async Task CheckVersion(DbConnection connection, CancellationToken cancellationToken) {
+        int? version;
+
+        try {
+            version = await FindVersion(connection, null, cancellationToken).NoContext();
+        } catch (DbException e) when (IsPermissionDenied(e)) {
+            throw new SchemaVersionException(
+                $"Unable to read the version of database schema '{schema}'. Grant SELECT on {VersionTable} to the application's user.",
+                schema,
+                null,
+                scripts.Version,
+                e
+            );
+        }
+
+        if (version == null) throw Outdated("no version", 0, MissingVersionHint);
+        if (version < scripts.Version) throw Outdated($"version {version}", version.Value, "");
+
+        if (version > scripts.Version) {
+            Log?.LogWarning(
+                "Schema {Schema} has version {DatabaseVersion}, which is newer than version {Version} of this application",
+                schema,
+                version,
+                scripts.Version
+            );
+        }
+
+        return;
+
+        SchemaVersionException Outdated(string actual, int databaseVersion, string hint)
+            => new(
+                $"Database schema '{schema}' has {actual}, but the application needs version {scripts.Version}. "
+              + $"Run Schema.CreateSchema from a deployment step, or set InitializeDatabase to true.{hint}",
+                schema,
+                databaseVersion,
+                scripts.Version
+            );
+    }
+
+    /// <summary>
     /// Reads the schema version, which is zero without a version table or without rows in it
     /// </summary>
-    public async Task<int> ReadVersion(DbConnection connection, DbTransaction? transaction, CancellationToken cancellationToken) {
-        if (!await VersionTableExists(connection, transaction, cancellationToken).NoContext()) return 0;
+    public async Task<int> ReadVersion(DbConnection connection, DbTransaction? transaction, CancellationToken cancellationToken)
+        => await FindVersion(connection, transaction, cancellationToken).NoContext() ?? 0;
+
+    // Null without a version table
+    async Task<int?> FindVersion(DbConnection connection, DbTransaction? transaction, CancellationToken cancellationToken) {
+        if (!await VersionTableExists(connection, transaction, cancellationToken).NoContext()) return null;
 
         await using var command = CreateCommand(connection, transaction, $"SELECT COALESCE(MAX(Version), 0) FROM {VersionTable}");
 
         return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).NoContext(), CultureInfo.InvariantCulture);
     }
+
+    void LogFailure(Exception exception, CancellationToken cancellationToken) {
+        if (cancellationToken.IsCancellationRequested) {
+            Log?.LogInformation("Schema initialization was cancelled");
+        }
+        else {
+            Log?.LogCritical(exception, "Unable to initialize the database schema");
+        }
+    }
+
+    /// <summary>
+    /// Text added to the error about a database without a version. It starts with a space.
+    /// </summary>
+    protected virtual string MissingVersionHint => "";
+
+    /// <summary>
+    /// Tells if the database refused to read the version because of missing permissions
+    /// </summary>
+    protected abstract bool IsPermissionDenied(DbException exception);
 
     /// <summary>
     /// Name of the version table, with the schema or prefix

@@ -4,6 +4,7 @@ using Eventuous.Sut.Domain;
 using Eventuous.TestHelpers;
 using Eventuous.Tests.Persistence.Base.Fixtures;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging;
 
 namespace Eventuous.Tests.Sqlite.Store;
 
@@ -149,12 +150,15 @@ public sealed class SchemaMigrationTests : IDisposable {
         var token = cts.Token;
 
         // The wait blocks the thread, so it needs its own one for the time limit to work
-        var create = Task.Run(() => new Schema().CreateSchema(_connectionString, null, token), CancellationToken.None);
+        var log    = new LogCollector();
+        var create = Task.Run(() => new Schema().CreateSchema(_connectionString, log, token), CancellationToken.None);
 
         await Assert.That(() => create.WaitAsync(TimeSpan.FromSeconds(5))).Throws<OperationCanceledException>();
 
         await transaction.RollbackAsync();
         await Assert.That(await Query<long>("SELECT COUNT(*) FROM sqlite_master")).IsEqualTo(0);
+        await Assert.That(log.Messages(LogLevel.Critical)).IsEmpty();
+        await Assert.That(log.Messages(LogLevel.Information)).Contains("Schema initialization was cancelled");
     }
 
     [Test]
@@ -163,7 +167,8 @@ public sealed class SchemaMigrationTests : IDisposable {
         await using var connection  = await ConnectionFactory.GetConnection(_connectionString, CancellationToken.None);
         await using var transaction = connection.BeginTransaction();
 
-        var create = Task.Run(() => CreateSchema(new()));
+        var log    = new LogCollector();
+        var create = Task.Run(() => new Schema().CreateSchema(_connectionString, log, CancellationToken.None));
 
         // Longer than a single attempt to start the transaction
         await Task.Delay(TimeSpan.FromSeconds(2.5));
@@ -173,6 +178,19 @@ public sealed class SchemaMigrationTests : IDisposable {
         await create.WaitAsync(TimeSpan.FromSeconds(10));
 
         await Assert.That(await GetVersion()).IsEqualTo(1);
+        await Assert.That(log.Messages(LogLevel.Information).Count(x => x.Contains("Waiting for another instance"))).IsEqualTo(1);
+    }
+
+    [Test]
+    [Category("Store")]
+    public async Task ShouldLogFailureToStartTransaction() {
+        var log = new LogCollector();
+        // Starting a transaction fails, as the connection isn't open
+        await using var connection = new SqliteConnection(_connectionString);
+        var             migrator   = new SqliteSchemaMigrator(Schema.DefaultSchema, Loaded, log);
+
+        await Assert.That(() => migrator.Migrate(connection, CancellationToken.None)).Throws<InvalidOperationException>();
+        await Assert.That(log.Messages(LogLevel.Critical).Length).IsEqualTo(1);
     }
 
     [Test]
@@ -231,12 +249,16 @@ public sealed class SchemaMigrationTests : IDisposable {
 
     Task CreateSchema(Schema schema) => schema.CreateSchema(_connectionString, null, CancellationToken.None);
 
-    async Task CreateLegacyDatabase() {
+    internal static async Task<string> ReadLegacySchema() {
         var       assembly = typeof(SchemaMigrationTests).Assembly;
         var       resource = assembly.GetManifestResourceNames().Single(x => x.EndsWith("1_Schema.sql"));
         using var reader   = new StreamReader(assembly.GetManifestResourceStream(resource)!);
 
-        await Execute((await reader.ReadToEndAsync()).Replace("__schema__", Schema.DefaultSchema));
+        return await reader.ReadToEndAsync();
+    }
+
+    async Task CreateLegacyDatabase() {
+        await Execute((await ReadLegacySchema()).Replace("__schema__", Schema.DefaultSchema));
 
         await Execute(
             """

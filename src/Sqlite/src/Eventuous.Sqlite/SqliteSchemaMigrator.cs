@@ -16,12 +16,16 @@ sealed class SqliteSchemaMigrator(string schema, SchemaScripts scripts, ILogger?
 
     protected override string VersionTable { get; } = $"{schema}_schema_versions";
 
+    // SQLite has no permissions
+    protected override bool IsPermissionDenied(DbException exception) => false;
+
     /// <summary>
     /// Waits for the write lock as long as another instance holds it. SQLite blocks the thread and ignores the cancellation token
     /// while it waits, so the wait is split into short attempts.
     /// </summary>
     protected override async ValueTask<DbTransaction> BeginTransaction(DbConnection connection, CancellationToken cancellationToken) {
         var sqliteConnection = (SqliteConnection)connection;
+        var waiting          = false;
 
         while (true) {
             cancellationToken.ThrowIfCancellationRequested();
@@ -35,6 +39,8 @@ sealed class SqliteSchemaMigrator(string schema, SchemaScripts scripts, ILogger?
                 return transaction;
             } catch (SqliteException e) when (e.SqliteErrorCode == DatabaseIsLocked) {
                 // Another instance still holds the lock
+                if (!waiting) Log?.LogInformation("Waiting for another instance to finish");
+                waiting = true;
             }
         }
     }
