@@ -78,7 +78,7 @@ sealed class SchemaScripts {
         List<SchemaScript>    routines   = [];
 
         foreach (var (resource, sql) in resources) {
-            if (!resource.EndsWith(Extension, StringComparison.Ordinal)) continue;
+            if (!resource.EndsWith(Extension, StringComparison.OrdinalIgnoreCase)) continue;
 
             var path = resource[..^Extension.Length];
 
