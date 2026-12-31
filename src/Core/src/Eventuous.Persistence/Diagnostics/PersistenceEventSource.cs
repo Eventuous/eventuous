@@ -39,8 +39,8 @@ public class PersistenceEventSource : EventSource {
     }
 
     [NonEvent]
-    internal void SnapshotSkipped(Type stateType, StreamName streamName, long revision, Exception exception) {
-        if (IsEnabled(EventLevel.Warning, EventKeywords.All)) SnapshotSkipped(stateType.Name, streamName, revision.ToString(), exception.ToString());
+    internal void SnapshotSkipped(Type stateType, StreamName streamName, long revision, string reason) {
+        if (IsEnabled(EventLevel.Warning, EventKeywords.All)) SnapshotSkipped(stateType.Name, streamName.ToString(), revision.ToString(), reason);
     }
 
     [NonEvent]
@@ -60,8 +60,8 @@ public class PersistenceEventSource : EventSource {
     [Event(UnableToLoadStreamId, Message = "Unable to load stream {0}: {1}", Level = EventLevel.Warning)]
     void UnableToLoadStream(string stream, string exception) => WriteEvent(UnableToLoadStreamId, stream, exception);
 
-    [Event(SnapshotSkippedId, Message = "Skipped the snapshot of {0} in stream {1} at revision {2}, it cannot be converted: {3}", Level = EventLevel.Warning)]
-    void SnapshotSkipped(string state, string stream, string revision, string exception) => WriteEvent(SnapshotSkippedId, state, stream, revision, exception);
+    [Event(SnapshotSkippedId, Message = "Skipped a snapshot when loading {0} from stream {1}, revision {2}: {3}", Level = EventLevel.Warning)]
+    void SnapshotSkipped(string state, string stream, string revision, string reason) => WriteEvent(SnapshotSkippedId, state, stream, revision, reason);
 
     [Event(UnableToCreateSnapshotId, Message = "Unable to create a snapshot of {0} for stream {1}, only the events are stored: {2}", Level = EventLevel.Error)]
     void UnableToCreateSnapshot(string state, string stream, string exception) => WriteEvent(UnableToCreateSnapshotId, state, stream, exception);

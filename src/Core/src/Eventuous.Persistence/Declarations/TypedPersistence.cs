@@ -221,7 +221,13 @@ static class TypedPersistence {
     /// it has an old contract that isn't converted, or the conversion fails. The load then goes on to older events.
     /// </summary>
     static object? RestoreSnapshot(StreamEvent streamEvent, StreamName stream, StateProfile profile) {
-        if (profile.Snapshot is not { } rule || streamEvent.Payload is not { } payload) return null;
+        if (profile.Snapshot is not { } rule) return null;
+
+        if (streamEvent.Payload is not { } payload) {
+            Log.SnapshotSkipped(profile.StateType, stream, streamEvent.Revision, "it could not be deserialized, check that its type is registered");
+
+            return null;
+        }
 
         var storedType = payload.GetType();
         // Without a rule to read it, the payload is the domain event, unless the map writes that one as another contract
@@ -232,7 +238,7 @@ static class TypedPersistence {
         try {
             return profile.Events.ToDomain(payload);
         } catch (EventMappingException e) {
-            Log.SnapshotSkipped(profile.StateType, stream, streamEvent.Revision, e);
+            Log.SnapshotSkipped(profile.StateType, stream, streamEvent.Revision, $"it cannot be converted: {e}");
 
             return null;
         }

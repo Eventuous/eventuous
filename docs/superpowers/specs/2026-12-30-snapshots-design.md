@@ -181,7 +181,9 @@ Creating the catalog fails with `PersistenceConfigurationException` if
 * an `OrAfter` type is the snapshot type;
 * the same type is used for both `ReplayFrom` and `Snapshot`;
 * two states in one store share a snapshot type or its stored contract;
-* another event map in the same store uses the stored contract of a snapshot for a different type;
+* another event map in the same store uses the stored contract of a snapshot for a different type, or stores another event as
+  the snapshot type;
+* an `OrAfter` type is used for the snapshot of any state in the same store;
 * a state handles or replays from the snapshot of another state in the same store;
 * a state has two snapshots, `n` is less than 1, or `.InSameStream()` is missing.
 

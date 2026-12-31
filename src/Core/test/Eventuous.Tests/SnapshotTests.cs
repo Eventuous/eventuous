@@ -306,8 +306,9 @@ public class SnapshotTests {
 
         await Assert.That(state.State.Balance).IsEqualTo(new Money(28));
         await Assert.That(state.StreamVersion).IsEqualTo(new ExpectedStreamVersion(5));
-        await Assert.That(log.Messages.Count).IsEqualTo(1);
-        await Assert.That(log.Messages[0]).Contains("Negative");
+        await Assert.That(log.Messages.Count).IsEqualTo(2);
+        await Assert.That(log.Messages[0]).Contains("deserialized");
+        await Assert.That(log.Messages[1]).Contains("Negative");
     }
 
     [Test]

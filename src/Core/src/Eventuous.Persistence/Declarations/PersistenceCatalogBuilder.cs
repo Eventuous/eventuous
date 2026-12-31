@@ -261,6 +261,27 @@ public sealed class LogicalStoreBuilder {
                   + $"but another event map in {DisplayName} reads it as {domainType.FullName}"
                 );
             }
+
+            foreach (var map in _maps) {
+                // Reading old business events stored as this type is fine, but new ones would be rejected
+                if (map.GetDomainType(snapshot.EventType) is not { } domainType
+                 || domainType == snapshot.EventType
+                 || map.GetStoredType(domainType) != snapshot.EventType) continue;
+
+                throw new PersistenceConfigurationException(
+                    $"{snapshot.EventType.FullName} is the snapshot of {profile.StateType.FullName}, "
+                  + $"but another event map in {DisplayName} stores {domainType.FullName} as this type"
+                );
+            }
+        }
+
+        foreach (var profile in profiles) {
+            if (profile.Snapshot?.OrAfter.FirstOrDefault(owners.ContainsKey) is not { } eventType) continue;
+
+            throw new PersistenceConfigurationException(
+                $"{profile.StateType.FullName} cannot have a snapshot after {eventType.FullName}, "
+              + $"because this type is used for a snapshot of {owners[eventType].FullName} in {DisplayName}"
+            );
         }
 
         // It covers replay points as well, since a state must handle them

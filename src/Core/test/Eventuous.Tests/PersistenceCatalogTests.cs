@@ -379,6 +379,18 @@ public class PersistenceCatalogTests {
             ),
             _ => { }
         );
+        // Another event is stored as the domain type of the snapshot
+        await AssertPairRejected<FraudDetectionState>(
+            EventMap.Create(m => m.Map<Total, BalanceBroughtForward>("total", e => new(new(e.Value)), e => new(e.Balance.Value))
+                .Map<Deposited, DepositV2>("account.deposited.v2", e => new(e.Amount.Value), e => new(new(e.Amount)))
+            ),
+            _ => { }
+        );
+        // Its own snapshot is due after it, so it would never be
+        await AssertPairRejected<TotalState>(
+            EventMap.Create(m => m.Map<Total>("total").Map<BalanceBroughtForward, BalanceV1>("account.balance.v1", e => new(e.Balance.Value), e => new(new(e.Amount)))),
+            state => state.Snapshot<Total>(_ => new(0)).Every(1).OrAfter<BalanceBroughtForward>().InSameStream()
+        );
     }
 
     [Test]
