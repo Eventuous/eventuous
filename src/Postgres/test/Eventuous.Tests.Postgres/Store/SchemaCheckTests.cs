@@ -1,5 +1,8 @@
 using Eventuous.Postgresql;
 using Eventuous.Sql.Base;
+using Eventuous.Sut.Domain;
+using Eventuous.TestHelpers;
+using Eventuous.Tests.Persistence.Base.Fixtures;
 using Eventuous.Tests.Postgres.Fixtures;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -151,6 +154,42 @@ public class SchemaCheckTests(PostgresServer server) {
 
     [Test]
     [Category("Store")]
+    public async Task ShouldUseConnectionStringWithoutRegisteredDataSource() {
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        var             options  = new PostgresStoreOptions { ConnectionString = _database.ConnectionString, InitializeDatabase = true };
+
+        await new SchemaInitializer(options, provider, _log).StartAsync(CancellationToken.None);
+
+        await Assert.That(await _database.GetVersion()).IsEqualTo(2);
+    }
+
+    /// <summary>
+    /// The data source of the store has to know the types that the migration created
+    /// </summary>
+    [Test]
+    [Category("Store")]
+    public async Task ShouldAppendAfterHostCreatesSchema() {
+        var typeMapper = new TypeMapper();
+        typeMapper.RegisterKnownEventTypes(typeof(BookingEvents.BookingImported).Assembly);
+
+        using var host = BuildHost(
+            true,
+            ServiceLifetime.Singleton,
+            services => services.AddSingleton<IEventSerializer>(new DefaultEventSerializer(TestPrimitives.DefaultOptions, typeMapper))
+        );
+        await host.StartAsync();
+
+        var store  = host.Services.GetRequiredService<PostgresStore>();
+        var stream = Helpers.GetStreamName();
+        await store.AppendEvents(stream, ExpectedStreamVersion.NoStream, [new(Guid.NewGuid(), Helpers.CreateEvent(), new())], CancellationToken.None);
+
+        var events = await store.ReadEvents(stream, StreamReadPosition.Start, 10, true, CancellationToken.None);
+        await Assert.That(events.Length).IsEqualTo(1);
+        await host.StopAsync();
+    }
+
+    [Test]
+    [Category("Store")]
     public async Task ShouldStopHostWithoutVersion() {
         using var host = BuildHost(false, ServiceLifetime.Singleton);
 
@@ -160,7 +199,7 @@ public class SchemaCheckTests(PostgresServer server) {
     /// <summary>
     /// Only the registered data source has the right password
     /// </summary>
-    IHost BuildHost(bool initializeDatabase, ServiceLifetime dataSourceLifetime) {
+    IHost BuildHost(bool initializeDatabase, ServiceLifetime dataSourceLifetime, Action<IServiceCollection>? configure = null) {
         var connectionString = new NpgsqlConnectionStringBuilder(_database.ConnectionString);
         var password         = connectionString.Password;
         connectionString.Password = "wrong";
@@ -168,6 +207,7 @@ public class SchemaCheckTests(PostgresServer server) {
         return new HostBuilder()
             .ConfigureServices(services => {
                     services.AddSingleton<ILoggerFactory>(_log);
+                    configure?.Invoke(services);
 
                     services.AddEventuousPostgres(
                         connectionString.ConnectionString,

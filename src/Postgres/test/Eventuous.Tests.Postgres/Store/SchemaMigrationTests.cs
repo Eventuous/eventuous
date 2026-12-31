@@ -12,7 +12,7 @@ namespace Eventuous.Tests.Postgres.Store;
 
 [ClassDataSource<PostgresServer>(Shared = SharedType.PerClass)]
 public class SchemaMigrationTests(PostgresServer server) {
-    const string ScriptsHash = "0F19B67E9A159CD24A32149572F7B9F6A530F0617C5B9DBDCCE2D732016DFB30";
+    const string ScriptsHash = "564CB162966D655FD49796015455BA2647A4C74EB8CED1790D1943773E31DD0C";
 
     static readonly SchemaScripts Loaded = SchemaScripts.Load(typeof(Schema).Assembly);
 
@@ -96,6 +96,51 @@ public class SchemaMigrationTests(PostgresServer server) {
         var             plan    = (string)(await explain.ExecuteScalarAsync())!;
 
         await Assert.That(plan.Contains("uq_messages_stream_id_and_stream_position") || plan.Contains("uq_stream_id_and_message_id")).IsTrue().Because(plan);
+    }
+
+    /// <summary>
+    /// The upgrade must not hold a lock on the messages table while it waits for a stronger one, as that would be a deadlock
+    /// with a transaction that has read messages and then adds some.
+    /// </summary>
+    [Test]
+    [Category("Store")]
+    public async Task ShouldUpgradeWhileMessagesAreInUse() {
+        await _database.CreateLegacySchema();
+
+        await using var connection  = await _database.DataSource.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await using var read        = new NpgsqlCommand("select count(*) from eventuous.messages", connection, transaction);
+        await read.ExecuteScalarAsync();
+
+        var create = _database.CreateSchema(new());
+        await WaitUntilBlocked(create);
+
+        await using var write = new NpgsqlCommand(
+            """
+            insert into eventuous.streams (stream_name, version) values ('concurrent', 0);
+            insert into eventuous.messages (message_id, message_type, stream_id, stream_position, json_data, created)
+            select gen_random_uuid(), 'V1.Concurrent', stream_id, 0, '{}', now() from eventuous.streams where stream_name = 'concurrent';
+            """,
+            connection,
+            transaction
+        );
+        await write.ExecuteNonQueryAsync();
+        await transaction.CommitAsync();
+        await create.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Assert.That(await _database.GetVersion()).IsEqualTo(2);
+        await Assert.That((await GetMessages()).Length).IsEqualTo(3);
+    }
+
+    [Test]
+    [Category("Store")]
+    public async Task ShouldCreateSchemaWithSingleConnection() {
+        var connectionString = new NpgsqlConnectionStringBuilder(_database.ConnectionString) { MaxPoolSize = 1, Timeout = 2 }.ConnectionString;
+        await using var dataSource = NpgsqlDataSource.Create(connectionString);
+
+        await new Schema().CreateSchema(dataSource, null);
+
+        await Assert.That(await _database.GetVersion()).IsEqualTo(2);
     }
 
     [Test]
@@ -270,6 +315,19 @@ public class SchemaMigrationTests(PostgresServer server) {
         await command.ExecuteNonQueryAsync();
 
         return transaction;
+    }
+
+    async Task WaitUntilBlocked(Task migration) {
+        const string sql = "select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'";
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+
+        while (await _database.Query<long>(sql) == 0) {
+            if (migration.IsCompleted) await migration;
+            if (migration.IsCompleted || DateTime.UtcNow > deadline) throw new InvalidOperationException("The migration didn't wait for the open transaction");
+
+            await Task.Delay(20);
+        }
     }
 
     Task<VersionRow[]> GetVersions()

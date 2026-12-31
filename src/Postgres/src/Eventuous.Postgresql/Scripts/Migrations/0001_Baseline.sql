@@ -23,7 +23,14 @@ create table if not exists __schema__.messages (
     constraint ck_stream_position_gte_zero check (stream_position >= 0)
 );
 
-create index if not exists events_stream_idx on __schema__.messages (stream_id);
+-- "create index if not exists" locks the table even when the index exists. The next migration needs a stronger lock,
+-- so an upgrade would deadlock with a transaction that has read messages and then adds some.
+do $$
+begin
+    if to_regclass('__schema__.events_stream_idx') is null then
+        create index if not exists events_stream_idx on __schema__.messages (stream_id);
+    end if;
+end $$;
 
 create table if not exists __schema__.checkpoints (
     id varchar primary key, 

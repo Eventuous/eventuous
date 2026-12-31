@@ -38,9 +38,11 @@ public class Schema(string schema = Schema.DefaultSchema) {
     internal Schema(string schema, SchemaScripts scripts) : this(schema) => _scripts = scripts;
 
     public async Task CreateSchema(NpgsqlDataSource dataSource, ILogger<Schema>? log, CancellationToken cancellationToken = default) {
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).NoContext();
+        // Loading the types needs a connection too, and the pool might only allow one
+        await using (var connection = await dataSource.OpenConnectionAsync(cancellationToken).NoContext()) {
+            await new PostgresSchemaMigrator(schema, _scripts, log).Migrate(connection, cancellationToken).NoContext();
+        }
 
-        await new PostgresSchemaMigrator(schema, _scripts, log).Migrate(connection, cancellationToken).NoContext();
         await dataSource.ReloadTypesAsync(cancellationToken).NoContext();
     }
 
