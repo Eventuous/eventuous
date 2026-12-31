@@ -43,7 +43,8 @@ Scripts/
 ```
 
 * `0001_Baseline.sql` is the current `1_Schema.sql`, including all its upgrade checks, plus the version table. It can be
-  rerun safely, so it handles both a new database and any older one. **It never changes after 1.0.**
+  rerun safely, so it handles both a new database and any older one. **It never changes after it's merged to `dev`**,
+  because preview packages are published from there.
 * Routines are the current procedure and function scripts. SQLite has none.
 * Migrations are ordered by their parsed number, not by name.
 * Each store has its own version numbers.
@@ -52,7 +53,10 @@ Scripts/
 records the version. Without this, the startup check can't detect an old procedure. A test compares the scripts with a
 stored hash for the current version, and fails when a script changes without a new version.
 
-PostgreSQL can't replace a function whose return type changes, so its migration must drop the function first.
+PostgreSQL can't replace a function whose return type changes, so the function must be dropped first. If its arguments
+change, the old function stays beside the new one, and calls can become ambiguous. Drop the old signature in the routine
+script, as `AppendEvents.sql` does for the function from before 0.16. That also repairs a database where an old instance
+ran its scripts again.
 
 ## Version table
 
@@ -66,7 +70,8 @@ the row is missing after it runs a script.
 
 An application's login may only have permissions on specific objects, so the baseline grants `SELECT` on this table to
 `public`. It only contains version numbers and dates. SQL Server's `db_ddladmin` can create the table but not grant
-permissions on it, so the script grants only if it can.
+permissions on it, so the script grants only if it can. The login that runs the scripts also needs `SELECT` and `INSERT`
+on the table, which `db_ddladmin` doesn't include. A member of `db_owner` is the simplest choice.
 
 ## Running migrations
 
@@ -153,8 +158,3 @@ SQL Server tests are excluded on macOS, so CI must run them.
 
 * `eventuous-docs`: an "Upgrading to 1.0" page, which also covers the SQL Server change in #678.
 * `samples/postgres`: no change expected, but both applications must start with an existing database.
-
-## To check during implementation
-
-* Whether `db_ddladmin` can create the version table, and that the conditional grant works for it.
-* That SQLite takes the write lock at the start of the transaction, with several processes.
