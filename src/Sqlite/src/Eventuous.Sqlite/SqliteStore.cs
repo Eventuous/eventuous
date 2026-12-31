@@ -299,6 +299,7 @@ public class SqliteStore : SqlEventStoreBase<SqliteConnection, SqliteTransaction
 
         var currentVersion = version ?? ExpectedStreamVersion.NoStream.Value;
         if (IsWrongVersion(expectedVersion, currentVersion)) throw new OptimisticConcurrencyException(stream, WrongVersion(expectedVersion, currentVersion));
+        if (version != null) ArgumentOutOfRangeException.ThrowIfGreaterThan(truncatePosition.Value, currentVersion + 1, nameof(truncatePosition));
 
         await using var cmd = GetTruncateCommand(connection, stream, expectedVersion, truncatePosition);
         cmd.Transaction = transaction;

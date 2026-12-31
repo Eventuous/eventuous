@@ -18,13 +18,10 @@ public interface IEventStore : IEventReader, IEventWriter {
 
     /// <summary>
     /// Truncate a stream by removing all the events before a given position. The event at that position is kept.
-    /// A position after the last event removes every event, but the stream still exists and keeps its version.
+    /// The position right after the last event removes every event, but the stream still exists and keeps its version.
+    /// A higher position is rejected.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// To remove every event, use the position right after the last event. With a higher position, KurrentDB also hides events
-    /// appended later, until the stream reaches that position. In other stores, repeating the call removes such events.
-    /// </para>
     /// <para>
     /// State loaded from a truncated stream only includes the remaining events. When there are none, appending events with the
     /// version of the loaded state fails with a version conflict. Subscriptions miss the removed events they haven't processed yet.
@@ -40,6 +37,7 @@ public interface IEventStore : IEventReader, IEventWriter {
     /// <param name="expectedVersion">Expected stream version (could be Any)</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns></returns>
+    /// <exception cref="ArgumentOutOfRangeException">The position is higher than the last version + 1 of an existing stream</exception>
     Task TruncateStream(StreamName stream, StreamTruncatePosition truncatePosition, ExpectedStreamVersion expectedVersion, CancellationToken cancellationToken = default);
 
     /// <summary>

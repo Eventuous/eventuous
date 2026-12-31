@@ -33,6 +33,13 @@ BEGIN
         ;THROW 50000, @customMessage, 1;
     END;
 
+    IF @position > @current_version + 1
+    BEGIN
+        DECLARE @positionMessage NVARCHAR(4000);
+        SELECT @positionMessage = FORMATMESSAGE(N'InvalidTruncatePosition %i, current version %i', @position, @current_version);
+        ;THROW 50003, @positionMessage, 1;
+    END;
+
     DELETE m
     FROM __schema__.Messages m
     WHERE m.StreamId = @stream_id

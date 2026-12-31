@@ -60,6 +60,9 @@ public class PostgresStore : SqlEventStoreBase<NpgsqlConnection, NpgsqlTransacti
             .Add("_from_position", NpgsqlDbType.Integer, (int)Math.Min(start.Value, int.MaxValue))
             .Add("_count", NpgsqlDbType.Integer, count);
 
+    protected override bool IsInvalidTruncatePosition(Exception exception)
+        => exception is PostgresException e && e.MessageText.StartsWith("InvalidTruncatePosition");
+
     protected override bool IsStreamNotFound(Exception exception)
         => exception is PostgresException e && e.MessageText.StartsWith("StreamNotFound");
 

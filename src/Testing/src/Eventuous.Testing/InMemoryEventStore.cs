@@ -132,6 +132,7 @@ class InMemoryStream(StreamName name) {
 
     public void Truncate(ExpectedStreamVersion version, StreamTruncatePosition position) {
         CheckVersion(version);
+        if (Version >= 0) ArgumentOutOfRangeException.ThrowIfGreaterThan(position.Value, (long)Version + 1, nameof(position));
         _events.RemoveAll(x => x.Position < position.Value);
     }
 }
