@@ -106,6 +106,9 @@ public sealed class LogicalStoreBuilder {
     readonly Dictionary<Type, DeclaredState>     _states  = new();
     readonly HashSet<EventMap>                   _maps    = [];
 
+    // States that were already declared. The catalog doesn't get them, but their own rules are still checked.
+    readonly List<DeclaredState> _rejectedStates = [];
+
     internal LogicalStoreBuilder(PersistenceCatalogBuilder catalog, string? key) {
         _catalog = catalog;
         Key      = key;
@@ -197,8 +200,10 @@ public sealed class LogicalStoreBuilder {
 
         var state = new DeclaredState(new(stateType, idType, [], null, [], events), new(), new TState().GetRegisteredEventTypes());
 
-        // The rules of the second declaration are still checked
-        if (!_states.TryAdd(stateType, state)) _catalog.Issues.Add($"{stateType.FullName} is already declared in {DisplayName}");
+        if (!_states.TryAdd(stateType, state)) {
+            _catalog.Issues.Add($"{stateType.FullName} is already declared in {DisplayName}");
+            _rejectedStates.Add(state);
+        }
 
         return new(_catalog, state.Rules, state.HandledEventTypes);
     }
@@ -218,31 +223,41 @@ public sealed class LogicalStoreBuilder {
     }
 
     internal StoreEntry Build(ITypeMapper typeMapper, PersistenceIssues issues) {
-        // Rules that use such an event have the same cause
-        var unknown = new HashSet<(Type State, Type Event)>();
-
-        foreach (var (profile, _, handledEventTypes) in _states.Values) {
-            foreach (var eventType in handledEventTypes) {
-                if (GetHandlerIssue(profile, eventType, typeMapper) is not { } issue) continue;
-
-                issues.Add(issue);
-                unknown.Add((profile.StateType, eventType));
-            }
-        }
+        foreach (var state in _states.Values.Concat(_rejectedStates)) CheckState(state, typeMapper, issues);
 
         StateProfile[] profiles = [
             .. _states.Values.Select(x => x.Profile with {
                     ReplayFrom = x.Rules.ReplayFrom.ToFrozenSet(),
-                    Snapshot = x.Rules.Snapshot?.Build(x.Profile.StateType, issues),
+                    Snapshot = x.Rules.Snapshot?.Build(),
                 }
             ),
         ];
 
-        foreach (var profile in profiles) {
-            if (profile.Snapshot is not { } snapshot) continue;
+        var reservedTypes = GetReservedTypes(profiles, issues);
+
+        return new(Key, _streams.Values, profiles.Select(x => x with { ReservedTypes = reservedTypes }));
+    }
+
+    /// <summary>
+    /// Finds issues of one declaration, regardless of the other ones in the store
+    /// </summary>
+    static void CheckState(DeclaredState state, ITypeMapper typeMapper, PersistenceIssues issues) {
+        var (profile, rules, handledEventTypes) = state;
+        // Rules that use such an event have the same cause
+        var unknown = new HashSet<Type>();
+
+        foreach (var eventType in handledEventTypes) {
+            if (GetHandlerIssue(profile, eventType, typeMapper) is not { } issue) continue;
+
+            issues.Add(issue);
+            unknown.Add(eventType);
+        }
+
+        foreach (var snapshot in rules.AllSnapshots) {
+            snapshot.Check(profile.StateType, issues);
 
             foreach (var eventType in snapshot.OrAfter.Prepend(snapshot.EventType)) {
-                if (CanWrite(profile, eventType, typeMapper) || unknown.Contains((profile.StateType, eventType))) continue;
+                if (CanWrite(profile, eventType, typeMapper) || unknown.Contains(eventType)) continue;
 
                 issues.Add(
                     $"{profile.StateType.FullName} uses {eventType.FullName} in the rules of its snapshot, but this event cannot be stored. "
@@ -250,10 +265,6 @@ public sealed class LogicalStoreBuilder {
                 );
             }
         }
-
-        var reservedTypes = GetReservedTypes(profiles, issues);
-
-        return new(Key, _streams.Values, profiles.Select(x => x with { ReservedTypes = reservedTypes }));
     }
 
     /// <summary>
@@ -266,15 +277,13 @@ public sealed class LogicalStoreBuilder {
         foreach (var profile in profiles) {
             if (profile.Snapshot is not { } snapshot) continue;
 
-            var shared = false;
+            // States with the same snapshot type usually share the contract too
+            var reported = new HashSet<StateProfile>();
 
             foreach (var type in new[] { snapshot.EventType, GetStoredType(profile, snapshot) }.Distinct()) {
                 if (!owners.TryGetValue(type, out var users)) owners.Add(type, users = []);
 
-                // States with the same snapshot type usually share the contract too
-                if (users.Count > 0 && !shared) {
-                    shared = true;
-
+                if (users.Count > 0 && reported.Add(users[0])) {
                     issues.Add(
                         $"{profile.StateType.FullName} and {users[0].StateType.FullName} use {type.FullName} for a snapshot in {DisplayName}. "
                       + "Each state needs its own snapshot type and stored contract"

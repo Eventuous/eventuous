@@ -470,6 +470,52 @@ public class PersistenceCatalogTests {
     }
 
     [Test]
+    public async Task ShouldCheckRejectedDeclarations() {
+        var secondState = await AssertRejected(
+            c => c.Store().State<AccountState>(Map).State<AccountState>(Map, state => Snapshot(state).OrAfter<Total>())
+        );
+        await AssertIssues(secondState, "already declared", "Every", "InSameStream", nameof(Total));
+
+        var secondSnapshot = await AssertRejected(
+            c => c.Store().State<AccountState>(
+                Map,
+                state => {
+                    AddSnapshot(state);
+                    state.Snapshot<PeriodOpened>(_ => new(0)).OrAfter<Total>();
+                }
+            )
+        );
+        await AssertIssues(secondSnapshot, "already has", "Every", "InSameStream", nameof(Total));
+    }
+
+    [Test]
+    public async Task ShouldReportConflictsWithSeveralStates() {
+        // The last state shares the domain type with the first one, and the contract with the second one
+        var exception = await AssertRejected(
+            c => c.Store()
+                .State<AccountState>(Map, AddSnapshot)
+                .State<TotalState>(
+                    EventMap.Create(m => m.Map<Total, TotalReset>("total", _ => new(), _ => new(0))),
+                    state => state.Snapshot<Total>(_ => new(0)).Every(1).InSameStream()
+                )
+                .State<OtherAccountState>(
+                    EventMap.Create(m => m.Map<BalanceBroughtForward, TotalReset>("total", _ => new(), _ => new(new(0)))),
+                    state => state.Snapshot<BalanceBroughtForward>(_ => new(new(0))).Every(1).InSameStream()
+                )
+        );
+        await AssertIssues(
+            exception,
+            $"{typeof(OtherAccountState).FullName} and {typeof(AccountState).FullName} use",
+            $"{typeof(OtherAccountState).FullName} and {typeof(TotalState).FullName} use"
+        );
+    }
+
+    static async Task AssertIssues(PersistenceConfigurationException exception, params string[] expected) {
+        foreach (var part in expected) await Assert.That(exception.Issues.Count(x => x.Contains(part))).IsEqualTo(1).Because(part);
+        await Assert.That(exception.Issues.Count).IsEqualTo(expected.Length);
+    }
+
+    [Test]
     public async Task ShouldRejectSnapshotRulesAfterCatalogIsCreated() {
         StateBuilder<AccountState>?    state    = null;
         SnapshotBuilder<AccountState>? snapshot = null;

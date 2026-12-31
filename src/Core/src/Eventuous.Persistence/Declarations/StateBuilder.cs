@@ -84,6 +84,7 @@ public sealed class StateBuilder<TState> where TState : State<TState>, new() {
             _catalog.Issues.Add(
                 $"{typeof(TState).FullName} cannot have the snapshot {typeof(TEvent).FullName}, because it already has {other.EventType.FullName}"
             );
+            _rules.RejectedSnapshots.Add(snapshot);
         }
         else {
             _rules.Snapshot = snapshot;

@@ -85,6 +85,11 @@ public sealed class SnapshotBuilder<TState> where TState : State<TState>, new() 
 sealed class StateRules {
     public HashSet<Type>        ReplayFrom { get; } = [];
     public SnapshotDeclaration? Snapshot   { get; set; }
+
+    // A state can have only one, but the others are still checked
+    public List<SnapshotDeclaration> RejectedSnapshots { get; } = [];
+
+    public IEnumerable<SnapshotDeclaration> AllSnapshots => Snapshot == null ? [] : RejectedSnapshots.Prepend(Snapshot);
 }
 
 sealed class SnapshotDeclaration(Type eventType, Func<object, object?> create) {
@@ -93,12 +98,15 @@ sealed class SnapshotDeclaration(Type eventType, Func<object, object?> create) {
     public int?          Every        { get; set; }
     public bool          HasPlacement { get; set; }
 
-    public SnapshotRule Build(Type stateType, PersistenceIssues issues) {
+    public void Check(Type stateType, PersistenceIssues issues) {
         if (Every == null) AddIncomplete("Every(n)");
         if (!HasPlacement) AddIncomplete("InSameStream()");
 
-        return new(EventType, Every ?? 1, OrAfter.ToFrozenSet(), create);
+        return;
 
         void AddIncomplete(string missing) => issues.Add($"The snapshot {EventType.FullName} of {stateType.FullName} is incomplete, add {missing}");
     }
+
+    // Without a number, the declaration is rejected
+    public SnapshotRule Build() => new(EventType, Every ?? 1, OrAfter.ToFrozenSet(), create);
 }
