@@ -3,6 +3,7 @@
 
 using Eventuous.Subscriptions;
 using Eventuous.Subscriptions.Diagnostics;
+using Eventuous.Subscriptions.Filters;
 using Eventuous.Subscriptions.SingleActive;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
@@ -237,6 +238,43 @@ public class SingleActiveHostedServiceTests {
     }
 
     [Test]
+    [Timeout(5_000)]
+    public async Task Local_renewal_deadline_does_not_release_into_an_incomplete_drain(CancellationToken ct) {
+        var time  = new FakeTimeProvider();
+        var store = new PendingRenewLeaseProvider(time, TestLeaseDuration - TimeSpan.FromMilliseconds(200));
+        await using var sub = new PendingDrainSubscription();
+        var group = new SingleActiveGroup("test");
+
+        group.AddResolver(_ => sub);
+
+        using var sp = BuildProvider(store);
+        var service = new SingleActiveHostedService(group, sp, time);
+
+        await service.StartAsync(ct);
+
+        try {
+            await WaitFor(() => store.RenewStarted.Task.IsCompleted, "the backend renewal should be pending");
+            store.AcquireSucceeds = false;
+
+            await WaitFor(() => sub.DrainStarted.Task.IsCompleted, "the local deadline should stop the group", timeoutMs: 2_000);
+            await Task.Delay(100, ct);
+
+            store.BackendRenewed.ShouldBeTrue("the backend update succeeded while its response remained pending");
+            store.RenewalResponseCompleted.ShouldBeFalse("the renewal response is still in flight");
+            sub.DrainCompleted.Task.IsCompleted.ShouldBeFalse("the transport drain is still pending");
+            store.ReleaseCalls.ShouldBe(0, "a local renewal deadline is not confirmed loss and must not release into an incomplete drain");
+
+            sub.AllowDrain.TrySetResult();
+            await WaitFor(() => store.ReleaseCalls == 1, "a clean drain after a local timeout must release the lease");
+        } finally {
+            store.AcquireSucceeds = false;
+            store.CompleteRenewal();
+            sub.AllowDrain.TrySetResult();
+            await service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Test]
     public async Task Lease_is_renewed_while_a_subscription_is_still_connecting() {
         var group = new SingleActiveGroup("test");
         var sub   = new GatedSubscription("sub1");
@@ -395,7 +433,7 @@ public class SingleActiveHostedServiceTests {
 
     [Test]
     [Timeout(10_000)]
-    public async Task Lease_lost_mid_drain_cuts_the_wait_short() {
+    public async Task Lease_lost_mid_drain_cuts_the_wait_short(CancellationToken ct) {
         var group = new SingleActiveGroup("test");
         var store = new LosingLeaseProvider();
         var sub   = new UnsubscribeProbeSubscription("sub1") {
@@ -410,10 +448,10 @@ public class SingleActiveHostedServiceTests {
         using var sp = BuildProvider(store);
         var service = CreateService(group, sp);
 
-        await service.StartAsync(CancellationToken.None);
+        await service.StartAsync(ct);
         await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
 
-        await service.StopAsync(CancellationToken.None);
+        await service.StopAsync(ct);
 
         sub.SawCancellation.ShouldBeTrue("a lease lost mid-drain cuts the wait short instead of hanging on the drain");
         store.ReleaseCalls.ShouldBe(0, "a lease lost mid-drain is left to lapse, not released into an incomplete drain");
@@ -604,6 +642,74 @@ public class SingleActiveHostedServiceTests {
         keyed.AcquireCalls.ShouldBeGreaterThanOrEqualTo(1);
 
         await service.StopAsync(CancellationToken.None);
+    }
+
+    sealed class PendingRenewLeaseProvider(FakeTimeProvider timeProvider, TimeSpan acquisitionElapsed) : ILeaseProvider {
+        readonly TaskCompletionSource<Lease?> _renewal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Lease? _lease;
+
+        public TaskCompletionSource RenewStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool AcquireSucceeds = true;
+        public bool BackendRenewed { get; private set; }
+        public bool RenewalResponseCompleted => _renewal.Task.IsCompleted;
+        public int  ReleaseCalls;
+
+        public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken) {
+            if (!AcquireSucceeds) return new((Lease?)null);
+
+            timeProvider.Advance(acquisitionElapsed);
+            _lease = new Lease(leaseId, "token");
+
+            return new(_lease);
+        }
+
+        public ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken) {
+            // The backend update succeeds, but its response remains in flight and ignores cancellation.
+            BackendRenewed = true;
+            RenewStarted.TrySetResult();
+
+            return new(_renewal.Task);
+        }
+
+        public ValueTask Release(Lease lease, CancellationToken cancellationToken) {
+            ReleaseCalls++;
+            return default;
+        }
+
+        public void CompleteRenewal() => _renewal.TrySetResult(_lease);
+    }
+
+    record PendingDrainOptions : SubscriptionOptions;
+
+    // Uses the real EventSubscription supervisor. Its disconnect callback represents a checkpoint flush
+    // that can remain pending while the group decides whether the lease may be released.
+    sealed class PendingDrainSubscription() : EventSubscription<PendingDrainOptions>(
+        new() { SubscriptionId = "sub1", TeardownTimeout = TimeSpan.FromSeconds(5) },
+        new ConsumePipe(),
+        null,
+        null
+    ) {
+        public TaskCompletionSource DrainStarted   { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource AllowDrain     { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource DrainCompleted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override ValueTask Connect(SubscriptionRun run) {
+            run.OnDisconnect(async _ => {
+                DrainStarted.TrySetResult();
+                await AllowDrain.Task;
+                DrainCompleted.TrySetResult();
+            });
+
+            return default;
+        }
+    }
+
+    sealed class FakeTimeProvider : TimeProvider {
+        long _timestamp;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _timestamp;
+        public void Advance(TimeSpan delay) => _timestamp += delay.Ticks;
     }
 
     class FakeSubscription(string id) : IMessageSubscription {

@@ -164,8 +164,8 @@ public class SingleActiveHostedService : IHostedService {
         // flipped IsRunning yet and would false-positive.
         readonly ConcurrentBag<IMessageSubscription> _started = [];
 
-        Task _startup = Task.CompletedTask;
-        bool _leaseLost;
+        Task      _startup = Task.CompletedTask;
+        GroupEnd? _groupEnd;
 
         async Task<ActiveEnd> HoldAndClassify() {
             GroupEnd end;
@@ -176,10 +176,17 @@ public class SingleActiveHostedService : IHostedService {
                 end = GroupEnd.SubscriptionStopped;
             }
 
+            _groupEnd = end;
+
             switch (end) {
                 case GroupEnd.LeaseLost:
-                    _leaseLost = true;
                     host._log?.LogWarning("Lost lease {Group}, stopping subscriptions", host._group.GroupName);
+                    return ActiveEnd.LeaseLost;
+
+                case GroupEnd.LeaseDeadlineExpired:
+                    host._log?.LogWarning(
+                        "Lease {Group} renewal deadline expired without confirmed loss; stopping subscriptions", host._group.GroupName
+                    );
                     return ActiveEnd.LeaseLost;
 
                 case GroupEnd.SubscriptionStopped:
@@ -247,18 +254,19 @@ public class SingleActiveHostedService : IHostedService {
         GroupEnd ClassifyLeaseEnd() {
             // A provider exception is not confirmed loss; preserve it for Run's circuit-breaker path.
             heldLease.ThrowIfRenewalFailed();
-            return GroupEnd.LeaseLost;
+            return heldLease.LeaseLossConfirmed ? GroupEnd.LeaseLost : GroupEnd.LeaseDeadlineExpired;
         }
 
         async Task<bool> StopAndDecideRelease() {
-            if (_leaseLost) {
+            if (_groupEnd == GroupEnd.LeaseLost) {
                 await StopSubscriptions(new CancellationToken(true)).NoContext();
 
                 host._log?.LogWarning("Lost lease {Group}; transport teardown may still be in progress", host._group.GroupName);
                 return true;
             }
 
-            var end = await Drain().NoContext();
+            var end = await Drain(_groupEnd == GroupEnd.LeaseDeadlineExpired).NoContext();
+
             ReportDrainEnd(end);
             return end == DrainEnd.Drained;
         }
@@ -295,28 +303,33 @@ public class SingleActiveHostedService : IHostedService {
             if (releaseLease) await heldLease.ReleaseAsync().NoContext();
         }
 
-        enum GroupEnd { LeaseLost, SubscriptionStopped }
+        enum GroupEnd { LeaseLost, LeaseDeadlineExpired, SubscriptionStopped }
 
-        async Task<DrainEnd> WaitForDrain(Task draining, CancellationTokenSource timeoutCts, CancellationToken waitToken) {
+        async Task<DrainEnd> WaitForDrain(
+            Task draining, CancellationTokenSource timeoutCts, CancellationToken waitToken, bool localRenewalTimeout
+        ) {
             try {
                 await draining.WaitAsync(waitToken).NoContext();
-                return heldLease.StopRequired ? DrainEnd.LeaseLost : DrainEnd.Drained;
+                return heldLease.StopRequired && !localRenewalTimeout ? DrainEnd.LeaseLost : DrainEnd.Drained;
             } catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested) {
                 return DrainEnd.TimedOut;
-            } catch (OperationCanceledException) when (heldLease.StopRequired) {
+            } catch (OperationCanceledException) when (heldLease.StopRequired && !localRenewalTimeout) {
                 return DrainEnd.LeaseLost;
             }
         }
 
-        // HeldLease keeps renewing while the drain runs. The wait ends on drain completion, StopTimeout,
-        // or lease loss; anything but a clean drain cancels the transport's own teardown token.
-        async Task<DrainEnd> Drain() {
+        // HeldLease keeps renewing while an ordinary drain runs. A local renewal deadline has already stopped
+        // renewal, so it must not cancel the drain wait; StopTimeout bounds that wait and only a clean drain
+        // permits release. Confirmed loss and provider faults retain the existing StopToken interruption.
+        async Task<DrainEnd> Drain(bool localRenewalTimeout) {
             using var drainCts   = new CancellationTokenSource();
             using var timeoutCts = new CancellationTokenSource(intervals.StopTimeout);
-            using var waitCts    = CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, heldLease.StopToken);
+            using var waitCts    = CancellationTokenSource.CreateLinkedTokenSource(
+                timeoutCts.Token, localRenewalTimeout ? CancellationToken.None : heldLease.StopToken
+            );
 
             var draining = StopSubscriptions(drainCts.Token);
-            var end      = await WaitForDrain(draining, timeoutCts, waitCts.Token).NoContext();
+            var end      = await WaitForDrain(draining, timeoutCts, waitCts.Token, localRenewalTimeout).NoContext();
 
             if (end != DrainEnd.Drained) drainCts.Cancel();
 

@@ -110,6 +110,8 @@ public sealed class HeldLease : IAsyncDisposable {
     /// <summary>Gets whether background renewal ended because the provider threw an exception.</summary>
     public bool RenewalFaulted => RenewalError is not null;
 
+    internal bool LeaseLossConfirmed { get; private set; }
+
     internal Exception? RenewalError { get; private set; }
 
     internal void ThrowIfRenewalFailed() {
@@ -172,9 +174,14 @@ public sealed class HeldLease : IAsyncDisposable {
             var renewedLease = await renewalRequest.WaitAsync(renewalBudgetCts.Token).NoContext();
             ct.ThrowIfCancellationRequested();
 
-            return renewedLease is not null &&
-                   !renewalBudgetCts.IsCancellationRequested &&
-                   TryExtend(renewedLease, renewalStartedAt);
+            if (renewalBudgetCts.IsCancellationRequested || IsExpired) return false;
+
+            if (renewedLease is null) {
+                LeaseLossConfirmed = true;
+                return false;
+            }
+
+            return TryExtend(renewedLease, renewalStartedAt);
         } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
             throw;
         } catch (OperationCanceledException) when (renewalBudgetCts.IsCancellationRequested || IsExpired) {
