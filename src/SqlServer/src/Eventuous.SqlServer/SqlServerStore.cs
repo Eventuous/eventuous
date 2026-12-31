@@ -12,7 +12,12 @@ namespace Eventuous.SqlServer;
 public record SqlServerStoreOptions {
     public string? ConnectionString   { get; init; }
     public string  Schema             { get; init; } = SqlServer.Schema.DefaultSchema;
-    public bool    InitializeDatabase { get; init; }
+
+    /// <summary>
+    /// Set to true to create or upgrade the database schema on startup. Default is false. When off, the application fails
+    /// to start if the database doesn't have the schema version it needs.
+    /// </summary>
+    public bool InitializeDatabase { get; init; }
 }
 
 public class SqlServerStore : SqlEventStoreBase<SqlConnection, SqlTransaction> {

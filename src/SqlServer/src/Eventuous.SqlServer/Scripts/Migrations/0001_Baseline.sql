@@ -130,7 +130,7 @@ IF TYPE_ID('__schema__.OrderedStreamMessage') IS NULL
         ));
     END
 
--- This is only a placeholder to hold the permissions, 2_AppendOrderedEvents.sql replaces it
+-- This is only a placeholder to hold the permissions, Routines/AppendOrderedEvents.sql replaces it
 IF OBJECT_ID('__schema__.append_ordered_events', 'P') IS NULL
     BEGIN
         EXEC (N'CREATE PROCEDURE __schema__.append_ordered_events AS THROW 50003, N''Run all the Eventuous schema scripts to create this procedure'', 1;');
@@ -158,5 +158,23 @@ IF @permissions <> N'' AND EXISTS (
     EXEC (@permissions) AS USER = 'dbo';
 ELSE
     EXEC (@permissions);
+
+IF OBJECT_ID('__schema__.SchemaVersions', 'U') IS NULL
+    BEGIN
+        CREATE TABLE __schema__.SchemaVersions
+        (
+            [Version] INT           NOT NULL,
+            [Name]    NVARCHAR(200) NOT NULL,
+            Applied   DATETIME2(7)  NOT NULL CONSTRAINT DF_SchemaVersions_Applied DEFAULT (SYSUTCDATETIME()),
+            CONSTRAINT PK_SchemaVersions PRIMARY KEY CLUSTERED ([Version])
+        );
+
+        -- db_ddladmin can create the table but can't grant permissions on it
+        IF HAS_PERMS_BY_NAME('__schema__.SchemaVersions', 'OBJECT', 'CONTROL') = 1
+            GRANT SELECT ON __schema__.SchemaVersions TO public;
+    END
+
+IF NOT EXISTS (SELECT 1 FROM __schema__.SchemaVersions WHERE [Version] = 1)
+    INSERT INTO __schema__.SchemaVersions ([Version], [Name]) VALUES (1, N'Baseline');
 
 COMMIT TRANSACTION;
