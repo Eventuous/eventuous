@@ -52,29 +52,32 @@ public class HeldLeaseTests {
         await WaitFor(() => store.RenewCalls >= 3, "several renewals should complete");
 
         time.Elapsed.ShouldBeGreaterThan(TestLeaseDuration);
-        held.LeaseLostToken.IsCancellationRequested.ShouldBeFalse("successful renewals must extend the ownership budget");
+        held.StopRequired.ShouldBeFalse("successful renewals must extend the ownership budget");
+        held.RenewalFaulted.ShouldBeFalse("successful renewals are not provider failures");
     }
 
     [Test]
     [Timeout(5_000)]
-    public async Task Null_renewal_cancels_the_lease_lost_token(CancellationToken ct) {
+    public async Task Null_renewal_requires_the_holder_to_stop(CancellationToken ct) {
         var store = new TestLeaseProvider { RenewSucceeds = false };
 
         await using var held = await AcquireLease(store, ct: ct);
 
-        await WaitFor(() => held.LeaseLostToken.IsCancellationRequested, "a null renewal must report lease loss");
+        await WaitFor(() => held.StopRequired, "a null renewal must require the holder to stop");
         held.RenewalError.ShouldBeNull("a null renewal is confirmed loss, not a provider exception");
+        held.RenewalFaulted.ShouldBeFalse("a null renewal is confirmed loss, not a provider exception");
     }
 
     [Test]
     [Timeout(5_000)]
-    public async Task Renewal_exception_is_recorded_and_cancels_the_lease_lost_token(CancellationToken ct) {
+    public async Task Renewal_exception_is_recorded_and_requires_the_holder_to_stop(CancellationToken ct) {
         var error = new InvalidOperationException("renew failed");
         var store = new TestLeaseProvider { RenewException = error };
 
         await using var held = await AcquireLease(store, ct: ct);
 
-        await WaitFor(() => held.LeaseLostToken.IsCancellationRequested, "a renewal exception must stop the renewal loop");
+        await WaitFor(() => held.StopRequired, "a renewal exception must stop the renewal loop");
+        held.RenewalFaulted.ShouldBeTrue("a provider exception is a renewal fault");
         held.RenewalError.ShouldBeSameAs(error);
     }
 
@@ -88,13 +91,14 @@ public class HeldLeaseTests {
 
         try {
             await WaitFor(() => store.RenewStarted.Task.IsCompleted, "the first renewal should be pending");
-            await WaitFor(() => held.LeaseLostToken.IsCancellationRequested, "the lease budget must bound the pending renewal", timeoutMs: 2_000);
+            await WaitFor(() => held.StopRequired, "the lease budget must bound the pending renewal", timeoutMs: 2_000);
 
             store.CompleteRenewal();
             await Task.Delay(100);
 
-            held.LeaseLostToken.IsCancellationRequested.ShouldBeTrue("a late renewal must not reverse lease loss");
+            held.StopRequired.ShouldBeTrue("a late renewal must not reverse lease loss");
             held.RenewalError.ShouldBeNull("a local deadline is not a provider exception");
+            held.RenewalFaulted.ShouldBeFalse("a local deadline is not a provider exception");
         } finally {
             store.CompleteRenewal();
         }

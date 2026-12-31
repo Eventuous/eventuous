@@ -124,7 +124,7 @@ public class SingleActiveHostedService : IHostedService {
         }
 
         await using (heldLease.NoContext()) {
-            if (heldLease.LeaseLostToken.IsCancellationRequested) return ClassifyAcquisitionEnd(heldLease);
+            if (heldLease.StopRequired) return ClassifyAcquisitionEnd(heldLease);
 
             using var activePhase = new ActivePhase(this, heldLease, intervals, ct);
             return await activePhase.Run().NoContext();
@@ -132,7 +132,7 @@ public class SingleActiveHostedService : IHostedService {
     }
 
     ActiveEnd ClassifyAcquisitionEnd(HeldLease heldLease) {
-        if (heldLease.RenewalError is not null) return ActiveEnd.CircuitBreakerOpen;
+        if (heldLease.RenewalFaulted) return ActiveEnd.CircuitBreakerOpen;
 
         _log?.LogWarning("Lease {Group} expired before activation", _group.GroupName);
         return ActiveEnd.Retry;
@@ -214,7 +214,7 @@ public class SingleActiveHostedService : IHostedService {
         // HeldLease renews from acquisition so a slow connect cannot expire the lease mid-startup.
         // Poll subscription state on the previous renewal cadence and observe lease loss through its token.
         async Task<GroupEnd> HoldGroup() {
-            using var holdCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, heldLease.LeaseLostToken);
+            using var holdCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, heldLease.StopToken);
 
             try {
                 while (!_startup.IsCompleted) {
@@ -224,13 +224,13 @@ public class SingleActiveHostedService : IHostedService {
                 // Surface failed startup rather than holding the lease with nothing running.
                 await _startup.NoContext();
 
-                if (heldLease.LeaseLostToken.IsCancellationRequested) return ClassifyLeaseEnd();
+                if (heldLease.StopRequired) return ClassifyLeaseEnd();
 
                 while (true) {
                     if (await PollSubscriptions(_subscriptions, holdCts.Token).NoContext() is { } end) return end;
                 }
             } catch (OperationCanceledException) when (
-                !cancellationToken.IsCancellationRequested && heldLease.LeaseLostToken.IsCancellationRequested
+                !cancellationToken.IsCancellationRequested && heldLease.StopRequired
             ) {
                 return ClassifyLeaseEnd();
             }
@@ -238,7 +238,7 @@ public class SingleActiveHostedService : IHostedService {
 
         async Task<GroupEnd?> PollSubscriptions(IEnumerable<IMessageSubscription> subscriptions, CancellationToken ct) {
             if (subscriptions.Any(s => !s.IsRunning)) return GroupEnd.SubscriptionStopped;
-            if (heldLease.LeaseLostToken.IsCancellationRequested) return ClassifyLeaseEnd();
+            if (heldLease.StopRequired) return ClassifyLeaseEnd();
 
             await Task.Delay(intervals.RenewInterval, ct).NoContext();
             return null;
@@ -300,10 +300,10 @@ public class SingleActiveHostedService : IHostedService {
         async Task<DrainEnd> WaitForDrain(Task draining, CancellationTokenSource timeoutCts, CancellationToken waitToken) {
             try {
                 await draining.WaitAsync(waitToken).NoContext();
-                return heldLease.LeaseLostToken.IsCancellationRequested ? DrainEnd.LeaseLost : DrainEnd.Drained;
+                return heldLease.StopRequired ? DrainEnd.LeaseLost : DrainEnd.Drained;
             } catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested) {
                 return DrainEnd.TimedOut;
-            } catch (OperationCanceledException) when (heldLease.LeaseLostToken.IsCancellationRequested) {
+            } catch (OperationCanceledException) when (heldLease.StopRequired) {
                 return DrainEnd.LeaseLost;
             }
         }
@@ -313,7 +313,7 @@ public class SingleActiveHostedService : IHostedService {
         async Task<DrainEnd> Drain() {
             using var drainCts   = new CancellationTokenSource();
             using var timeoutCts = new CancellationTokenSource(intervals.StopTimeout);
-            using var waitCts    = CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, heldLease.LeaseLostToken);
+            using var waitCts    = CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, heldLease.StopToken);
 
             var draining = StopSubscriptions(drainCts.Token);
             var end      = await WaitForDrain(draining, timeoutCts, waitCts.Token).NoContext();

@@ -7,9 +7,10 @@ using Microsoft.Extensions.Logging;
 namespace Eventuous.Subscriptions.SingleActive;
 
 /// <summary>
-/// Owns one acquired lease and renews it in the background. <see cref="LeaseLostToken"/> is cancelled
-/// when the lease is lost or renewal fails. Disposal stops renewal without releasing the lease, so an
-/// incomplete operation can leave the lease to lapse; call <see cref="ReleaseAsync"/> when the lease should be released.
+/// Owns one acquired lease and renews it in the background. <see cref="StopToken"/> is cancelled
+/// when the holder must stop because renewal ended abnormally. Disposal stops renewal without releasing
+/// the lease, so an incomplete operation can leave the lease to lapse; call <see cref="ReleaseAsync"/>
+/// when the lease should be released.
 /// </summary>
 [PublicAPI]
 public sealed class HeldLease : IAsyncDisposable {
@@ -54,7 +55,7 @@ public sealed class HeldLease : IAsyncDisposable {
         _timeProvider       = timeProvider;
         _log                = log;
 
-        LeaseLostToken = _leaseLostCts.Token;
+        StopToken = _leaseLostCts.Token;
 
         if (IsExpired) {
             _leaseLostCts.Cancel();
@@ -97,10 +98,17 @@ public sealed class HeldLease : IAsyncDisposable {
     }
 
     /// <summary>
-    /// A token that is cancelled when renewal fails or the lease budget expires.
-    /// Registration is valid until <see cref="DisposeAsync"/> completes.
+    /// A token that is cancelled when the holder must stop because renewal ended abnormally, including
+    /// confirmed lease loss, local lease-budget expiry, and renewal exceptions. Registration is valid
+    /// until <see cref="DisposeAsync"/> completes.
     /// </summary>
-    public CancellationToken LeaseLostToken { get; }
+    public CancellationToken StopToken { get; }
+
+    /// <summary>Gets whether the holder must stop because renewal ended abnormally.</summary>
+    public bool StopRequired => StopToken.IsCancellationRequested;
+
+    /// <summary>Gets whether background renewal ended because the provider threw an exception.</summary>
+    public bool RenewalFaulted => RenewalError is not null;
 
     internal Exception? RenewalError { get; private set; }
 
