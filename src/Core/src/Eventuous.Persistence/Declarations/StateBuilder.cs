@@ -10,12 +10,12 @@ namespace Eventuous;
 [PublicAPI]
 public sealed class StateBuilder<TState> where TState : State<TState>, new() {
     readonly PersistenceCatalogBuilder _catalog;
-    readonly HashSet<Type>             _replayFrom;
+    readonly StateRules                _rules;
     readonly ICollection<Type>         _handledEventTypes;
 
-    internal StateBuilder(PersistenceCatalogBuilder catalog, HashSet<Type> replayFrom, ICollection<Type> handledEventTypes) {
+    internal StateBuilder(PersistenceCatalogBuilder catalog, StateRules rules, ICollection<Type> handledEventTypes) {
         _catalog           = catalog;
-        _replayFrom        = replayFrom;
+        _rules             = rules;
         _handledEventTypes = handledEventTypes;
     }
 
@@ -29,18 +29,89 @@ public sealed class StateBuilder<TState> where TState : State<TState>, new() {
     /// Events before the replay point are not converted, but stores can still deserialize some of them, so keep their stored types registered.
     /// </remarks>
     /// <typeparam name="TEvent">Domain event type, the state must handle it</typeparam>
-    /// <exception cref="PersistenceConfigurationException">Thrown if the state doesn't handle the event, or if the catalog is already created</exception>
+    /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created</exception>
     public StateBuilder<TState> ReplayFrom<TEvent>() where TEvent : class {
         _catalog.EnsureNotFrozen();
 
-        if (!_handledEventTypes.Contains(typeof(TEvent))) {
-            throw new PersistenceConfigurationException(
-                $"{typeof(TState).FullName} cannot be replayed from {typeof(TEvent).FullName}, because it doesn't handle this event. Add On<{typeof(TEvent).Name}>() to the state"
-            );
-        }
+        CheckHandler(typeof(TEvent));
+        if (_rules.Snapshot?.EventType == typeof(TEvent)) AddUsedTwice(typeof(TEvent));
 
-        _replayFrom.Add(typeof(TEvent));
+        _rules.ReplayFrom.Add(typeof(TEvent));
 
         return this;
     }
+
+    /// <summary>
+    /// Declares an event that is created from the state and stored with the events, so that the next load doesn't need the older ones.
+    /// A state can have one snapshot. Finish the declaration with <see cref="SnapshotBuilder{TState}.Every"/> and
+    /// <see cref="SnapshotBuilder{TState}.InSameStream"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>After a load from a snapshot, the older events aren't there. Domain logic must use the state to find out what happened before,
+    /// so the snapshot must include everything that the state needs for it.</para>
+    /// <para>Snapshots don't replace the history. Without the older events, a snapshot cannot be changed, and other states and projections
+    /// of the stream can be wrong.</para>
+    /// <para>To change what a snapshot contains or means, map it to a new stored contract, and keep the old one registered. Old snapshots
+    /// are then skipped, or converted if the event map has a rule to read them.</para>
+    /// <para>A state with an identity must be used by ID, for example, with <c>GetId</c> in a command service. If its stream is addressed
+    /// by name, the state has no ID, so the error is logged and no snapshot is stored.</para>
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// services.AddPersistence().Stream&lt;AccountId&gt;("Account", map, stream => stream
+    ///     .For&lt;AccountState&gt;(state => state
+    ///         .ReplayFrom&lt;PeriodOpened&gt;()
+    ///         .Snapshot&lt;BalanceBroughtForward&gt;(s => new(s.Balance))
+    ///         .Every(100)
+    ///         .OrAfter&lt;DayClosed&gt;()
+    ///         .InSameStream()
+    ///     )
+    /// );
+    /// </code>
+    /// </example>
+    /// <param name="create">Function that creates the snapshot from the final state. If it fails, the error is logged and the events are stored without a snapshot.</param>
+    /// <typeparam name="TEvent">Domain type of the snapshot. The state must handle it, and it cannot be used for business events.</typeparam>
+    /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created</exception>
+    public SnapshotBuilder<TState> Snapshot<TEvent>(Func<TState, TEvent> create) where TEvent : class {
+        ArgumentNullException.ThrowIfNull(create);
+        _catalog.EnsureNotFrozen();
+        CheckHandler(typeof(TEvent));
+        if (_rules.ReplayFrom.Contains(typeof(TEvent))) AddUsedTwice(typeof(TEvent));
+
+        var snapshot = new SnapshotDeclaration(typeof(TEvent), state => Create((TState)state));
+
+        if (_rules.Snapshot is { } other) {
+            _catalog.Issues.Add(
+                $"{typeof(TState).FullName} cannot have the snapshot {typeof(TEvent).FullName}, because it already has {other.EventType.FullName}"
+            );
+            _rules.RejectedSnapshots.Add(snapshot);
+        }
+        else {
+            _rules.Snapshot = snapshot;
+        }
+
+        return new(_catalog, this, snapshot);
+
+        // A snapshot with an empty ID could make the stream impossible to load
+        TEvent Create(TState state)
+            => state.HasRequiredId
+                ? create(state)
+                : throw new InvalidOperationException(
+                    $"{typeof(TState).FullName} has no ID, because the stream is addressed by name. Load and store the state by ID, or use a state without an identity"
+                );
+    }
+
+    void CheckHandler(Type eventType) {
+        if (_handledEventTypes.Contains(eventType)) return;
+
+        _catalog.Issues.Add(
+            $"{typeof(TState).FullName} cannot be replayed from {eventType.FullName}, because it doesn't handle this event. Add On<{eventType.Name}>() to the state"
+        );
+    }
+
+    void AddUsedTwice(Type eventType)
+        => _catalog.Issues.Add(
+            $"{typeof(TState).FullName} uses {eventType.FullName} for both {nameof(ReplayFrom)} and {nameof(Snapshot)}. "
+          + "A snapshot is generated, so it cannot be a business event too"
+        );
 }

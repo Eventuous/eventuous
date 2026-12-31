@@ -16,6 +16,8 @@ public class StateStore(IEventReader eventReader, IEventSerializer? serializer =
 
         // Folds events as they arrive, so the whole stream is never kept in memory
         await foreach (var streamEvent in _eventReader.ReadStreamToEnd(target.Stream, StreamReadPosition.Start, cancellationToken: cancellationToken).NoContext(cancellationToken)) {
+            if (SnapshotMark.IsSnapshot(streamEvent)) continue;
+
             // Without a state profile, events that could not be deserialized have no payload, and this function always skipped them
             if (TypedPersistence.GetPayload(streamEvent, target) is { } evt) state = state.When(evt);
         }

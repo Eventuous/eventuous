@@ -33,7 +33,8 @@ public class Booking : Aggregate<BookingState> {
         if (!previousState.IsFullyPaid() && currentState.IsFullyPaid()) Apply(new BookingFullyPaid(paidAt));
     }
 
-    public bool HasPaymentRecord(string paymentId) => Current.OfType<BookingPaymentRegistered>().Any(x => x.PaymentId == paymentId);
+    // Uses the state, because the loaded events can start from a snapshot
+    public bool HasPaymentRecord(string paymentId) => State.HasPayment(paymentId);
 
     public void Execute() => Apply(new Executed());
 }

@@ -13,6 +13,10 @@ public static class AggregatePersistenceExtensions {
         /// <summary>
         /// Store aggregate changes to the event store
         /// </summary>
+        /// <remarks>
+        /// If the state is declared with a snapshot, and one is due, it's stored in the same append. The position and the next expected version
+        /// in the result are then those of the snapshot.
+        /// </remarks>
         /// <param name="streamName">Stream name for the aggregate</param>
         /// <param name="aggregate">Aggregate instance</param>
         /// <param name="amendEvent">Optional: function to add extra information to the event before it gets stored.
@@ -24,7 +28,8 @@ public static class AggregatePersistenceExtensions {
         /// <exception cref="OptimisticConcurrencyException{T, TState}">Gets thrown if the expected stream version mismatches with the given original stream version</exception>
         /// <exception cref="PersistenceConfigurationException">Thrown if the declarations of the store cannot be used for the state or the stream, nothing is written</exception>
         /// <exception cref="EventMappingException">Thrown if an event of a declared state cannot be converted to its stored contract, nothing is written</exception>
-        /// <exception cref="InvalidOperationException">Thrown if <paramref name="amendEvent"/> changed the payload of an event of a declared state, nothing is written</exception>
+        /// <exception cref="InvalidOperationException">Thrown if <paramref name="amendEvent"/> changed the payload of an event of a declared state,
+        /// or if an event has a type used for snapshots in the same store, nothing is written</exception>
         public async Task<AppendEventsResult> StoreAggregate<TAggregate, TState>(
                 StreamName        streamName,
                 TAggregate        aggregate,
@@ -47,6 +52,10 @@ public static class AggregatePersistenceExtensions {
         /// <summary>
         /// Store aggregate changes to the event store
         /// </summary>
+        /// <remarks>
+        /// If the state is declared with a snapshot, and one is due, it's stored in the same append. The position and the next expected version
+        /// in the result are then those of the snapshot.
+        /// </remarks>
         /// <param name="aggregate">Aggregate instance</param>
         /// <param name="id">Aggregate identity</param>
         /// <param name="streamNameMap">Optional: stream name map</param>
@@ -61,7 +70,7 @@ public static class AggregatePersistenceExtensions {
         /// <exception cref="PersistenceConfigurationException">Thrown if the declarations of the store cannot be used for the state or the stream, nothing is written</exception>
         /// <exception cref="EventMappingException">Thrown if an event of a declared state cannot be converted to its stored contract, nothing is written</exception>
         /// <exception cref="InvalidOperationException">Thrown if the given ID is not the ID of the aggregate state, or if <paramref name="amendEvent"/> changed the payload of an event of a declared state,
-        /// nothing is written</exception>
+        /// or if an event has a type used for snapshots in the same store, nothing is written</exception>
         public Task<AppendEventsResult> StoreAggregate<TAggregate, TState, TId>(
                 TAggregate        aggregate,
                 TId               id,
@@ -83,6 +92,10 @@ public static class AggregatePersistenceExtensions {
         /// <summary>
         /// Store aggregate changes to the event store
         /// </summary>
+        /// <remarks>
+        /// If the state is declared with a snapshot, and one is due, it's stored in the same append. The position and the next expected version
+        /// in the result are then those of the snapshot.
+        /// </remarks>
         /// <param name="aggregate">Aggregate instance</param>
         /// <param name="streamNameMap">Optional: stream name map</param>
         /// <param name="amendEvent">Optional: function to add extra information to the event before it gets stored.
@@ -95,7 +108,8 @@ public static class AggregatePersistenceExtensions {
         /// <exception cref="OptimisticConcurrencyException{T, TState}">Gets thrown if the expected stream version mismatches with the given original stream version</exception>
         /// <exception cref="PersistenceConfigurationException">Thrown if the declarations of the store cannot be used for the state or the stream, nothing is written</exception>
         /// <exception cref="EventMappingException">Thrown if an event of a declared state cannot be converted to its stored contract, nothing is written</exception>
-        /// <exception cref="InvalidOperationException">Thrown if <paramref name="amendEvent"/> changed the payload of an event of a declared state, nothing is written</exception>
+        /// <exception cref="InvalidOperationException">Thrown if <paramref name="amendEvent"/> changed the payload of an event of a declared state,
+        /// or if an event has a type used for snapshots in the same store, nothing is written</exception>
         public Task<AppendEventsResult> StoreAggregate<TAggregate, TState, TId>(
                 TAggregate        aggregate,
                 StreamNameMap?    streamNameMap     = null,
@@ -119,6 +133,7 @@ public static class AggregatePersistenceExtensions {
         /// <remarks>
         /// If the state is declared with replay points, reading stops at the newest one. <see cref="Aggregate{T}.Original"/> events then start with that event,
         /// so use the state to find out what happened earlier, or <c>LoadFullHistory</c> to get all the events.
+        /// Generated snapshots that the state isn't loaded from are skipped, but they count for the version.
         /// </remarks>
         /// <param name="streamName">Name of the aggregate stream</param>
         /// <param name="failIfNotFound">Either fail if the stream is not found, default is false</param>
@@ -149,6 +164,7 @@ public static class AggregatePersistenceExtensions {
         /// <remarks>
         /// If the state is declared with replay points, reading stops at the newest one. <see cref="Aggregate{T}.Original"/> events then start with that event,
         /// so use the state to find out what happened earlier, or <c>LoadFullHistory</c> to get all the events.
+        /// Generated snapshots that the state isn't loaded from are skipped, but they count for the version.
         /// </remarks>
         /// <param name="aggregateId">Aggregate identity</param>
         /// <param name="streamNameMap">Optional: stream name map. Default instance is used when argument isn't provided.</param>
@@ -206,6 +222,7 @@ public static class AggregatePersistenceExtensions {
                 new(aggregate.OriginalVersion),
                 aggregate.Changes,
                 events,
+                aggregate.GetSnapshotSource(target),
                 cancellationToken
             )
             .NoContext();
@@ -216,6 +233,12 @@ public static class AggregatePersistenceExtensions {
             return amendEvent?.Invoke(streamEvent) ?? streamEvent;
         }
     }
+
+    /// <summary>
+    /// Gets the state to create a snapshot from, or null if the state can be something else than the result of applying all the events.
+    /// </summary>
+    internal static SnapshotSource? GetSnapshotSource<TState>(this Aggregate<TState> aggregate, PersistenceTarget target) where TState : State<TState>, new()
+        => aggregate.StateMatchesChanges ? new(aggregate.Origin as LoadOrigin ?? LoadOrigin.New(target), aggregate.State) : null;
 
     internal static async Task<TAggregate> Load<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TAggregate, TState>(
             this IEventReader         eventReader,
@@ -228,9 +251,9 @@ public static class AggregatePersistenceExtensions {
         var aggregate = (factoryRegistry ?? AggregateFactoryRegistry.Instance).CreateInstance<TAggregate, TState>();
 
         try {
-            var (version, _, events) = await TypedPersistence.Load(eventReader, target, failIfNotFound, cancellationToken).NoContext();
-            if (events.Length == 0) return aggregate;
-            aggregate.Load(version.Value, events);
+            var (version, _, sinceReplayPoint, events) = await TypedPersistence.Load(eventReader, target, failIfNotFound, cancellationToken).NoContext();
+            if (version == ExpectedStreamVersion.NoStream) return aggregate;
+            aggregate.Restore(version.Value, events, new LoadOrigin(target, version, sinceReplayPoint));
         } catch (StreamNotFound) when (!failIfNotFound) {
             return aggregate;
         } catch (Exception e) {

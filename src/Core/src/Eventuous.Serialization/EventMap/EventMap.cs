@@ -101,6 +101,11 @@ public sealed class EventMap {
     internal Type? GetDomainType(Type storedType) => _readers.TryGetValue(storedType, out var reader) ? reader.DomainType : null;
 
     /// <summary>
+    /// Gets the contract that a domain event type is stored as, or null if the map has no rule to write it.
+    /// </summary>
+    internal Type? GetStoredType(Type domainType) => _writers.TryGetValue(domainType, out var writer) ? writer.StoredType : null;
+
+    /// <summary>
     /// Registers the names of stored contracts. A <see cref="TypeMapper"/> gets the types added,
     /// any other mapper is only checked to know them already.
     /// The operation isn't atomic: types added before a conflict is found stay registered.
@@ -129,15 +134,28 @@ public sealed class EventMap {
     /// Registers either the contracts that have a name in the map, or the ones that get it elsewhere. Another map can be the one
     /// that names them, so with several maps, the named contracts of all the maps go first.
     /// </summary>
-    internal void RegisterTypes(ITypeMapper typeMapper, bool named) {
+    /// <param name="typeMapper">Type mapper</param>
+    /// <param name="named">True for the contracts that have a name in the map</param>
+    /// <param name="onConflict">Gets the reason why a contract can't be registered, then the others still are. Without it, the first conflict is thrown.</param>
+    internal void RegisterTypes(ITypeMapper typeMapper, bool named, Action<ArgumentException>? onConflict = null) {
         // Each stored type has exactly one reader
         foreach (var (storedType, reader) in _readers.Where(x => x.Value.Name != null == named)) {
+            try {
+                Register(storedType, reader.Name);
+            } catch (ArgumentException e) when (onConflict != null) {
+                onConflict(e);
+            }
+        }
+
+        return;
+
+        void Register(Type storedType, string? name) {
             if (typeMapper is TypeMapper mapper) {
                 // Without a name, an existing registration wins over the attribute
-                if (reader.Name != null || !mapper.TryGetTypeName(storedType, out _)) mapper.AddType(storedType, reader.Name);
+                if (name != null || !mapper.TryGetTypeName(storedType, out _)) mapper.AddType(storedType, name);
             }
             else {
-                Verify(typeMapper, storedType, reader.Name);
+                Verify(typeMapper, storedType, name);
             }
         }
     }

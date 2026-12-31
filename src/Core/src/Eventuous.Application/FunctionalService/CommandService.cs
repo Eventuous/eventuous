@@ -135,6 +135,7 @@ public abstract class CommandService<TState>(IEventReader reader, IEventWriter w
                     final.ExpectedVersion,
                     result,
                     events,
+                    new(loadedState.Origin ?? LoadOrigin.New(target), newState),
                     cancellationToken
                 )
                 .NoContext();

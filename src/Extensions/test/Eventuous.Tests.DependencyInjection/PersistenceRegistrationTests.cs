@@ -537,6 +537,36 @@ public class PersistenceRegistrationTests {
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AllIssuesAreReportedAtOnce(bool serializerFails) {
+        var serializerMapper = new TypeMapper();
+        serializerMapper.AddType<DepositV2>("deposit");
+        var streamNameMap = new StreamNameMap();
+        streamNameMap.Register<AccountId>(id => new($"Legacy-{id.Value}"));
+
+        var services = Declare(new ServiceCollection()).AddEventStore<InMemoryEventStore>().AddSingleton<ITypeMapper>(new TypeMapper()).AddSingleton(streamNameMap);
+        services.AddSingleton<IEventSerializer>(_ => serializerFails ? throw new InvalidOperationException("Not ready") : CreateSerializer(serializerMapper));
+        // This call doesn't throw
+        services.AddPersistence().State<AccountState>(AccountEventMap.Create());
+        Declare(services, "audit");
+        AddDirectly(services, DirectRegistration.Store, new());
+        await using var provider = Build(services);
+
+        var issues = Should.Throw<PersistenceConfigurationException>(() => provider.GetRequiredService<PersistenceCatalog>()).Issues;
+
+        string[] expected = [
+            "is already declared",
+            "No event store, reader or writer is registered for store 'audit'",
+            "IEventStore of the default store is registered directly",
+            nameof(StreamNameMap),
+            serializerFails ? "Not ready" : "its name is deposit",
+        ];
+        foreach (var part in expected) issues.Count(x => x.Contains(part)).ShouldBe(1, part);
+        issues.Count.ShouldBe(expected.Length);
+    }
+
+    [Test]
     public async Task TransientSerializerWithOtherNamesIsRejected() {
         var serializerMapper = new TypeMapper();
         serializerMapper.AddType<DepositV2>("deposit");

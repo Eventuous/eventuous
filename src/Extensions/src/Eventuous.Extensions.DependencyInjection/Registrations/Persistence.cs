@@ -59,8 +59,7 @@ public static class PersistenceRegistrationExtensions {
         /// <param name="events">Event map</param>
         /// <typeparam name="TState">State type</typeparam>
         /// <returns>The same service collection</returns>
-        /// <exception cref="PersistenceConfigurationException">Thrown if the state is already declared in the default store,
-        /// if the catalog is already created from these registrations, or if the service collection is a copy
+        /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created from these registrations, or if the service collection is a copy
         /// that shares declarations with another collection</exception>
         public IServiceCollection AddPersistence<TState>(EventMap events) where TState : State<TState>, new() {
             services.AddPersistence().State<TState>(events);
@@ -76,8 +75,7 @@ public static class PersistenceRegistrationExtensions {
         /// <typeparam name="TState">State type</typeparam>
         /// <returns>The same service collection</returns>
         /// <exception cref="ArgumentException">The key is null, empty or blank</exception>
-        /// <exception cref="PersistenceConfigurationException">Thrown if the state is already declared in the same store,
-        /// if the catalog is already created from these registrations, or if the service collection is a copy
+        /// <exception cref="PersistenceConfigurationException">Thrown if the catalog is already created from these registrations, or if the service collection is a copy
         /// that shares declarations with another collection</exception>
         public IServiceCollection AddPersistence<TState>(string key, EventMap events) where TState : State<TState>, new() {
             services.AddPersistence(key).State<TState>(events);
@@ -353,20 +351,31 @@ sealed class PersistenceRegistrations {
     DeclaredCatalog Build(IServiceProvider provider, IServiceCollection services) {
         // The collection can change after building the provider. Only what the provider has, and what is still in the collection, is trusted.
         var endpoints = provider.GetServices<Endpoint>().ToArray();
+        // With the wrong set of declarations, the other checks would be misleading
         RejectLaterDeclarations(provider);
-        ValidateEndpoints(services, endpoints);
-        RejectDirectRegistrations(services, endpoints);
+
+        // The rest is reported together, so it can be fixed in one go
+        var issues = new PersistenceIssues();
+        FindMissingEndpoints(services, endpoints, issues);
+        FindDirectRegistrations(services, endpoints, issues);
 
         var typeMapper = provider.GetService<ITypeMapper>() ?? TypeMap.Instance;
         var catalog    = CreateCatalog();
 
-        RejectSerializerWithOtherNames();
+        if (provider.GetService<StreamNameMap>() is { } streamNameMap) catalog.FindLegacyConflicts(streamNameMap, issues);
 
-        if (provider.GetService<StreamNameMap>() is { } streamNameMap) catalog.RejectLegacyMap(streamNameMap);
+        try {
+            CheckSerializerNames();
+        } catch (Exception e) when (issues.Any) {
+            // The application creates the serializer, and its failure must not hide the issues
+            issues.Add($"Cannot create the event serializer: {e.Message}", e);
+        }
+
+        issues.ThrowIfAny();
 
         return new(catalog, GetHeldStoreRoles(services, endpoints));
 
-        void RejectSerializerWithOtherNames() {
+        void CheckSerializerNames() {
             IEventSerializer? serializer;
 
             try {
@@ -374,18 +383,18 @@ sealed class PersistenceRegistrations {
                 serializer = provider.GetService<IEventSerializer>();
             } catch (InvalidOperationException) {
                 // The serializer can need a scoped service. If it fails for another reason, it fails here again, or gets checked.
-                RejectScopedSerializerWithOtherNames();
+                CheckScopedSerializerNames();
                 serializer = null;
             }
 
-            RejectOtherNames(serializer ?? EventSerializer.Current);
+            CheckNames(serializer ?? EventSerializer.Current);
         }
 
-        void RejectScopedSerializerWithOtherNames() {
+        void CheckScopedSerializerNames() {
             var scope = provider.CreateAsyncScope();
 
             try {
-                RejectOtherNames(scope.ServiceProvider.GetService<IEventSerializer>());
+                CheckNames(scope.ServiceProvider.GetService<IEventSerializer>());
             } finally {
                 // Services with only asynchronous disposal can't be disposed synchronously.
                 // Disposal can need the synchronization context of this thread, which is blocked, so it runs without one.
@@ -393,13 +402,13 @@ sealed class PersistenceRegistrations {
             }
         }
 
-        void RejectOtherNames(IEventSerializer? serializer) {
-            if (serializer is IUseTypeMapper x) _builder!.RejectOtherNames(typeMapper, x.TypeMapper);
+        void CheckNames(IEventSerializer? serializer) {
+            if (serializer is IUseTypeMapper x) _builder!.FindOtherNames(typeMapper, x.TypeMapper, issues);
         }
 
         PersistenceCatalog CreateCatalog() {
             // One collection can have several providers, and each of them creates its own catalog for the stores that it has
-            lock (_lock) return _builder!.Build(endpoints.Select(x => x.Key), typeMapper);
+            lock (_lock) return _builder!.Build(endpoints.Select(x => x.Key), typeMapper, issues);
         }
     }
 
@@ -441,11 +450,11 @@ sealed class PersistenceRegistrations {
         );
     }
 
-    void ValidateEndpoints(IServiceCollection services, Endpoint[] endpoints) {
+    void FindMissingEndpoints(IServiceCollection services, Endpoint[] endpoints, PersistenceIssues issues) {
         foreach (var key in _declaredKeys) {
             if (endpoints.Any(x => x.Key == key && IsUsed(services, x))) continue;
 
-            throw new PersistenceConfigurationException(
+            issues.Add(
                 $"No event store, reader or writer is registered for {StoreEntry.GetDisplayName(key)}, which has persistence declarations. "
               + $"Register one{(key == null ? "" : " with the same key")} using {nameof(ServiceCollectionExtensions.AddEventStore)}, {nameof(ServiceCollectionExtensions.AddEventReaderWriter)}, "
               + $"{nameof(ServiceCollectionExtensions.AddEventReader)} or {nameof(ServiceCollectionExtensions.AddEventWriter)}"
@@ -457,18 +466,18 @@ sealed class PersistenceRegistrations {
     /// The container uses the last registration of a service. If it isn't the one that supplies the bound endpoint,
     /// the operations would silently ignore the declarations.
     /// </summary>
-    void RejectDirectRegistrations(IServiceCollection services, Endpoint[] endpoints) {
+    void FindDirectRegistrations(IServiceCollection services, Endpoint[] endpoints, PersistenceIssues issues) {
         // An endpoint that was removed still counts, because its interfaces can be replaced
         foreach (var endpoint in endpoints.Where(x => _declaredKeys.Contains(x.Key))) {
-            foreach (var type in endpoint.Interfaces.Keys) RejectDirectRegistration(endpoint.Key, type);
+            foreach (var type in endpoint.Interfaces.Keys) FindDirectRegistration(endpoint.Key, type);
 
             // A function that returns a store interface also supplies that interface for the default store
-            if (endpoint.Held is { } held) RejectDirectRegistration(endpoint.Key, held.StoreType);
+            if (endpoint.Held is { } held) FindDirectRegistration(endpoint.Key, held.StoreType);
         }
 
         // Stores don't use the other catalog, but the code that gets it from the container would
         if (ServiceCollectionExtensions.FindRegistration(services, null, typeof(PersistenceCatalog)) is { } catalog && catalog != _catalog) {
-            throw new PersistenceConfigurationException(
+            issues.Add(
                 $"Another {nameof(PersistenceCatalog)} is registered in addition to the declarations made using AddPersistence. "
               + "Remove that registration, and declare everything using AddPersistence"
             );
@@ -476,12 +485,12 @@ sealed class PersistenceRegistrations {
 
         return;
 
-        void RejectDirectRegistration(string? key, Type type) {
+        void FindDirectRegistration(string? key, Type type) {
             var used = ServiceCollectionExtensions.FindRegistration(services, key, type);
 
             if (used == null || _interfaces.Contains(used)) return;
 
-            throw new PersistenceConfigurationException(
+            issues.Add(
                 $"{type.Name} of {StoreEntry.GetDisplayName(key)} is registered directly or using AddAggregateStore, so it would ignore the persistence declarations. "
               + $"Remove that registration, and register the store using {nameof(ServiceCollectionExtensions.AddEventStore)}, {nameof(ServiceCollectionExtensions.AddEventReaderWriter)}, "
               + $"{nameof(ServiceCollectionExtensions.AddEventReader)} or {nameof(ServiceCollectionExtensions.AddEventWriter)}"

@@ -38,6 +38,11 @@ public abstract record State<T> where T : State<T> {
     /// </summary>
     public ICollection<Type> GetRegisteredEventTypes() => _handlers.Keys;
 
+    /// <summary>
+    /// False if the state has an identity that isn't set, because it was loaded by stream name
+    /// </summary>
+    internal virtual bool HasRequiredId => true;
+
     readonly Dictionary<Type, Func<T, object, T>> _handlers = new();
 }
 
@@ -49,4 +54,6 @@ public abstract record State<T> where T : State<T> {
 [PublicAPI]
 public abstract record State<T, TId> : State<T> where T : State<T> where TId : Id {
     public TId Id { get; internal set; } = null!;
+
+    internal override bool HasRequiredId => Id is not null;
 }

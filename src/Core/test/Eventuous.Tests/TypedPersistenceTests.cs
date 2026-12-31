@@ -226,6 +226,7 @@ public class TypedPersistenceTests {
                     ExpectedStreamVersion.NoStream,
                     [first, second],
                     Envelopes(payloads),
+                    null,
                     cancellationToken
                 )
             );
@@ -244,6 +245,7 @@ public class TypedPersistenceTests {
             ExpectedStreamVersion.NoStream,
             [new Deposited(new(10))],
             Envelopes(new DayClosed(), new DayClosed()),
+            null,
             cancellationToken
         );
 
@@ -261,6 +263,7 @@ public class TypedPersistenceTests {
             ExpectedStreamVersion.NoStream,
             [new Deposited(new(10))],
             [],
+            null,
             cancellationToken
         );
 
@@ -277,7 +280,7 @@ public class TypedPersistenceTests {
         var evt     = new Deposited(new(10));
 
         await AssertThrows<EventMappingException>(
-            () => TypedPersistence.Commit(_raw, target, Stream, ExpectedStreamVersion.NoStream, [evt], Envelopes(evt), cancellationToken)
+            () => TypedPersistence.Commit(_raw, target, Stream, ExpectedStreamVersion.NoStream, [evt], Envelopes(evt), null, cancellationToken)
         );
         await Assert.That(_raw.Writes).IsEqualTo(0);
     }
