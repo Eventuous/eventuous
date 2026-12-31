@@ -18,7 +18,7 @@ abstract class SchemaMigrator(string schema, SchemaScripts scripts, ILogger? log
     public async Task Migrate(DbConnection connection, CancellationToken cancellationToken) {
         log?.LogInformation("Creating schema {Schema}", schema);
 
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).NoContext();
+        await using var transaction = await BeginTransaction(connection, cancellationToken).NoContext();
 
         try {
             await AcquireLock(connection, transaction, cancellationToken).NoContext();
@@ -94,6 +94,12 @@ abstract class SchemaMigrator(string schema, SchemaScripts scripts, ILogger? log
     /// Name of the version table, with the schema or prefix
     /// </summary>
     protected abstract string VersionTable { get; }
+
+    /// <summary>
+    /// Starts the migration transaction
+    /// </summary>
+    protected virtual ValueTask<DbTransaction> BeginTransaction(DbConnection connection, CancellationToken cancellationToken)
+        => connection.BeginTransactionAsync(cancellationToken);
 
     /// <summary>
     /// Takes a lock that other instances wait for, and holds it until the transaction ends

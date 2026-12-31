@@ -31,9 +31,6 @@ public class Schema(string schema = Schema.DefaultSchema) {
     public async Task CreateSchema(string connectionString, ILogger<Schema>? log, CancellationToken cancellationToken) {
         await using var connection = await ConnectionFactory.GetConnection(connectionString, cancellationToken).NoContext();
 
-        // Wait for the write lock as long as another instance runs migrations
-        connection.DefaultTimeout = 0;
-
         await new SqliteSchemaMigrator(schema, _scripts, log).Migrate(connection, cancellationToken).NoContext();
     }
 }

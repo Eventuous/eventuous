@@ -141,6 +141,42 @@ public sealed class SchemaMigrationTests : IDisposable {
 
     [Test]
     [Category("Store")]
+    public async Task ShouldStopWaitingWhenCancelled() {
+        await using var connection  = await ConnectionFactory.GetConnection(_connectionString, CancellationToken.None);
+        await using var transaction = connection.BeginTransaction();
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        var token = cts.Token;
+
+        // The wait blocks the thread, so it needs its own one for the time limit to work
+        var create = Task.Run(() => new Schema().CreateSchema(_connectionString, null, token), CancellationToken.None);
+
+        await Assert.That(() => create.WaitAsync(TimeSpan.FromSeconds(5))).Throws<OperationCanceledException>();
+
+        await transaction.RollbackAsync();
+        await Assert.That(await Query<long>("SELECT COUNT(*) FROM sqlite_master")).IsEqualTo(0);
+    }
+
+    [Test]
+    [Category("Store")]
+    public async Task ShouldWaitUntilLockIsReleased() {
+        await using var connection  = await ConnectionFactory.GetConnection(_connectionString, CancellationToken.None);
+        await using var transaction = connection.BeginTransaction();
+
+        var create = Task.Run(() => CreateSchema(new()));
+
+        // Longer than a single attempt to start the transaction
+        await Task.Delay(TimeSpan.FromSeconds(2.5));
+        await Assert.That(create.IsCompleted).IsFalse();
+
+        await transaction.RollbackAsync();
+        await create.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Assert.That(await GetVersion()).IsEqualTo(1);
+    }
+
+    [Test]
+    [Category("Store")]
     public async Task ShouldKeepVersionsPerSchema() {
         var one = new Schema("one");
         var two = WithMigration(CreateX, "two");
