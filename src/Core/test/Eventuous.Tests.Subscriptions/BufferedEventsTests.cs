@@ -61,8 +61,9 @@ public class BufferedEventsTests {
 
     [Test]
     public async Task BufferedEventsAreNotHandledAfterUnsubscribe(CancellationToken ct) {
-        var handler      = new RecordingHandler();
-        var subscription = new BufferingSubscription(new ConsumePipe().AddDefaultConsumer(handler), Timeout);
+        var handler = new RecordingHandler();
+
+        await using var subscription = new BufferingSubscription(new ConsumePipe().AddDefaultConsumer(handler), Timeout);
         await subscription.Subscribe(_ => { }, (_, _, _) => { }, ct);
 
         await handler.SecondStarted.Task.WaitAsync(Timeout, ct);
@@ -88,7 +89,7 @@ public class BufferedEventsTests {
             .AddFilterFirst(new PartitioningFilter(2, ctx => ctx.GlobalPosition == 1 ? "1" : "0", uint.Parse))
             .AddFilterFirst(queued);
 
-        var subscription = new BufferingSubscription(pipe, Timeout);
+        await using var subscription = new BufferingSubscription(pipe, Timeout);
         await subscription.Subscribe(_ => { }, (_, _, _) => dropped.TrySetResult(), ct);
 
         await handler.FirstStarted.Task.WaitAsync(Timeout, ct);
@@ -167,7 +168,8 @@ public class BufferedEventsTests {
     }
 
     /// <summary>
-    /// Doesn't check the cancellation token, as handlers aren't required to.
+    /// Doesn't check the cancellation token, as handlers aren't required to. The waits are limited, as disposing the
+    /// subscription would otherwise never return when a test fails before it releases the handler.
     /// </summary>
     sealed class RecordingHandler(bool holdFirst = false) : BaseEventHandler {
         int _secondAttempts;
@@ -188,12 +190,12 @@ public class BufferedEventsTests {
             switch (context.GlobalPosition) {
                 case 0 when holdFirst:
                     FirstStarted.SetResult();
-                    await First.Task;
+                    await First.Task.WaitAsync(Timeout);
 
                     break;
                 case 1 when Interlocked.Increment(ref _secondAttempts) == 1:
                     SecondStarted.SetResult();
-                    await Second.Task;
+                    await Second.Task.WaitAsync(Timeout);
 
                     break;
             }
