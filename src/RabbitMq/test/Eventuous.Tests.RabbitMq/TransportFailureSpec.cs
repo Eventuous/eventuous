@@ -8,6 +8,7 @@ using Eventuous.Subscriptions.Filters;
 using Eventuous.TestHelpers.TUnit.Logging;
 using Eventuous.Tests.Subscriptions.Base;
 using RabbitMQ.Client.Exceptions;
+using TUnit.Assertions.Enums;
 
 namespace Eventuous.Tests.RabbitMq;
 
@@ -144,15 +145,20 @@ public class TransportFailureSpec(RabbitMqFixture fixture) {
         );
 
         TestEvent[] events = [TestEvent.Create(), TestEvent.Create()];
-        foreach (var evt in events) await Produce(evt, cancellationToken);
 
-        // The second delivery is waiting for the handler to finish with the first one
-        await WaitUntil(() => Task.FromResult(serializer.Deserialized.Count == 2), cancellationToken);
-        fail.SetResult();
+        try {
+            foreach (var evt in events) await Produce(evt, cancellationToken);
+
+            // The second delivery is waiting for the handler to finish with the first one
+            await WaitUntil(() => Task.FromResult(serializer.Deserialized.Count == 2), cancellationToken);
+            await Assert.That(serializer.Deserialized.Cast<TestEvent>()).IsEquivalentTo(events, CollectionOrdering.Matching);
+        } finally {
+            fail.SetResult();
+        }
 
         await WaitUntil(() => Task.FromResult(events.All(_handler.Handled.Contains) && Volatile.Read(ref handledWhileDropped) >= 0), cancellationToken);
         await Assert.That(Volatile.Read(ref handledWhileDropped)).IsEqualTo(0);
-        await Assert.That(_handler.Handled).IsEquivalentTo(events);
+        await Assert.That(_handler.Handled).IsEquivalentTo(events, CollectionOrdering.Matching);
     }
 
     [Test]

@@ -40,17 +40,22 @@ public class BufferedEventsTests {
     public async Task LaterEventIsNotHandledWhileTokenIsStillLive(CancellationToken ct) {
         var handler = new RecordingHandler();
 
+        var logs    = new CapturingLoggerFactory(LogLevel.Trace);
+
         using var reported = new ManualResetEventSlim();
 
-        await using var subscription = new BufferingSubscription(new ConsumePipe().AddDefaultConsumer(handler), Timeout);
+        await using var subscription = new BufferingSubscription(new ConsumePipe().AddDefaultConsumer(handler), Timeout, logs);
         await subscription.Subscribe(_ => { }, (_, _, _) => reported.Wait(Timeout), ct);
 
         await FailSecondEventWhenAllQueued(subscription, handler, ct);
-        await Wait.Until(() => handler.Handled.Contains(2), TimeSpan.FromMilliseconds(500));
+
+        // The worker is done with all the events when the last one is either handled or left for the next run
+        var done    = await Wait.Until(() => handler.Handled.Contains(EventCount - 1) || logs.Count("its run is over") == EventCount - 2, Timeout);
         var handled = string.Join(",", handler.Handled);
         reported.Set();
         await subscription.Unsubscribe(_ => { }, ct);
 
+        await Assert.That(done).IsTrue();
         await Assert.That(handled).IsEqualTo("0,1");
     }
 
@@ -75,16 +80,21 @@ public class BufferedEventsTests {
     public async Task FailureInOnePartitionStopsOtherPartitions(CancellationToken ct) {
         var handler = new RecordingHandler(holdFirst: true);
         var dropped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queued  = new CountPassed();
 
         // The first partition gets all the events except the second one
         var pipe = new ConsumePipe()
             .AddDefaultConsumer(handler)
-            .AddFilterFirst(new PartitioningFilter(2, ctx => ctx.GlobalPosition == 1 ? "1" : "0", uint.Parse));
+            .AddFilterFirst(new PartitioningFilter(2, ctx => ctx.GlobalPosition == 1 ? "1" : "0", uint.Parse))
+            .AddFilterFirst(queued);
 
         var subscription = new BufferingSubscription(pipe, Timeout);
         await subscription.Subscribe(_ => { }, (_, _, _) => dropped.TrySetResult(), ct);
 
         await handler.FirstStarted.Task.WaitAsync(Timeout, ct);
+
+        // All the events are in the partitions
+        await Assert.That(await Wait.Until(() => queued.Count == EventCount, Timeout)).IsTrue();
         await FailSecondEventWhenAllQueued(subscription, handler, ct);
         await dropped.Task.WaitAsync(Timeout, ct);
         handler.First.SetResult();
@@ -93,10 +103,67 @@ public class BufferedEventsTests {
         await Assert.That(string.Join(",", handler.Handled.Order())).IsEqualTo("0,1");
     }
 
+    /// <summary>
+    /// Cancelling one message doesn't end the run, so nothing would deliver the message again.
+    /// </summary>
+    [Test]
+    public async Task CancelledMessageIsHandledWhenRunIsLive(CancellationToken ct) {
+        var handler = new RecordingHandler();
+        var cancel  = new CancelMessage(2);
+
+        var pipe = new ConsumePipe()
+            .AddDefaultConsumer(handler)
+            .AddFilterFirst(new PartitioningFilter(1))
+            .AddFilterFirst(cancel);
+
+        await using var subscription = new BufferingSubscription(pipe, Timeout);
+        await subscription.Subscribe(_ => { }, (_, _, _) => { }, ct);
+
+        // The partition is still busy with the second event
+        await cancel.Cancelled.Task.WaitAsync(Timeout, ct);
+        handler.Second.SetResult();
+        await Wait.Until(() => handler.Handled.Contains(EventCount - 1), Timeout);
+        await subscription.Unsubscribe(_ => { }, ct);
+
+        await Assert.That(string.Join(",", handler.Handled)).IsEqualTo("0,1,2,3,4");
+    }
+
     static async Task FailSecondEventWhenAllQueued(BufferingSubscription subscription, RecordingHandler handler, CancellationToken ct) {
         await handler.SecondStarted.Task.WaitAsync(Timeout, ct);
         await subscription.AllQueued.Task.WaitAsync(Timeout, ct);
         handler.Second.SetException(new InvalidOperationException("Simulated failure of the second event"));
+    }
+
+    sealed class CountPassed : ConsumeFilter<AsyncConsumeContext> {
+        int _count;
+
+        public int Count => Volatile.Read(ref _count);
+
+        protected override async ValueTask Send(AsyncConsumeContext context, LinkedListNode<IConsumeFilter>? next) {
+            await next!.Value.Send(context, next.Next);
+            Interlocked.Increment(ref _count);
+        }
+    }
+
+    /// <summary>
+    /// Queues the message first, as a message that is already cancelled can't be queued.
+    /// </summary>
+    sealed class CancelMessage(ulong position) : ConsumeFilter<AsyncConsumeContext> {
+        public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async ValueTask Send(AsyncConsumeContext context, LinkedListNode<IConsumeFilter>? next) {
+            if (context.GlobalPosition != position) {
+                await next!.Value.Send(context, next.Next);
+
+                return;
+            }
+
+            using var source = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+            context.CancellationToken = source.Token;
+            await next!.Value.Send(context, next.Next);
+            await source.CancelAsync();
+            Cancelled.SetResult();
+        }
     }
 
     /// <summary>
@@ -137,7 +204,7 @@ public class BufferedEventsTests {
 
     record TestOptions : SubscriptionWithCheckpointOptions;
 
-    sealed class BufferingSubscription(ConsumePipe pipe, TimeSpan retryDelay)
+    sealed class BufferingSubscription(ConsumePipe pipe, TimeSpan retryDelay, ILoggerFactory? loggerFactory = null)
         : EventSubscriptionWithCheckpoint<TestOptions>(
             new() {
                 SubscriptionId            = $"buffered-{Guid.NewGuid()}",
@@ -150,7 +217,7 @@ public class BufferedEventsTests {
             pipe,
             1,
             SubscriptionKind.All,
-            LoggingExtensions.GetLoggerFactory(),
+            loggerFactory ?? LoggingExtensions.GetLoggerFactory(),
             null,
             null
         ) {
