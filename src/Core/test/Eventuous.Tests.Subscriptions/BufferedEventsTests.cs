@@ -15,7 +15,8 @@ namespace Eventuous.Tests.Subscriptions;
 /// handlers. The next run delivers them again, in order.
 /// </summary>
 public class BufferedEventsTests {
-    const int EventCount = 5;
+    const int    EventCount         = 5;
+    const string SecondEventFailure = "Simulated failure of the second event";
 
     static readonly TimeSpan Timeout = TimeSpan.FromSeconds(20);
 
@@ -80,7 +81,7 @@ public class BufferedEventsTests {
     [Test]
     public async Task FailureInOnePartitionStopsOtherPartitions(CancellationToken ct) {
         var handler = new RecordingHandler(holdFirst: true);
-        var dropped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dropped = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var queued  = new CountPassed();
 
         // The first partition gets all the events except the second one
@@ -90,17 +91,19 @@ public class BufferedEventsTests {
             .AddFilterFirst(queued);
 
         await using var subscription = new BufferingSubscription(pipe, Timeout);
-        await subscription.Subscribe(_ => { }, (_, _, _) => dropped.TrySetResult(), ct);
+        await subscription.Subscribe(_ => { }, (_, _, exception) => dropped.TrySetResult(exception), ct);
 
         await handler.FirstStarted.Task.WaitAsync(Timeout, ct);
 
         // All the events are in the partitions
         await Assert.That(await Wait.Until(() => queued.Count == EventCount, Timeout)).IsTrue();
         await FailSecondEventWhenAllQueued(subscription, handler, ct);
-        await dropped.Task.WaitAsync(Timeout, ct);
+        var failure = await dropped.Task.WaitAsync(Timeout, ct);
         handler.First.SetResult();
         await subscription.DisposeAsync();
 
+        // The first event can also fail, if it waits for too long
+        await Assert.That(failure?.Message).IsEqualTo(SecondEventFailure);
         await Assert.That(string.Join(",", handler.Handled.Order())).IsEqualTo("0,1");
     }
 
@@ -132,7 +135,7 @@ public class BufferedEventsTests {
     static async Task FailSecondEventWhenAllQueued(BufferingSubscription subscription, RecordingHandler handler, CancellationToken ct) {
         await handler.SecondStarted.Task.WaitAsync(Timeout, ct);
         await subscription.AllQueued.Task.WaitAsync(Timeout, ct);
-        handler.Second.SetException(new InvalidOperationException("Simulated failure of the second event"));
+        handler.Second.SetException(new InvalidOperationException(SecondEventFailure));
     }
 
     sealed class CountPassed : ConsumeFilter<AsyncConsumeContext> {
