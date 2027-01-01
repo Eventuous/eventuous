@@ -27,6 +27,16 @@ public sealed class AsyncHandlingFilter : ConsumeFilter<AsyncConsumeContext>, IA
     static async ValueTask DelayedConsume(WorkerTask workerTask, CancellationToken ct) {
         var ctx = workerTask.Context;
 
+        // The worker outlives the run, so it can still have messages of a run that is over. They must not be handled, as
+        // the next run delivers them again, after the message that failed.
+        if (ctx.RunIsOver) {
+            ctx.LogContext.MessageLeftForNextRun(ctx);
+            ctx.TrySettle();
+            if (ctx.RemoveWorker()) ctx.ReleaseCancellation();
+
+            return;
+        }
+
         using var activity = ctx.Items.GetItem<Activity>(ContextItemKeys.Activity)?.Start();
 
         // Optimize: Only create linked CTS when both tokens can be canceled and are different (16x perf improvement)

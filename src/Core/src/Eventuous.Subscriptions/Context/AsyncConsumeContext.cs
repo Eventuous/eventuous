@@ -36,6 +36,17 @@ public class AsyncConsumeContext : WrappedConsumeContext {
     }
 
     /// <summary>
+    /// The run that received the message. When it's set, a message that is still waiting for its handler when the run ends
+    /// isn't handled, and is left for the next run.
+    /// </summary>
+    public SubscriptionRun? Run { get; init; }
+
+    /// <summary>
+    /// Checks the run as well as the token, as a failed run only cancels its token when it's being stopped.
+    /// </summary>
+    internal bool RunIsOver => Run is { Ended.IsCompleted: true } || CancellationToken.IsCancellationRequested;
+
+    /// <summary>
     /// Acknowledges that the message has been processed successfully. It also gets called if the message was ignored.
     /// </summary>
     /// <returns></returns>

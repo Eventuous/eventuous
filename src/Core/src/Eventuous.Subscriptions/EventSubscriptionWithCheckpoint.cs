@@ -113,7 +113,7 @@ public abstract class EventSubscriptionWithCheckpoint<T>(
             Logger.Current = Log;
 
             var checkpointedRun = (CheckpointedRun)run;
-            var ctx             = new AsyncConsumeContext(context, checkpointedRun.AckMessage, checkpointedRun.NackMessage);
+            var ctx             = new AsyncConsumeContext(context, checkpointedRun.AckMessage, checkpointedRun.NackMessage) { Run = run };
             await Handler(ctx).NoContext();
         } catch (OperationCanceledException e) when (context.CancellationToken.IsCancellationRequested) {
             context.LogContext.MessageHandlingFailed(Options.SubscriptionId, context, e);
