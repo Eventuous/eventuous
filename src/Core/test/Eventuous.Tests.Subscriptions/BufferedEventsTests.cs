@@ -49,9 +49,7 @@ public class BufferedEventsTests {
         await subscription.Subscribe(_ => { }, (_, _, _) => reported.Wait(Timeout), ct);
 
         await FailSecondEventWhenAllQueued(subscription, handler, ct);
-
-        // The worker is done with all the events when the last one is either handled or left for the next run
-        var done    = await Wait.Until(() => handler.Handled.Contains(EventCount - 1) || logs.Count("its run is over") == EventCount - 2, Timeout);
+        var done    = await LaterEventsAreDone(handler, logs);
         var handled = string.Join(",", handler.Handled);
         reported.Set();
         await subscription.Unsubscribe(_ => { }, ct);
@@ -63,8 +61,9 @@ public class BufferedEventsTests {
     [Test]
     public async Task BufferedEventsAreNotHandledAfterUnsubscribe(CancellationToken ct) {
         var handler = new RecordingHandler();
+        var logs    = new CapturingLoggerFactory(LogLevel.Trace);
 
-        await using var subscription = new BufferingSubscription(new ConsumePipe().AddDefaultConsumer(handler), Timeout);
+        await using var subscription = new BufferingSubscription(new ConsumePipe().AddDefaultConsumer(handler), Timeout, logs);
         await subscription.Subscribe(_ => { }, (_, _, _) => { }, ct);
 
         await handler.SecondStarted.Task.WaitAsync(Timeout, ct);
@@ -72,9 +71,7 @@ public class BufferedEventsTests {
         await subscription.Unsubscribe(_ => { }, ct);
         handler.Second.SetResult();
 
-        // Waits for the buffer to be empty
-        await subscription.DisposeAsync();
-
+        await Assert.That(await LaterEventsAreDone(handler, logs)).IsTrue();
         await Assert.That(string.Join(",", handler.Handled)).IsEqualTo("0,1");
     }
 
@@ -83,6 +80,7 @@ public class BufferedEventsTests {
         var handler = new RecordingHandler(holdFirst: true);
         var dropped = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var queued  = new CountPassed();
+        var logs    = new CapturingLoggerFactory(LogLevel.Trace);
 
         // The first partition gets all the events except the second one
         var pipe = new ConsumePipe()
@@ -90,7 +88,7 @@ public class BufferedEventsTests {
             .AddFilterFirst(new PartitioningFilter(2, ctx => ctx.GlobalPosition == 1 ? "1" : "0", uint.Parse))
             .AddFilterFirst(queued);
 
-        await using var subscription = new BufferingSubscription(pipe, Timeout);
+        await using var subscription = new BufferingSubscription(pipe, Timeout, logs);
         await subscription.Subscribe(_ => { }, (_, _, exception) => dropped.TrySetResult(exception), ct);
 
         await handler.FirstStarted.Task.WaitAsync(Timeout, ct);
@@ -100,8 +98,8 @@ public class BufferedEventsTests {
         await FailSecondEventWhenAllQueued(subscription, handler, ct);
         var failure = await dropped.Task.WaitAsync(Timeout, ct);
         handler.First.SetResult();
-        await subscription.DisposeAsync();
 
+        await Assert.That(await LaterEventsAreDone(handler, logs)).IsTrue();
         // The first event can also fail, if it waits for too long
         await Assert.That(failure?.Message).IsEqualTo(SecondEventFailure);
         await Assert.That(string.Join(",", handler.Handled.Order())).IsEqualTo("0,1");
@@ -131,6 +129,12 @@ public class BufferedEventsTests {
 
         await Assert.That(string.Join(",", handler.Handled)).IsEqualTo("0,1,2,3,4");
     }
+
+    /// <summary>
+    /// The events after the second one are either handled or left for the next run.
+    /// </summary>
+    static Task<bool> LaterEventsAreDone(RecordingHandler handler, CapturingLoggerFactory logs)
+        => Wait.Until(() => handler.Handled.Contains(EventCount - 1) || logs.Count("its run is over") == EventCount - 2, Timeout);
 
     static async Task FailSecondEventWhenAllQueued(BufferingSubscription subscription, RecordingHandler handler, CancellationToken ct) {
         await handler.SecondStarted.Task.WaitAsync(Timeout, ct);

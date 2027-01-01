@@ -4,6 +4,11 @@
         <ProjectReference Include="$(CoreTestRoot)\Eventuous.Tests.Subscriptions.Base\Eventuous.Tests.Subscriptions.Base.csproj"/>
     </ItemGroup>
     <ItemGroup>
+        <Compile Include="$(CoreTestRoot)\Eventuous.Tests.Subscriptions\CapturingLoggerFactory.cs">
+            <Link>CapturingLoggerFactory.cs</Link>
+        </Compile>
+    </ItemGroup>
+    <ItemGroup>
         <Using Include="RabbitMQ.Client"/>
     </ItemGroup>
     <ItemGroup>
