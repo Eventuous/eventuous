@@ -9,7 +9,11 @@ namespace Eventuous.Tests.Subscriptions;
 public class HeldLeaseTests {
     static readonly TimeSpan Fast = TimeSpan.FromMilliseconds(50);
     static readonly TimeSpan TestLeaseDuration = TimeSpan.FromSeconds(15);
-    static readonly TimeSpan DelayedRenewalRemainingBudget = TimeSpan.FromMilliseconds(200);
+
+    // The budget left when the delayed renewal starts. It runs on real time (CancelAfter) while the renewal
+    // loop starts on a thread-pool thread, so it must stay well above any scheduling delay under load —
+    // otherwise the budget expires before Renew is ever called and the renewal never starts.
+    static readonly TimeSpan DelayedRenewalRemainingBudget = TimeSpan.FromSeconds(2);
 
     static async Task<HeldLease> AcquireLease(ILeaseProvider store, TimeProvider? timeProvider = null, CancellationToken ct = default) {
         var held = await HeldLease.Acquire(
@@ -82,7 +86,7 @@ public class HeldLeaseTests {
     }
 
     [Test]
-    [Timeout(5_000)]
+    [Timeout(30_000)]
     public async Task Late_renewal_does_not_reverse_lease_loss(CancellationToken ct) {
         var time  = new FakeTimeProvider();
         var store = new DelayedRenewLeaseProvider(time, TestLeaseDuration - DelayedRenewalRemainingBudget);
@@ -91,7 +95,7 @@ public class HeldLeaseTests {
 
         try {
             await WaitFor(() => store.RenewStarted.Task.IsCompleted, "the first renewal should be pending");
-            await WaitFor(() => held.StopRequired, "the lease budget must bound the pending renewal", timeoutMs: 2_000);
+            await WaitFor(() => held.StopRequired, "the lease budget must bound the pending renewal");
 
             store.CompleteRenewal();
             await Task.Delay(100);

@@ -1,6 +1,7 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
+using System.Collections.Concurrent;
 using Eventuous.Subscriptions;
 using Eventuous.Subscriptions.Diagnostics;
 using Eventuous.Subscriptions.Filters;
@@ -125,7 +126,8 @@ public class SingleActiveHostedServiceTests {
 
         group.AddResolver(_ => sub);
 
-        using var sp = BuildProvider(store, circuitBreakerDelay: TimeSpan.FromMilliseconds(300));
+        var cooldown = TimeSpan.FromMilliseconds(300);
+        using var sp = BuildProvider(store, circuitBreakerDelay: cooldown);
         var service = CreateService(group, sp, health);
 
         await service.StartAsync(CancellationToken.None);
@@ -135,11 +137,16 @@ public class SingleActiveHostedServiceTests {
         health.Unhealthy.ShouldContain("sub1", "a Subscribe that throws is reported unhealthy");
         await WaitFor(() => health.Removed.Contains("sub1"), "the circuit breaker clears health reports");
 
-        var acquiresBeforeCooldown = store.AcquireCalls;
-        await Task.Delay(100);
-        store.AcquireCalls.ShouldBe(acquiresBeforeCooldown, "no re-acquire during the circuit breaker cooldown");
+        await WaitFor(() => store.AcquireCalls >= 2, "the group rejoins after cooldown", timeoutMs: 3000);
 
-        await WaitFor(() => store.AcquireCalls > acquiresBeforeCooldown, "the group rejoins after cooldown", timeoutMs: 3000);
+        // Measured on the group's own timestamps, so test-thread scheduling can't shrink the window:
+        // the re-acquire must come at least the cooldown after the release.
+        var acquires = store.AcquireTimes.ToArray();
+        var releases = store.ReleaseTimes.ToArray();
+
+        (acquires[1] - releases[0]).ShouldBeGreaterThanOrEqualTo(
+            cooldown - TimeSpan.FromMilliseconds(100), "no re-acquire during the circuit breaker cooldown"
+        );
 
         await service.StopAsync(CancellationToken.None);
     }
@@ -464,7 +471,8 @@ public class SingleActiveHostedServiceTests {
 
         group.AddResolver(_ => sub);
 
-        using var sp = BuildProvider(store, circuitBreakerDelay: TimeSpan.FromMilliseconds(300));
+        var cooldown = TimeSpan.FromMilliseconds(300);
+        using var sp = BuildProvider(store, circuitBreakerDelay: cooldown);
         var service = CreateService(group, sp);
 
         await service.StartAsync(CancellationToken.None);
@@ -476,11 +484,14 @@ public class SingleActiveHostedServiceTests {
         await WaitFor(() => sub.UnsubscribeCalls >= 1, "a subscription stop stops the group's subscriptions");
         await WaitFor(() => store.ReleaseCalls >= 1, "the group yields the lease");
 
-        var acquiresBeforeCooldown = store.AcquireCalls;
-        await Task.Delay(100);
-        store.AcquireCalls.ShouldBe(acquiresBeforeCooldown, "no re-acquire during cooldown");
+        await WaitFor(() => store.AcquireCalls >= 2, "the group rejoins after cooldown", timeoutMs: 3000);
 
-        await WaitFor(() => store.AcquireCalls > acquiresBeforeCooldown, "the group rejoins after cooldown", timeoutMs: 3000);
+        var acquires = store.AcquireTimes.ToArray();
+        var releases = store.ReleaseTimes.ToArray();
+
+        (acquires[1] - releases[0]).ShouldBeGreaterThanOrEqualTo(
+            cooldown - TimeSpan.FromMilliseconds(100), "no re-acquire during the circuit breaker cooldown"
+        );
 
         await service.StopAsync(CancellationToken.None);
     }
@@ -836,8 +847,14 @@ public class SingleActiveHostedServiceTests {
         public int        RenewCalls;
         public int        ReleaseCalls;
 
+        // Recorded by the group's own thread, so cooldown assertions don't depend on when the test
+        // thread happens to observe them.
+        public ConcurrentQueue<DateTimeOffset> AcquireTimes { get; } = new();
+        public ConcurrentQueue<DateTimeOffset> ReleaseTimes { get; } = new();
+
         public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken) {
             AcquireCalls++;
+            AcquireTimes.Enqueue(DateTimeOffset.UtcNow);
 
             return new(AcquireSucceeds ? new Lease(leaseId, $"token-{AcquireCalls}") : null);
         }
@@ -851,6 +868,7 @@ public class SingleActiveHostedServiceTests {
 
         public ValueTask Release(Lease lease, CancellationToken cancellationToken) {
             ReleaseCalls++;
+            ReleaseTimes.Enqueue(DateTimeOffset.UtcNow);
 
             return default;
         }
