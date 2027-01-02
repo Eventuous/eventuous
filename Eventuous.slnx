@@ -124,13 +124,6 @@
     <Folder Name="/Kurrent/test/">
         <Project Path="src/KurrentDB/test/Eventuous.Tests.KurrentDB/Eventuous.Tests.KurrentDB.csproj" />
     </Folder>
-    <Folder Name="/Kubernetes/" />
-    <Folder Name="/Kubernetes/src/">
-        <Project Path="src/Kubernetes/src/Eventuous.Kubernetes/Eventuous.Kubernetes.csproj" />
-    </Folder>
-    <Folder Name="/Kubernetes/test/">
-        <Project Path="src/Kubernetes/test/Eventuous.Tests.Kubernetes/Eventuous.Tests.Kubernetes.csproj" />
-    </Folder>
     <Folder Name="/Mongo/" />
     <Folder Name="/Mongo/src/">
         <Project Path="src/Mongo/src/Eventuous.Projections.MongoDB/Eventuous.Projections.MongoDB.csproj" />

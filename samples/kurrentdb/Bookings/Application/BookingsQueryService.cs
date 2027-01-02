@@ -12,12 +12,12 @@ public class BookingsQueryService(IMongoDatabase database, BlobServiceClient blo
 
     /// <summary>
     /// Reads the booking state projected to Azure Blob Storage. The blob name follows the
-    /// projector's default naming convention, computed via <see cref="BlobNaming"/>.
+    /// projector's default naming convention: {id}/{state type name}.json.
     /// </summary>
     public async Task<BookingView?> GetBooking(string bookingId, CancellationToken cancellationToken) {
         var blob = blobClient
             .GetBlobContainerClient(BookingStateBlobProjection.ContainerName)
-            .GetBlobClient(BlobNaming.Default<BookingView>(bookingId));
+            .GetBlobClient($"{bookingId}/{nameof(BookingView)}.json");
 
         try {
             var content = await blob.DownloadContentAsync(cancellationToken);

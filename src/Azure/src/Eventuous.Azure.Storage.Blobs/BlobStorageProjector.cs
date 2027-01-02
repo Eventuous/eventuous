@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 using Azure;
+using Azure.Storage.Blobs.Models;
 using Eventuous.Subscriptions;
 using Eventuous.Subscriptions.Context;
 using Eventuous.Subscriptions.Logging;
@@ -29,9 +30,6 @@ public class BlobStorageProjector<T> : BaseEventHandler where T : class, new() {
     /// <summary>Azure Blob Storage container client.</summary>
     protected readonly BlobContainerClient ContainerClient;
 
-    /// <summary>Conditional-write primitives over <see cref="ContainerClient"/>, shared with the lease provider.</summary>
-    internal BlobStore Store { get; }
-
     readonly JsonSerializerOptions                                                          _jsonOptions;
     readonly Dictionary<Type, Func<IMessageConsumeContext, ValueTask<EventHandlingStatus>>> _handlers = new();
     readonly ITypeMapper                                                                    _map;
@@ -53,7 +51,6 @@ public class BlobStorageProjector<T> : BaseEventHandler where T : class, new() {
     /// <param name="mapper">Optional type mapper for event type resolution.</param>
     public BlobStorageProjector(BlobContainerClient container, BlobStorageProjectorOptions? projectorOptions = null, ITypeMapper? mapper = null) {
         ContainerClient  = container;
-        Store            = new(container);
         _jsonOptions     = new(projectorOptions?.JsonOptions ?? JsonSerializerOptions.Web);
         _map             = mapper ?? TypeMap.Instance;
         _raceRetries     = projectorOptions?.RaceRetries ?? 0;
@@ -115,6 +112,8 @@ public class BlobStorageProjector<T> : BaseEventHandler where T : class, new() {
             ? await handler(context).NoContext()
             : EventHandlingStatus.Ignored;
 
+    T ToObjectFromJson(BinaryData content) => content.ToObjectFromJson<T>(_jsonOptions) ?? new T();
+
     byte[] SerializeToUtf8Bytes(T updated) => JsonSerializer.SerializeToUtf8Bytes(updated, _jsonOptions);
 
     /// <summary>Gets blob name from ID and context. Can be overridden for custom naming.</summary>
@@ -123,10 +122,10 @@ public class BlobStorageProjector<T> : BaseEventHandler where T : class, new() {
     /// <returns>Blob name as string.</returns>
     protected virtual string GetBlobName(string id, IMessageConsumeContext context) => GetBlobName(id);
 
-    /// <summary>Gets blob name from ID. Default format: {id}/{T}.json, via <see cref="BlobNaming"/>.</summary>
+    /// <summary>Gets blob name from ID. Default format: {id}/{T}.json</summary>
     /// <param name="id">Blob identifier.</param>
     /// <returns>Blob name as string.</returns>
-    protected virtual string GetBlobName(string id) => BlobNaming.Default<T>(id);
+    protected virtual string GetBlobName(string id) => $"{id}/{typeof(T).Name}.json";
 
     class Handler<TEvent>(BlobStorageProjector<T> projector, Func<IMessageConsumeContext<TEvent>, T, ValueTask<T>> eventHandler, GetBlobId<TEvent>? getBlobId)
         where TEvent : class {
@@ -144,51 +143,70 @@ public class BlobStorageProjector<T> : BaseEventHandler where T : class, new() {
                 );
             }
 
-            var blobId   = getBlobId == null ? context.Stream.GetId() : await getBlobId(typedContext).NoContext();
+            var blobId = getBlobId == null
+                ? context.Stream.GetId()
+                : await getBlobId(typedContext).NoContext();
             var blobName = projector.GetBlobName(blobId, typedContext);
+
+            var blobClient = projector.ContainerClient.GetBlobClient(blobName);
 
             var retries = projector._raceRetries;
 
             while (true) {
-                var read = await projector.Store.ReadAsync(blobName, typedContext.CancellationToken).NoContext();
+                Response<BlobDownloadResult>? blobContent;
 
-                T      current;
-                ETag?  etag;
-
-                if (read == null) {
+                try {
+                    blobContent = await blobClient.DownloadContentAsync(typedContext.CancellationToken).NoContext();
+                } catch (RequestFailedException ex) when (ex.Status == 404 && ex.ErrorCode == BlobErrorCode.BlobNotFound.ToString()) {
                     // Blob doesn't exist, start with a new instance
-                    current = new T();
-                    etag    = null;
+                    blobContent = null;
+                }
+
+                T                     current;
+                BlobRequestConditions conditions;
+
+                if (blobContent == null) {
+                    current    = new T();
+                    conditions = new BlobRequestConditions { IfNoneMatch = ETag.All };
                 } else {
-                    // Check duplicates before deserialising: a corrupted snapshot must not block ignoring a duplicate.
-                    if (projector._idempotencyMode != IdempotencyMode.None && IsDuplicate(read.Metadata)) {
+                    // Check idempotency if enabled
+                    if (projector._idempotencyMode != IdempotencyMode.None && IsDuplicate(blobContent.Value.Details.Metadata)) {
                         return EventHandlingStatus.Ignored;
                     }
 
-                    current = read.Content.ToObjectFromJson<T>(projector._jsonOptions) ?? new T();
-                    etag    = read.ETag;
+                    current    = projector.ToObjectFromJson(blobContent.Value.Content);
+                    conditions = new BlobRequestConditions { IfMatch = blobContent.Value.Details.ETag };
                 }
 
                 // The user-supplied handler and the user-configurable JSON serialization run outside
-                // the store calls, so their own Azure exceptions are never mistaken for blob races
+                // the catch blocks, so their own Azure exceptions are never mistaken for blob races
                 var updated = await eventHandler(typedContext, current).NoContext();
                 var json    = projector.SerializeToUtf8Bytes(updated);
 
-                // Azure requires metadata values to be ASCII, while stream names and message ids
-                // can be arbitrary strings, so they are stored percent-encoded
-                var metadata = new Dictionary<string, string> {
-                    ["Stream"]         = BlobStore.EncodeMetadata(typedContext.Stream.ToString()),
-                    ["MessageId"]      = BlobStore.EncodeMetadata(typedContext.MessageId),
-                    ["StreamPosition"] = typedContext.StreamPosition.ToString(),
-                    ["GlobalPosition"] = typedContext.GlobalPosition.ToString()
+                var uploadOptions = new BlobUploadOptions {
+                    Conditions = conditions,
+                    HttpHeaders = new BlobHttpHeaders {
+                        ContentType = "application/json"
+                    },
+                    // Azure requires metadata values to be ASCII, while stream names and message ids
+                    // can be arbitrary strings, so they are stored percent-encoded
+                    Metadata = new Dictionary<string, string> {
+                        ["Stream"]         = Uri.EscapeDataString(typedContext.Stream.ToString()),
+                        ["MessageId"]      = Uri.EscapeDataString(typedContext.MessageId),
+                        ["StreamPosition"] = typedContext.StreamPosition.ToString(),
+                        ["GlobalPosition"] = typedContext.GlobalPosition.ToString()
+                    }
                 };
 
-                var write = await projector.Store.TryWriteAsync(blobName, json, metadata, etag, typedContext.CancellationToken).NoContext();
+                try {
+                    using var stream = new MemoryStream(json);
+                    await blobClient.UploadAsync(stream, uploadOptions, typedContext.CancellationToken).NoContext();
 
-                if (write.Success) return EventHandlingStatus.Success;
-
-                // Lost the optimistic concurrency race: re-read the state and try again
-                if (retries-- <= 0) return EventHandlingStatus.Failure;
+                    return EventHandlingStatus.Success;
+                } catch (RequestFailedException ex) when (IsConcurrencyConflict(ex)) {
+                    // Lost the optimistic concurrency race: re-read the state and try again
+                    if (retries-- <= 0) return EventHandlingStatus.Failure;
+                }
             }
 
             bool IsDuplicate(IDictionary<string, string> metadata) => projector._idempotencyMode switch {
@@ -198,9 +216,13 @@ public class BlobStorageProjector<T> : BaseEventHandler where T : class, new() {
                     typedContext.GlobalPosition <= currentGlobalPosition,
                 IdempotencyMode.ByMessageId =>
                     metadata.TryGetValue("MessageId", out var storedId) &&
-                    storedId == BlobStore.EncodeMetadata(typedContext.MessageId),
+                    storedId == Uri.EscapeDataString(typedContext.MessageId),
                 _ => false
             };
         }
+
+        static bool IsConcurrencyConflict(RequestFailedException ex)
+            => ex.Status is 412 or 409 &&
+                (ex.ErrorCode == BlobErrorCode.ConditionNotMet.ToString() || ex.ErrorCode == BlobErrorCode.BlobAlreadyExists.ToString());
     }
 }

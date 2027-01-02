@@ -10,10 +10,9 @@ public sealed class IntegrationFixture : IAsyncInitializer, IAsyncDisposable {
     AzuriteContainer _azuriteContainer = null!;
 
     public async Task InitializeAsync() {
-        // Pinned: azurite:latest shifts error-code precedence between releases (e.g. 3.38 checks
-        // blob leases before If-None-Match, returning LeaseIdMissing instead of ConditionNotMet).
+        // Start Azurite container for blob storage
         _azuriteContainer = new AzuriteBuilder()
-            .WithImage("mcr.microsoft.com/azure-storage/azurite:3.38.0")
+            .WithImage("mcr.microsoft.com/azure-storage/azurite:latest")
             .WithCommand("--skipApiVersionCheck")
             .Build();
         await _azuriteContainer.StartAsync();
