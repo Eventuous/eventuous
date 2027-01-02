@@ -112,7 +112,6 @@ public class RegistrationTests {
         var health = _server.Services.GetRequiredService<ISubscriptionHealth>() as SubscriptionHealthCheck;
 
         subs.Length.ShouldBe(2);
-        subs.ShouldAllBe(x => x.IsRunning);
 
         health.ShouldNotBeNull();
         var check = await health.CheckHealthAsync(new(), cancellationToken);

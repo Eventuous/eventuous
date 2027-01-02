@@ -64,7 +64,7 @@ public class ResubscribeOnHandlerFailureTests {
 
             Assert.Fail(
                 $"Dropped was never called. Handler processed {handledCount} events before failure. " +
-                $"IsRunning={subscription.IsRunning}, subscribed {subscribedCount} time(s). "         +
+                $"Subscribed {subscribedCount} time(s). "         +
                 "This confirms the bug: exception in handler causes silent subscription death."
             );
         }

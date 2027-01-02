@@ -1,6 +1,8 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
+using Shouldly;
+
 namespace Eventuous.Tests.Subscriptions;
 
 /// <summary>
@@ -22,4 +24,8 @@ static class Wait {
 
         return await condition();
     }
+
+    /// <summary>Waits for the condition, failing the test with <paramref name="because"/> at the deadline.</summary>
+    public static async Task Until(Func<bool> condition, string because, TimeSpan? timeout = null)
+        => (await Until(condition, timeout ?? TimeSpan.FromSeconds(5))).ShouldBeTrue(because);
 }

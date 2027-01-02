@@ -15,6 +15,13 @@ public interface IMessageSubscription {
     string SubscriptionId { get; }
 
     /// <summary>
+    /// Maximum consecutive transient failures before the subscription gives up and stops.
+    /// Zero means unlimited retries. Set before <see cref="Subscribe"/> to take effect.
+    /// Grouped subscriptions receive the group default during options configuration, which their own configuration can override.
+    /// </summary>
+    int MaxConsecutiveFailures { get; set; }
+
+    /// <summary>
     /// Starts the subscription, returning once it is up. One run per instance — calling it again before
     /// <see cref="Unsubscribe"/> completes throws <see cref="InvalidOperationException"/>. A subscription
     /// that failed to come up isn't running, so it can be started again.

@@ -55,12 +55,13 @@ public class SubscriptionRunTests {
     }
 
     /// <summary>
-    /// The graceful token means "stop being graceful", never "stop": a release that ignores it is still awaited,
-    /// or the next run reads a checkpoint the previous one hadn't finished writing.
+    /// The graceful budget bounds teardown: a release that ignores the token is still invoked, but not
+    /// awaited past the budget — an unbounded wait would let teardown outlast the caller's deadline (a
+    /// group lease, say) and overlap with the replacement holder.
     /// </summary>
     [Test]
     [Timeout(10_000)]
-    public async Task Teardown_waits_for_a_release_that_ignores_the_graceful_token(CancellationToken ct) {
+    public async Task Teardown_does_not_wait_past_the_graceful_budget_for_a_release_that_ignores_it(CancellationToken ct) {
         var entered  = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var letGo    = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var released = false;
@@ -80,12 +81,33 @@ public class SubscriptionRunTests {
         var stopping = run.Stop(expired.Token, Log).AsTask();
         await entered.Task.WaitAsync(ct);
 
-        stopping.IsCompleted.ShouldBeFalse("an expired budget must not cut a release off part-way");
+        await stopping.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        released.ShouldBeFalse("the budget expired, so the release is abandoned rather than awaited");
 
         letGo.TrySetResult();
-        await stopping;
+    }
 
-        released.ShouldBeTrue("every release is awaited to completion regardless of the graceful token");
+    /// <summary>
+    /// Within the budget the release is still awaited to completion — the bound only cuts off releases
+    /// that ignore it.
+    /// </summary>
+    [Test]
+    [Timeout(10_000)]
+    public async Task Teardown_awaits_a_release_that_finishes_within_the_graceful_budget(CancellationToken ct) {
+        var released = false;
+        var run      = new SubscriptionRun(CancellationToken.None);
+
+        run.OnDisconnect(async token => {
+            await Task.Delay(100, token);
+            released = true;
+        });
+
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        await run.Stop(budget.Token, Log).AsTask().WaitAsync(ct);
+
+        released.ShouldBeTrue("a release that honors the budget is awaited to completion");
     }
 
     /// <summary>

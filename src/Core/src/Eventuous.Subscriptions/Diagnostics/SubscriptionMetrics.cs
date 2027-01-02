@@ -39,7 +39,7 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
         var getGaps = measures.ToArray();
 
         // Replaced as a whole and never mutated, so gap time always sees the result of complete collections.
-        IReadOnlyDictionary<string, EndOfStream> streams = new Dictionary<string, EndOfStream>();
+        IReadOnlyDictionary<string, CacheEntry> streams = new Dictionary<string, CacheEntry>();
         var  publishLock         = new object();
         long lastCollection      = 0;
         long publishedCollection = 0;
@@ -76,20 +76,21 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
 
         IEnumerable<Measurement<double>> ObserveTimeValues()
             => Volatile.Read(ref streams).Values.Select(
-                x => Measure(Math.Round((_checkpointMetrics.GetLastTimestamp(x.SubscriptionId) - x.Timestamp).TotalSeconds), x.SubscriptionId)
+                x => Measure(Math.Round((_checkpointMetrics.GetLastTimestamp(x.Reading.SubscriptionId) - x.Reading.Timestamp).TotalSeconds), x.Reading.SubscriptionId)
             );
 
         IEnumerable<Measurement<long>> ObserveGapValues(GetSubscriptionEndOfStream[] getEndOfStreams) {
             var collection = Interlocked.Increment(ref lastCollection);
 
             // Collection-local: neither successful reads nor failures survive into the next scrape.
-            Dictionary<object, EndOfStream> sources  = new();
-            Dictionary<string, EndOfStream> observed = new();
-            List<Measurement<long>>         values   = [];
+            Dictionary<object, EndOfStream>            sources     = new();
+            Dictionary<string, CacheEntry>             observed    = new();
+            List<Measurement<long>>                    values      = [];
+            HashSet<GetSubscriptionEndOfStream>        invalidated = [];
 
             foreach (var measure in getEndOfStreams) {
                 try {
-                    var endOfStream = GetEndOfStream(measure, sources);
+                    var endOfStream = GetEndOfStream(measure, sources, invalidated);
 
                     if (endOfStream == EndOfStream.Invalid) continue;
 
@@ -98,36 +99,37 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
                     // Such a subscription is caught up to this observation, not negatively behind.
                     var gap = endOfStream.Position > lastProcessed ? endOfStream.Position - lastProcessed : 0;
                     values.Add(Measure((long)gap, endOfStream.SubscriptionId));
-                    observed[endOfStream.SubscriptionId] = endOfStream;
+                    observed[endOfStream.SubscriptionId] = new(endOfStream, measure);
                 } catch (Exception e) {
                     // One broken measure, such as a custom source key that throws, must not affect the others.
                     Log.MetricCollectionFailed("Subscription Gap", e);
                 }
             }
 
-            Publish(collection, observed);
+            Publish(collection, observed, invalidated);
 
             return values;
         }
 
-        EndOfStream GetEndOfStream(GetSubscriptionEndOfStream measure, Dictionary<object, EndOfStream> sources) {
-            if (measure.Target is not RegisteredSubscriptionMeasure registration) return ReadEndOfStream(measure);
+        EndOfStream GetEndOfStream(GetSubscriptionEndOfStream measure, Dictionary<object, EndOfStream> sources, HashSet<GetSubscriptionEndOfStream> invalidated) {
+            if (measure.Target is not RegisteredSubscriptionMeasure registration) return ReadEndOfStream(measure, invalidated);
 
             if (!sources.TryGetValue(registration.SourceKey, out var endOfStream)) {
-                endOfStream = ReadEndOfStream(measure);
+                endOfStream = ReadEndOfStream(measure, invalidated);
                 sources.Add(registration.SourceKey, endOfStream);
             }
 
             return endOfStream == EndOfStream.Invalid ? endOfStream : endOfStream with { SubscriptionId = registration.SubscriptionId };
         }
 
-        void Publish(long collection, Dictionary<string, EndOfStream> observed) {
+        void Publish(long collection, Dictionary<string, CacheEntry> observed, HashSet<GetSubscriptionEndOfStream> invalidated) {
             lock (publishLock) {
                 // Collections can overlap when there are several metric readers. A newer one has already published.
                 if (collection < publishedCollection) return;
 
-                // Subscriptions that could not be read this time keep their last known tail.
-                foreach (var (id, endOfStream) in streams) observed.TryAdd(id, endOfStream);
+                foreach (var (id, entry) in streams) {
+                    if (!invalidated.Contains(entry.Measure)) observed.TryAdd(id, entry);
+                }
 
                 publishedCollection = collection;
                 Volatile.Write(ref streams, observed);
@@ -163,7 +165,7 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
             return tags;
         }
 
-        EndOfStream ReadEndOfStream(GetSubscriptionEndOfStream getEndOfStream) {
+        EndOfStream ReadEndOfStream(GetSubscriptionEndOfStream getEndOfStream, HashSet<GetSubscriptionEndOfStream> invalidated) {
             using var cts = new CancellationTokenSource(500);
 
             try {
@@ -171,8 +173,16 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
 
                 var endOfStream = t.IsCompletedSuccessfully ? t.Result : t.NoContext().GetAwaiter().GetResult();
 
-                // Custom measures can return a default value, which has no subscription ID.
-                return string.IsNullOrEmpty(endOfStream.SubscriptionId) ? EndOfStream.Invalid : endOfStream;
+                // The single-active gate signals inactivity with a null subscription ID; that evicts
+                // the cached tail. Provider read failures return Invalid ("error") or throw; both
+                // preserve the last-known tail so a transient failure doesn't blank the series.
+                if (string.IsNullOrEmpty(endOfStream.SubscriptionId)) {
+                    invalidated.Add(getEndOfStream);
+
+                    return EndOfStream.Invalid;
+                }
+
+                return endOfStream == EndOfStream.Invalid ? EndOfStream.Invalid : endOfStream;
             } catch (Exception e) {
                 Log.MetricCollectionFailed("Subscription Gap", e);
 
@@ -212,6 +222,8 @@ public sealed class SubscriptionMetrics : IWithCustomTags, IDisposable {
     }
 
     internal record SubscriptionMetricsContext(string EventHandler, IMessageConsumeContext Context);
+
+    record CacheEntry(EndOfStream Reading, GetSubscriptionEndOfStream Measure);
 
     delegate IEnumerable<Measurement<T>> ObserveMetric<T>() where T : struct;
 }

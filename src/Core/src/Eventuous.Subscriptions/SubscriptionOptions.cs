@@ -35,8 +35,8 @@ public abstract record SubscriptionOptions {
     /// five seconds.
     /// </summary>
     /// <remarks>
-    /// Not a deadline: teardown waits for every release regardless. Once it elapses releases are asked to drop
-    /// what's optional, but essential work — the final checkpoint flush above all — still completes.
+    /// Bounds each release wait. Releases that ignore cancellation are abandoned after the timeout; ordinary
+    /// reconnects pass <see cref="CancellationToken.None"/> and await every release.
     /// </remarks>
     public TimeSpan TeardownTimeout { get; set; } = DefaultTeardownTimeout;
 
@@ -44,6 +44,20 @@ public abstract record SubscriptionOptions {
     /// Default for <see cref="TeardownTimeout"/>, and its fallback when set to a value that can't be waited on.
     /// </summary>
     public static readonly TimeSpan DefaultTeardownTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Maximum number of consecutive transient failures (drops with failed reconnects) before the
+    /// subscription gives up, reports <see cref="DropReason.Terminal"/>, and stops. A period of stable
+    /// connection longer than <see cref="RetryDelay"/> resets the counter. Default is 0 (unlimited retries).
+    /// Single-active groups use <see cref="SingleActive.SingleActiveOptions.MaxConsecutiveFailures"/> as the
+    /// default during registration; the subscription's own configuration can override it.
+    /// </summary>
+    public int MaxConsecutiveFailures { get; set; } = DefaultMaxConsecutiveFailures;
+
+    /// <summary>
+    /// Default for <see cref="MaxConsecutiveFailures"/>: unlimited retries.
+    /// </summary>
+    public static readonly int DefaultMaxConsecutiveFailures = 0;
 }
 
 public abstract record SubscriptionWithCheckpointOptions : SubscriptionOptions {

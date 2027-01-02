@@ -26,14 +26,13 @@ public class SubscriptionShutdownTests {
         await host.CancelAsync();
         subscription.Fail();
 
-        (await Wait.Until(() => !subscription.IsRunning, TimeSpan.FromSeconds(5)))
-            .ShouldBeTrue("the cancelled subscription should have finished stopping");
+        // Unsubscribe returns only once the supervisor has finished, so this bounds the stop.
+        await subscription.Unsubscribe(_ => { }, ct).AsTask().WaitAsync(TimeSpan.FromSeconds(5), ct);
 
         // Ten retry delays after it stopped: an unwanted replacement run would have connected by now.
         await Task.Delay(TimeSpan.FromMilliseconds(200), ct);
 
         subscription.Connects.ShouldBe(1, "a subscription that is already stopping has nothing to reconnect to");
-        subscription.IsRunning.ShouldBeFalse();
     }
 
     /// <summary>
@@ -90,13 +89,55 @@ public class SubscriptionShutdownTests {
             await subscription.Unsubscribe(_ => Interlocked.Increment(ref stops), ct);
             await second;
 
+            // Both callers returned, so the subscription is down either way — StopSession unpublishes the
+            // session before returning.
             stops.ShouldBe(2, "both callers asked to be told the subscription stopped, and for both of them it is");
-            subscription.IsRunning.ShouldBeFalse("both callers returned, so the subscription is down either way");
         }
 
         var reported = logs.Contains("CancellationTokenSource has been disposed");
 
         reported.ShouldBeFalse("a supervisor that finished before the second caller reached it is not a disconnect failure");
+    }
+
+    /// <summary>
+    /// An ordinary reconnect has no caller holding a deadline, so a release that outlasts the teardown
+    /// budget is still awaited to completion — the next Connect must not overlap a still-releasing run.
+    /// With bounded abandonment on this path the second Connect would start after the budget expires.
+    /// </summary>
+    [Test]
+    [Timeout(10_000)]
+    public async Task Reconnect_awaits_slow_release_to_completion_before_next_connect(CancellationToken ct) {
+        var releaseStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowRelease   = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var subscription = new SlowReleaseSubscription(
+            new() {
+                SubscriptionId   = "test-slow-release-reconnect",
+                RetryDelay       = ShortRetry,
+                TeardownTimeout = TimeSpan.FromMilliseconds(100)
+            },
+            new ConsumePipe(),
+            new CapturingLoggerFactory(),
+            releaseStarted,
+            allowRelease
+        );
+
+        await subscription.Subscribe(_ => { }, (_, _, _) => { }, ct);
+        (await Wait.Until(() => subscription.Connects == 1, TimeSpan.FromSeconds(5))).ShouldBeTrue();
+
+        subscription.Fail();
+
+        await releaseStarted.Task.WaitAsync(ct);
+
+        // Well past the 100ms teardown budget: bounded abandonment would have started the second Connect.
+        await Task.Delay(300, ct);
+
+        subscription.Connects.ShouldBe(1, "a reconnect must await the previous run's release to completion");
+
+        allowRelease.TrySetResult();
+
+        (await Wait.Until(() => subscription.Connects == 2, TimeSpan.FromSeconds(5))).ShouldBeTrue("the reconnect proceeds once the release completes");
+
+        await subscription.Unsubscribe(_ => { }, ct);
     }
 
     /// <summary>
@@ -106,22 +147,26 @@ public class SubscriptionShutdownTests {
 
     record TestSubscriptionOptions : SubscriptionOptions;
 
-    /// <summary>
-    /// Counts its connects and hands out the run to fail; the run is kept past its own teardown on purpose,
-    /// since failing a retired run is exactly what these tests are about.
-    /// </summary>
     class TestSubscription(TestSubscriptionOptions options, ConsumePipe pipe, ILoggerFactory loggerFactory)
-        : EventSubscription<TestSubscriptionOptions>(options, pipe, loggerFactory, null) {
-        int              _connects;
-        SubscriptionRun? _run;
+        : CountingSubscription<TestSubscriptionOptions>(options, pipe, loggerFactory);
 
-        public int Connects => Volatile.Read(ref _connects);
-
-        public void Fail() => Volatile.Read(ref _run)?.Fail(DropReason.SubscriptionError, new InvalidOperationException("Simulated failure during shutdown"));
-
-        protected override ValueTask Connect(SubscriptionRun run) {
-            Volatile.Write(ref _run, run);
-            Interlocked.Increment(ref _connects);
+    /// <summary>
+    /// Registers a release on the first run that blocks until the test lets it go, so the reconnect
+    /// path's wait (or abandonment) of that release is observable via the connect count.
+    /// </summary>
+    class SlowReleaseSubscription(
+            TestSubscriptionOptions options,
+            ConsumePipe             pipe,
+            ILoggerFactory          loggerFactory,
+            TaskCompletionSource    releaseStarted,
+            TaskCompletionSource    allowRelease
+        ) : CountingSubscription<TestSubscriptionOptions>(options, pipe, loggerFactory) {
+        protected override ValueTask OnConnect(SubscriptionRun run, int attempt) {
+            if (attempt == 0)
+                run.OnDisconnect(async _ => {
+                    releaseStarted.TrySetResult();
+                    await allowRelease.Task;
+                });
 
             return default;
         }

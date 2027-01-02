@@ -10,6 +10,9 @@ public interface ISubscriptionHealth {
     void ReportHealthy(string subscriptionId);
 
     void ReportUnhealthy(string subscriptionId, Exception? exception);
+
+    /// <summary>Removes any report for the subscription, e.g. when this instance no longer runs it.</summary>
+    void Remove(string subscriptionId);
 }
 
 public class SubscriptionHealthCheck : ISubscriptionHealth, IHealthCheck {
@@ -44,4 +47,6 @@ public class SubscriptionHealthCheck : ISubscriptionHealth, IHealthCheck {
     public void ReportHealthy(string subscriptionId) => _healthReports[subscriptionId] = HealthReport.Healthy();
 
     public void ReportUnhealthy(string subscriptionId, Exception? exception) => _healthReports[subscriptionId] = HealthReport.Unhealthy(exception);
+
+    public void Remove(string subscriptionId) => _healthReports.TryRemove(subscriptionId, out _);
 }

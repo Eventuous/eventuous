@@ -22,14 +22,12 @@ public class SupervisorTests {
 
         await Should.ThrowAsync<InvalidOperationException>(() => subscription.Subscribe(_ => { }, (_, _, _) => { }, ct).AsTask());
 
-        subscription.IsRunning.ShouldBeFalse("a first connect that gave up must not be considered running");
-
         // Long enough that a retry would have landed if the loop kept going after the return.
         await Task.Delay(subscription.RetryDelayForTests + TimeSpan.FromMilliseconds(200), ct);
         subscription.Connects.ShouldBe(1, "a failed first connect must not be retried");
 
+        // Subscribing again must succeed — a session left published by the failed attempt would refuse with "already running".
         await subscription.Subscribe(_ => { }, (_, _, _) => { }, ct);
-        subscription.IsRunning.ShouldBeTrue("a subscription that gave up once must still be able to start later");
 
         await subscription.Unsubscribe(_ => { }, ct);
     }
@@ -53,7 +51,7 @@ public class SupervisorTests {
         (await Wait.Until(() => subscription.Connects >= 3, TimeSpan.FromSeconds(5)))
             .ShouldBeTrue($"the failing reconnect should have been retried, only saw {subscription.Connects} connects");
 
-        (await Wait.Until(() => subscription.IsRunning && transitions.Up, TimeSpan.FromSeconds(5)))
+        (await Wait.Until(() => transitions.Up, TimeSpan.FromSeconds(5)))
             .ShouldBeTrue("the subscription should have come back up after the transient connect failure");
 
         await subscription.Unsubscribe(_ => { }, ct);
@@ -68,9 +66,8 @@ public class SupervisorTests {
     public async Task A_throwing_OnSubscribed_does_not_end_the_run(CancellationToken ct) {
         var subscription = new FakeSubscription(retryDelay: TimeSpan.FromMilliseconds(50));
 
+        // Returning without throwing is the handshake completing, the throwing OnSubscribed notwithstanding.
         await subscription.Subscribe(_ => throw new InvalidOperationException("boom from OnSubscribed"), (_, _, _) => { }, ct);
-
-        subscription.IsRunning.ShouldBeTrue("Subscribe should still have completed the handshake");
 
         await Task.Delay(subscription.RetryDelayForTests + TimeSpan.FromMilliseconds(200), ct);
 
@@ -128,7 +125,6 @@ public class SupervisorTests {
         await subscription.Unsubscribe(_ => called = true, ct);
 
         called.ShouldBeTrue("the subscription is stopped, which is what the callback reports");
-        subscription.IsRunning.ShouldBeFalse();
     }
 
     /// <summary>
@@ -169,8 +165,8 @@ public class SupervisorTests {
         logs.Contains("Gave up waiting for the subscription to stop")
             .ShouldBeTrue("giving up on a stop in progress is worth a line of its own, since nothing throws to say it");
 
-        // A teardown that outlived the caller must not leave the subscription refusing to start again.
-        subscription.IsRunning.ShouldBeFalse("a stop that timed out still gives up ownership of the session");
+        // A teardown that outlived the caller must not leave the subscription refusing to start again:
+        // subscribing succeeds only once the timed-out stop gave up ownership of the session.
         await Should.NotThrowAsync(() => subscription.Subscribe(_ => { }, (_, _, _) => { }, ct).AsTask());
 
         releaseTeardown.SetResult();
@@ -247,11 +243,14 @@ public class SupervisorTests {
         };
 
         await subscription.Subscribe(_ => { }, (_, _, _) => { }, ct);
-        subscription.IsRunning.ShouldBeTrue();
 
         await subscription.DisposeAsync();
 
-        subscription.IsRunning.ShouldBeFalse("a disposed subscription that keeps its supervisor is one that keeps reconnecting into a disposed pipe");
+        // A supervisor that survived disposal would keep reconnecting into the disposed pipe.
+        var connectsAfterDispose = subscription.Connects;
+        await Task.Delay(200, ct);
+
+        subscription.Connects.ShouldBe(connectsAfterDispose, "a disposed subscription must not keep reconnecting into the disposed pipe");
         disconnects.ShouldBe(1, "the transport is released first, which is the whole point of stopping before disposing");
         filter.Disposals.ShouldBe(1);
 
@@ -319,7 +318,8 @@ public class SupervisorTests {
 
             await Task.WhenAll(subscribed, disposed);
 
-            subscription.IsRunning.ShouldBeFalse($"iteration {i}: a session that survived DisposeAsync has nothing left to stop it");
+            // A session that survived disposal would still have its run live — nothing would have stopped it.
+            (subscription.Run?.Ended.IsCompleted ?? true).ShouldBeTrue($"iteration {i}: a session that survived DisposeAsync has nothing left to stop it");
         }
     }
 
@@ -392,7 +392,7 @@ public class SupervisorTests {
         await subscription.Subscribe(_ => { }, (_, _, _) => { }, ct);
 
         subscription.Connects.ShouldBe(2, "the retry must start a run of its own rather than returning against the dying session");
-        subscription.IsRunning.ShouldBeTrue("the retry must leave the subscription up");
+        subscription.Run!.Ended.IsCompleted.ShouldBeFalse("the retry must leave the subscription up");
 
         await subscription.Unsubscribe(_ => { }, ct);
     }
@@ -412,14 +412,8 @@ public class SupervisorTests {
 
         await subscription.Subscribe(_ => { }, (_, reason, _) => firstDrops.Enqueue(reason), ct);
 
-        // Check the message, not just the type — a connect failure is an InvalidOperationException too.
-        var refused = await Should.ThrowAsync<InvalidOperationException>(
-            () => subscription.Subscribe(_ => { }, (_, reason, _) => secondDrops.Enqueue(reason), ct).AsTask()
-        );
-
-        refused.Message.ShouldContain("already running");
-
-        subscription.IsRunning.ShouldBeTrue("a refused caller must leave the running subscription alone");
+        // A refused caller must not be wired into the live run.
+        await AssertSubscribeRefused(subscription, (_, reason, _) => secondDrops.Enqueue(reason), ct);
 
         release.TrySetResult();
 
@@ -461,6 +455,172 @@ public class SupervisorTests {
         var reported = drops.Single();
         reported.Reason.ShouldBe(reason);
         reported.Exception.ShouldBeSameAs(failure, "the cause must arrive as it was raised, not re-wrapped or replaced");
+    }
+
+    /// <summary>
+    /// A terminal supervisor failure (the loop itself dying, not a transport drop) is reported as
+    /// <see cref="DropReason.Terminal"/> — distinct from the recoverable drops the supervisor retries —
+    /// so a holder can tell them apart. An explicit Unsubscribe reports no drop at all.
+    /// </summary>
+    [Test]
+    [Timeout(10_000)]
+    public async Task A_terminal_supervisor_failure_reports_Terminal(CancellationToken ct) {
+        var drops = new ConcurrentQueue<DropReason>();
+        var subscription = new FakeSubscription(retryDelay: TimeSpan.FromMilliseconds(20)) { FailSecondCreateRun = true };
+
+        await subscription.Subscribe(_ => { }, (_, reason, _) => drops.Enqueue(reason), ct);
+
+        subscription.Run!.Fail(DropReason.ServerError, new InvalidOperationException("connection lost"));
+
+        (await Wait.Until(() => drops.Contains(DropReason.Terminal), TimeSpan.FromSeconds(5)))
+            .ShouldBeTrue("a terminal supervisor failure reports Terminal");
+
+        drops.ShouldNotContain(DropReason.SubscriptionError, "Terminal replaces SubscriptionError for the terminal path only");
+
+        // Terminal is reported in the supervisor's finally as the session retires; subscribing again must
+        // succeed once the previous session is gone.
+        await SubscribeWhenRetired(subscription, ct);
+
+        await subscription.Unsubscribe(_ => { }, ct);
+    }
+
+    [Test]
+    [Timeout(10_000)]
+    public async Task A_recoverable_drop_does_not_report_Terminal(CancellationToken ct) {
+        var drops = new ConcurrentQueue<DropReason>();
+        var subscription = new FakeSubscription(retryDelay: TimeSpan.FromMilliseconds(20));
+
+        await subscription.Subscribe(_ => { }, (_, reason, _) => drops.Enqueue(reason), ct);
+
+        subscription.Run!.Fail(DropReason.ServerError, new InvalidOperationException("blip"));
+
+        (await Wait.Until(() => subscription.Connects >= 2, TimeSpan.FromSeconds(5)))
+            .ShouldBeTrue("the drop is recovered by a reconnect");
+
+        drops.ShouldNotContain(DropReason.Terminal, "a recoverable drop is retried, not terminal");
+
+        await subscription.Unsubscribe(_ => { }, ct);
+    }
+
+    [Test]
+    [Timeout(10_000)]
+    public async Task Bounded_retries_give_up_after_MaxConsecutiveFailures(CancellationToken ct) {
+        var drops = new ConcurrentQueue<DropReason>();
+
+        var subscription = new FakeSubscription(retryDelay: TimeSpan.FromMilliseconds(20)) {
+            FailConnect = attempt => attempt == 0 ? null : new InvalidOperationException("still down")
+        };
+        subscription.MaxConsecutiveFailures = 3;
+
+        await subscription.Subscribe(_ => { }, (_, reason, _) => drops.Enqueue(reason), ct);
+
+        subscription.Run!.Fail(DropReason.ServerError, new InvalidOperationException("connection lost"));
+
+        (await Wait.Until(() => drops.Contains(DropReason.Terminal), TimeSpan.FromSeconds(5)))
+            .ShouldBeTrue("bounded retries exhausted reports Terminal");
+
+        subscription.Connects.ShouldBeLessThanOrEqualTo(5, "gives up after MaxConsecutiveFailures instead of retrying forever");
+    }
+
+    [Test]
+    [Timeout(10_000)]
+    public async Task Failed_reconnects_do_not_reset_the_consecutive_failure_counter(CancellationToken ct) {
+        var drops = new ConcurrentQueue<DropReason>();
+
+        var subscription = new FakeSubscription(retryDelay: TimeSpan.FromMilliseconds(20)) {
+            FailConnect = attempt => attempt == 0 ? null : new InvalidOperationException("still down")
+        };
+        subscription.MaxConsecutiveFailures = 3;
+
+        await subscription.Subscribe(_ => { }, (_, reason, _) => {
+            drops.Enqueue(reason);
+            Thread.Sleep(50);
+        }, ct);
+
+        subscription.Run!.Fail(DropReason.ServerError, new InvalidOperationException("connection lost"));
+
+        try {
+            // Terminal is reported as the session retires, so waiting for it bounds the give-up.
+            (await Wait.Until(() => drops.Contains(DropReason.Terminal), TimeSpan.FromSeconds(2)))
+                .ShouldBeTrue("failed reconnects must exhaust the limit even when drop callbacks take longer than RetryDelay");
+
+            subscription.Connects.ShouldBe(3, "three consecutive failures means the initial run and two failed reconnects");
+        } finally {
+            await subscription.Unsubscribe(_ => { }, ct);
+        }
+    }
+
+    [Test]
+    [Timeout(10_000)]
+    public async Task Terminal_retry_exhaustion_stops_the_final_run_before_retiring_the_session(CancellationToken ct) {
+        var releaseStarted  = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completeRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var drops           = new ConcurrentQueue<DropReason>();
+
+        var subscription = new FakeSubscription {
+            OnDisconnectAsync = _ => {
+                releaseStarted.TrySetResult();
+
+                return completeRelease.Task;
+            }
+        };
+        subscription.MaxConsecutiveFailures = 1;
+
+        await subscription.Subscribe(_ => { }, (_, reason, _) => drops.Enqueue(reason), ct);
+
+        subscription.Run!.Fail(DropReason.ServerError, new InvalidOperationException("connection lost"));
+
+        try {
+            (await Wait.Until(() => releaseStarted.Task.IsCompleted || drops.Contains(DropReason.Terminal), TimeSpan.FromSeconds(5)))
+                .ShouldBeTrue("the terminal path should stop the run or retire the session");
+
+            releaseStarted.Task.IsCompleted.ShouldBeTrue("the final run must be stopped before the supervisor exits");
+
+            // Still published while the releases are blocked: a second Subscribe is refused.
+            await AssertSubscribeRefused(subscription, (_, _, _) => { }, ct);
+        } finally {
+            completeRelease.TrySetResult();
+        }
+
+        (await Wait.Until(() => drops.Contains(DropReason.Terminal), TimeSpan.FromSeconds(5)))
+            .ShouldBeTrue("the session retires after the final run's releases complete");
+    }
+
+    [Test]
+    [Timeout(10_000)]
+    public async Task Zero_MaxConsecutiveFailures_means_unlimited_retries(CancellationToken ct) {
+        var drops = new ConcurrentQueue<DropReason>();
+
+        var subscription = new FakeSubscription(retryDelay: TimeSpan.FromMilliseconds(20)) {
+            FailConnect = attempt => attempt == 0 ? null : new InvalidOperationException("still down")
+        };
+
+        await subscription.Subscribe(_ => { }, (_, reason, _) => drops.Enqueue(reason), ct);
+
+        subscription.Run!.Fail(DropReason.ServerError, new InvalidOperationException("connection lost"));
+
+        (await Wait.Until(() => subscription.Connects >= 5, TimeSpan.FromSeconds(5)))
+            .ShouldBeTrue("unlimited retries keep going");
+
+        drops.ShouldNotContain(DropReason.Terminal, "default (0) means unlimited, never gives up");
+
+        var connects = subscription.Connects;
+        (await Wait.Until(() => subscription.Connects > connects, TimeSpan.FromSeconds(5)))
+            .ShouldBeTrue("still running after many failures");
+
+        await subscription.Unsubscribe(_ => { }, ct);
+    }
+
+    [Test]
+    [Timeout(10_000)]
+    public async Task Unsubscribe_reports_no_drop(CancellationToken ct) {
+        var drops = new ConcurrentQueue<DropReason>();
+        var subscription = new FakeSubscription();
+
+        await subscription.Subscribe(_ => { }, (_, reason, _) => drops.Enqueue(reason), ct);
+        await subscription.Unsubscribe(_ => { }, ct);
+
+        drops.ShouldBeEmpty("an explicit stop is a clean shutdown, not a failure to report");
     }
 
     public static IEnumerable<Func<(DropReason, Exception)>> Failures() {
@@ -529,6 +689,31 @@ public class SupervisorTests {
 
 
 
+    /// <summary>
+    /// Subscribes expecting refusal and checks the message, not just the type — a connect failure is an
+    /// InvalidOperationException too, so only "already running" proves the session was published.
+    /// </summary>
+    static async Task AssertSubscribeRefused(FakeSubscription subscription, OnDropped onDropped, CancellationToken ct) {
+        var refused = await Should.ThrowAsync<InvalidOperationException>(() => subscription.Subscribe(_ => { }, onDropped, ct).AsTask());
+        refused.Message.ShouldContain("already running");
+    }
+
+    /// <summary>
+    /// Subscribes once any previous session has retired — Subscribe refuses with "already running" while
+    /// one is still published, which is a brief window after a terminal report.
+    /// </summary>
+    static async Task SubscribeWhenRetired(FakeSubscription subscription, CancellationToken ct) {
+        while (true) {
+            try {
+                await subscription.Subscribe(_ => { }, (_, _, _) => { }, ct);
+
+                return;
+            } catch (InvalidOperationException e) when (e.Message.Contains("already running")) {
+                await Task.Delay(10, ct);
+            }
+        }
+    }
+
     record TestOptions : SubscriptionOptions;
 
     /// <summary>
@@ -536,18 +721,13 @@ public class SupervisorTests {
     /// delay, and what Disconnect is handed.
     /// </summary>
     sealed class FakeSubscription(TimeSpan? retryDelay = null, ILoggerFactory? loggerFactory = null, ConsumePipe? pipe = null)
-        : EventSubscription<TestOptions>(
+        : CountingSubscription<TestOptions>(
             new() { SubscriptionId = $"supervisor-{Guid.NewGuid()}", RetryDelay = retryDelay ?? TimeSpan.FromMilliseconds(20) },
             pipe ?? new ConsumePipe().AddDefaultConsumer(new NoOpHandler()),
-            loggerFactory,
-            null
+            loggerFactory
         ) {
-        int              _connects;
-        int              _livePumps;
-        int              _maxLivePumpsAtConnect;
-        SubscriptionRun? _run;
-
-        public int Connects => Volatile.Read(ref _connects);
+        int _livePumps;
+        int _maxLivePumpsAtConnect;
 
         /// <summary>
         /// Pumps seen running at the moment a connect started. Above zero means a run began alongside its
@@ -559,11 +739,6 @@ public class SupervisorTests {
         /// When each connect started, so a test can assert on the gaps between them.
         /// </summary>
         public ConcurrentQueue<long> ConnectTicks { get; } = new();
-
-        /// <summary>
-        /// The run from the most recent Connect, kept past its own teardown since some tests fail it after the fact.
-        /// </summary>
-        public SubscriptionRun? Run => Volatile.Read(ref _run);
 
         public TimeSpan RetryDelayForTests => Options.RetryDelay;
 
@@ -590,9 +765,21 @@ public class SupervisorTests {
         /// </summary>
         public bool FailRunOnCancellation { get; init; }
 
-        protected override ValueTask Connect(SubscriptionRun run) {
-            var attempt = Interlocked.Increment(ref _connects) - 1;
-            Volatile.Write(ref _run, run);
+        /// <summary>
+        /// Makes the second CreateRun (the first resubscribe after a drop) throw, which kills the supervisor
+        /// loop itself — a terminal failure, not a transport drop.
+        /// </summary>
+        public bool FailSecondCreateRun { get; init; }
+
+        int _createRuns;
+
+        protected override SubscriptionRun CreateRun(CancellationToken lifetime) {
+            if (FailSecondCreateRun && Interlocked.Increment(ref _createRuns) == 2) throw new InvalidOperationException("cannot create a replacement run");
+
+            return base.CreateRun(lifetime);
+        }
+
+        protected override ValueTask OnConnect(SubscriptionRun run, int attempt) {
             ConnectTicks.Enqueue(Stopwatch.GetTimestamp());
 
             // Assigned below, but the callback awaiting it is registered here, unconditionally, so teardown
