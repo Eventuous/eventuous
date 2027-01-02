@@ -6,8 +6,10 @@ using Eventuous.Subscriptions;
 using Eventuous.Subscriptions.Context;
 using Eventuous.Subscriptions.Filters;
 using Eventuous.TestHelpers.TUnit.Logging;
+using Eventuous.Tests.Subscriptions;
 using Eventuous.Tests.Subscriptions.Base;
 using RabbitMQ.Client.Exceptions;
+using TUnit.Assertions.Enums;
 
 namespace Eventuous.Tests.RabbitMq;
 
@@ -125,6 +127,52 @@ public class TransportFailureSpec(RabbitMqFixture fixture) {
     }
 
     [Test]
+    public async Task Does_not_handle_buffered_deliveries_after_one_fails(CancellationToken cancellationToken) {
+        var serializer = new BlockingSerializer();
+        serializer.Release();
+
+        var fail                = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var logs                = new CapturingLoggerFactory(LogLevel.Debug);
+        var workerIsDone        = false;
+        var handledWhileDropped = -1;
+        _handler.FailNext(fail.Task);
+
+        await Subscribe(
+            whileDropping: async () => {
+                // The run's token isn't cancelled until this returns
+                await WaitUntil(() => Task.FromResult(WorkerIsDone()), cancellationToken);
+                Volatile.Write(ref workerIsDone, WorkerIsDone());
+                Volatile.Write(ref handledWhileDropped, _handler.Handled.Count);
+            },
+            serializer: serializer,
+            throwOnError: true,
+            loggerFactory: logs
+        );
+
+        TestEvent[] events = [TestEvent.Create(), TestEvent.Create()];
+
+        try {
+            foreach (var evt in events) await Produce(evt, cancellationToken);
+
+            // The second delivery is waiting for the handler to finish with the first one
+            await WaitUntil(() => Task.FromResult(serializer.Deserialized.Count == 2), cancellationToken);
+            await Assert.That(serializer.Deserialized.Cast<TestEvent>()).IsEquivalentTo(events, CollectionOrdering.Matching);
+        } finally {
+            fail.SetResult();
+        }
+
+        await WaitUntil(() => Task.FromResult(events.All(_handler.Handled.Contains) && Volatile.Read(ref handledWhileDropped) >= 0), cancellationToken);
+        await Assert.That(Volatile.Read(ref workerIsDone)).IsTrue();
+        await Assert.That(Volatile.Read(ref handledWhileDropped)).IsEqualTo(0);
+        await Assert.That(_handler.Handled).IsEquivalentTo(events, CollectionOrdering.Matching);
+
+        return;
+
+        // The second delivery is either handled or left for the next run
+        bool WorkerIsDone() => _handler.Handled.Count > 0 || logs.Count("its run is over") > 0;
+    }
+
+    [Test]
     public async Task Resubscribes_when_the_broker_closes_the_channel(CancellationToken cancellationToken) {
         // Acknowledging a delivery the channel never had is a protocol error, which the broker answers by
         // closing the channel and leaving the connection open.
@@ -215,11 +263,15 @@ public class TransportFailureSpec(RabbitMqFixture fixture) {
     /// Runs inside the drop callback, which holds the supervisor back from tearing the failed run down.
     /// </param>
     /// <param name="serializer">Custom event serializer.</param>
+    /// <param name="throwOnError">Whether a handler failure ends the run.</param>
+    /// <param name="loggerFactory">Custom logger factory.</param>
     async Task Subscribe(
             bool                                               automaticRecovery = true,
             RabbitMqSubscription.HandleEventProcessingFailure? failureHandler    = null,
             Func<Task>?                                        whileDropping     = null,
-            IEventSerializer?                                  serializer        = null
+            IEventSerializer?                                  serializer        = null,
+            bool                                               throwOnError      = false,
+            ILoggerFactory?                                    loggerFactory     = null
         ) {
         _subscription = new(
             new ConnectionFactory {
@@ -239,10 +291,11 @@ public class TransportFailureSpec(RabbitMqFixture fixture) {
                 SubscriptionId = _queue,
                 Exchange       = _exchange,
                 RetryDelay     = TimeSpan.FromSeconds(2),
-                FailureHandler = failureHandler
+                FailureHandler = failureHandler,
+                ThrowOnError   = throwOnError
             },
             new ConsumePipe().AddDefaultConsumer(_handler),
-            _loggerFactory,
+            loggerFactory ?? _loggerFactory,
             serializer
         );
 
@@ -294,18 +347,28 @@ public class TransportFailureSpec(RabbitMqFixture fixture) {
     sealed class RecordingHandler : BaseEventHandler {
         readonly ConcurrentQueue<TestEvent> _handled = [];
 
+        Task? _failAfter;
+
         int _failNext;
 
         public IReadOnlyCollection<TestEvent> Handled => [.. _handled];
 
-        public void FailNext() => Volatile.Write(ref _failNext, 1);
+        /// <param name="after">The handler fails when this task is completed.</param>
+        public void FailNext(Task? after = null) {
+            _failAfter = after;
+            Volatile.Write(ref _failNext, 1);
+        }
 
-        public override ValueTask<EventHandlingStatus> HandleEvent(IMessageConsumeContext context) {
-            if (Interlocked.Exchange(ref _failNext, 0) == 1) throw new InvalidOperationException("Simulated handler failure");
+        public override async ValueTask<EventHandlingStatus> HandleEvent(IMessageConsumeContext context) {
+            if (Interlocked.Exchange(ref _failNext, 0) == 1) {
+                if (_failAfter is not null) await _failAfter;
+
+                throw new InvalidOperationException("Simulated handler failure");
+            }
 
             _handled.Enqueue((TestEvent)context.Message!);
 
-            return new(EventHandlingStatus.Success);
+            return EventHandlingStatus.Success;
         }
     }
 }

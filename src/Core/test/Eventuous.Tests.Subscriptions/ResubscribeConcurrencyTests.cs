@@ -14,13 +14,15 @@ namespace Eventuous.Tests.Subscriptions;
 /// </summary>
 public class ResubscribeConcurrencyTests {
     /// <summary>
-    /// A whole page is queued before any handler fails, including messages dequeued after the run fails.
+    /// A whole page is queued before any handler fails. The messages being handled fail together, and the rest are left for
+    /// the next run.
     /// </summary>
     [Test]
     public async Task Burst_of_nacks_produces_a_single_resubscribe(CancellationToken ct) {
         var logs = new CapturingLoggerFactory(LogLevel.Trace);
 
-        const int messageCount = 8;
+        const int messageCount     = 8;
+        const int concurrencyLimit = 4;
 
         var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var handler   = new BurstFailingHandler(ct);
@@ -35,7 +37,7 @@ public class ResubscribeConcurrencyTests {
             new NoOpCheckpointStore(),
             new ConsumePipe().AddDefaultConsumer(handler),
             logs,
-            concurrencyLimit: 4,
+            concurrencyLimit: concurrencyLimit,
             // Only the first run delivers — a replacement redelivering the same messages would open a second drop window.
             pump: async (sub, transport, start, run) => {
                 if (transport.Index == 0) {
@@ -58,10 +60,13 @@ public class ResubscribeConcurrencyTests {
                 throw new TimeoutException($"Timed out after 5 seconds waiting for the pump to queue all {messageCount} messages.", exception);
             }
 
+            (await Wait.Until(() => handler.StartedCount == concurrencyLimit, TimeSpan.FromSeconds(5)))
+                .ShouldBeTrue($"all {concurrencyLimit} workers should be handling a message, got {handler.StartedCount}");
+
             handler.Release();
 
-            (await Wait.Until(() => handler.FailedCount == messageCount, TimeSpan.FromSeconds(5)))
-                .ShouldBeTrue($"all {messageCount} queued messages should have failed, got {handler.FailedCount}");
+            (await Wait.Until(() => handler.FailedCount == concurrencyLimit, TimeSpan.FromSeconds(5)))
+                .ShouldBeTrue($"all {concurrencyLimit} messages being handled should have failed, got {handler.FailedCount}");
 
             (await Wait.Until(() => subscription.SubscribeCalls > 1, TimeSpan.FromSeconds(5))).ShouldBeTrue("the subscription should have resubscribed");
 
@@ -70,6 +75,7 @@ public class ResubscribeConcurrencyTests {
 
             await subscription.Unsubscribe(_ => { }, ct);
 
+            handler.StartedCount.ShouldBe(concurrencyLimit, "messages still queued when the run failed should not be handled");
             subscription.SubscribeCalls.ShouldBe(2, "one initial subscribe plus exactly one resubscribe for the whole drop cycle");
             logs.Count("Resubscribing").ShouldBe(1, "a burst of nacks is one drop cycle, so it gets one 'Resubscribing' line");
             logs.Count("Dropped:").ShouldBe(1, "the drop is reported once per cycle, not once per failing message");
@@ -825,14 +831,19 @@ public class ResubscribeConcurrencyTests {
     /// </summary>
     sealed class BurstFailingHandler(CancellationToken testCancellation) : BaseEventHandler {
         readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int _started;
         int _failed;
+
+        public int StartedCount => Volatile.Read(ref _started);
 
         public int FailedCount => Volatile.Read(ref _failed);
 
         public void Release() => _release.TrySetResult();
 
         public override async ValueTask<EventHandlingStatus> HandleEvent(IMessageConsumeContext context) {
-            // Queued messages must fail too, even if the first nack has already cancelled their subscription run.
+            Interlocked.Increment(ref _started);
+
+            // All of them must fail, even if the first nack has already cancelled their subscription run.
             await _release.Task.WaitAsync(testCancellation).NoContext();
             Interlocked.Increment(ref _failed);
 

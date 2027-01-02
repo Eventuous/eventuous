@@ -231,7 +231,7 @@ public class RabbitMqSubscription : EventSubscription<RabbitMqSubscriptionOption
 
         try {
             var ctx = CreateContext(received, run.Token);
-            await Handler(new AsyncConsumeContext(ctx, Ack, Nack)).NoContext();
+            await Handler(new AsyncConsumeContext(ctx, Ack, Nack) { Run = run }).NoContext();
         } catch (Exception e) {
             if (Options.ThrowOnError) run.Fail(DropReason.SubscriptionError, e);
         }

@@ -100,6 +100,17 @@ public static class LoggingExtensions {
                 context.GlobalPosition
             );
 
+        /// <summary>
+        /// The run ended while the message was waiting for its handler; left unacknowledged, so it comes back on the next run.
+        /// </summary>
+        public void MessageLeftForNextRun(IBaseConsumeContext context)
+            => log.DebugLog?.Log(
+                "Message {MessageType} from {Stream}:{Position} was not handled because its run is over",
+                context.MessageType,
+                context.Stream,
+                context.GlobalPosition
+            );
+
         public void MessageNacked(string messageType, ulong position, Exception exception)
             => log.WarnLog?.Log(exception, "Message {Type} not acknowledged at {Position}", messageType, position);
 

@@ -62,8 +62,10 @@ public class SubscriptionRun {
     /// logs and invokes nothing — the supervisor reports the drop, once per run, on its own stack.
     /// </summary>
     public void Fail(DropReason reason, Exception? exception) {
-        if (Interlocked.CompareExchange(ref _failure, new(reason, exception), null) is not null) return;
+        Interlocked.CompareExchange(ref _failure, new(reason, exception), null);
 
+        // Every caller does it, as the first one might not have got here yet, and the run must be over when any of them
+        // returns. Otherwise, a worker that failed second could handle another message.
         _ended.TrySetResult();
     }
 

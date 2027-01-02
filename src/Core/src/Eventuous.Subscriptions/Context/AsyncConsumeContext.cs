@@ -36,6 +36,18 @@ public class AsyncConsumeContext : WrappedConsumeContext {
     }
 
     /// <summary>
+    /// The run that received the message. When it's set, a message that is still waiting for its handler when the run ends
+    /// isn't handled, acknowledged or failed. Whether it's delivered again is up to the transport.
+    /// </summary>
+    public SubscriptionRun? Run { private get; init; }
+
+    /// <summary>
+    /// A failed run only cancels its token when it's being stopped, so both are checked. The token of the message isn't, as
+    /// it can be cancelled while the run is live, and then nothing would deliver the message again.
+    /// </summary>
+    internal bool RunIsOver => Run is { } run && (run.Ended.IsCompleted || run.Token.IsCancellationRequested);
+
+    /// <summary>
     /// Acknowledges that the message has been processed successfully. It also gets called if the message was ignored.
     /// </summary>
     /// <returns></returns>
