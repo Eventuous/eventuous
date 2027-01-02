@@ -1,7 +1,6 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
-using System.Collections.Concurrent;
 using Eventuous.Subscriptions;
 using Eventuous.Subscriptions.Diagnostics;
 using Eventuous.Subscriptions.Filters;
@@ -640,41 +639,6 @@ public class SingleActiveHostedServiceTests {
         await service.StopAsync(CancellationToken.None);
     }
 
-    sealed class PendingRenewLeaseProvider(FakeTimeProvider timeProvider, TimeSpan acquisitionElapsed) : ILeaseProvider {
-        readonly TaskCompletionSource<Lease?> _renewal = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        Lease? _lease;
-
-        public TaskCompletionSource RenewStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public bool AcquireSucceeds = true;
-        public bool BackendRenewed { get; private set; }
-        public bool RenewalResponseCompleted => _renewal.Task.IsCompleted;
-        public int  ReleaseCalls;
-
-        public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken) {
-            if (!AcquireSucceeds) return new((Lease?)null);
-
-            timeProvider.Advance(acquisitionElapsed);
-            _lease = new Lease(leaseId, "token");
-
-            return new(_lease);
-        }
-
-        public ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken) {
-            // The backend update succeeds, but its response remains in flight and ignores cancellation.
-            BackendRenewed = true;
-            RenewStarted.TrySetResult();
-
-            return new(_renewal.Task);
-        }
-
-        public ValueTask Release(Lease lease, CancellationToken cancellationToken) {
-            ReleaseCalls++;
-            return default;
-        }
-
-        public void CompleteRenewal() => _renewal.TrySetResult(_lease);
-    }
-
     record PendingDrainOptions : SubscriptionOptions;
 
     // Uses the real EventSubscription supervisor. Its disconnect callback represents a checkpoint flush
@@ -811,41 +775,6 @@ public class SingleActiveHostedServiceTests {
             }
 
             onUnsubscribed(SubscriptionId);
-        }
-    }
-
-    class FakeLeaseProvider : ILeaseProvider {
-        public bool       AcquireSucceeds = true;
-        public bool       RenewSucceeds   = true;
-        public Exception? RenewException;
-        public int        AcquireCalls;
-        public int        RenewCalls;
-        public int        ReleaseCalls;
-
-        // Recorded by the group's own thread, so cooldown assertions don't depend on when the test
-        // thread happens to observe them.
-        public ConcurrentQueue<DateTimeOffset> AcquireTimes { get; } = new();
-        public ConcurrentQueue<DateTimeOffset> ReleaseTimes { get; } = new();
-
-        public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken) {
-            AcquireTimes.Enqueue(DateTimeOffset.UtcNow);
-            AcquireCalls++;
-
-            return new(AcquireSucceeds ? new Lease(leaseId, $"token-{AcquireCalls}") : null);
-        }
-
-        public ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken) {
-            RenewCalls++;
-            if (RenewException is not null) throw RenewException;
-
-            return new(RenewSucceeds ? lease : null);
-        }
-
-        public ValueTask Release(Lease lease, CancellationToken cancellationToken) {
-            ReleaseTimes.Enqueue(DateTimeOffset.UtcNow);
-            ReleaseCalls++;
-
-            return default;
         }
     }
 

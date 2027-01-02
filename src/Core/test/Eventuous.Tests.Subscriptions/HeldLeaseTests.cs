@@ -25,7 +25,7 @@ public class HeldLeaseTests {
 
     [Test]
     public async Task Acquire_returns_null_when_the_lease_is_held_elsewhere(CancellationToken ct) {
-        var store = new TestLeaseProvider { AcquireSucceeds = false };
+        var store = new FakeLeaseProvider { AcquireSucceeds = false };
 
         var held = await HeldLease.Acquire(store, "test", TestLeaseDuration, Fast, cancellationToken: ct);
 
@@ -37,7 +37,7 @@ public class HeldLeaseTests {
     [Timeout(5_000)]
     public async Task Successful_renewals_extend_the_budget_beyond_the_original_acquisition_deadline(CancellationToken ct) {
         var time  = new FakeTimeProvider();
-        var store = new DelayedRenewLeaseProvider(time, TimeSpan.Zero, TimeSpan.FromSeconds(6)) { DelayRenewals = false };
+        var store = new PendingRenewLeaseProvider(time, TimeSpan.Zero, TimeSpan.FromSeconds(6)) { DelayRenewals = false };
 
         await using var held = await AcquireLease(store, time, ct);
 
@@ -51,7 +51,7 @@ public class HeldLeaseTests {
     [Test]
     [Timeout(5_000)]
     public async Task Null_renewal_requires_the_holder_to_stop(CancellationToken ct) {
-        var store = new TestLeaseProvider { RenewSucceeds = false };
+        var store = new FakeLeaseProvider { RenewSucceeds = false };
 
         await using var held = await AcquireLease(store, ct: ct);
 
@@ -64,7 +64,7 @@ public class HeldLeaseTests {
     [Timeout(5_000)]
     public async Task Renewal_exception_is_recorded_and_requires_the_holder_to_stop(CancellationToken ct) {
         var error = new InvalidOperationException("renew failed");
-        var store = new TestLeaseProvider { RenewException = error };
+        var store = new FakeLeaseProvider { RenewException = error };
 
         await using var held = await AcquireLease(store, ct: ct);
 
@@ -77,7 +77,7 @@ public class HeldLeaseTests {
     [Timeout(30_000)]
     public async Task Late_renewal_does_not_reverse_lease_loss(CancellationToken ct) {
         var time  = new FakeTimeProvider();
-        var store = new DelayedRenewLeaseProvider(time, TestLeaseDuration - DelayedRenewalRemainingBudget);
+        var store = new PendingRenewLeaseProvider(time, TestLeaseDuration - DelayedRenewalRemainingBudget);
 
         await using var held = await AcquireLease(store, time, ct);
 
@@ -99,7 +99,7 @@ public class HeldLeaseTests {
     [Test]
     [Timeout(5_000)]
     public async Task DisposeAsync_stops_renewal_without_releasing_the_lease(CancellationToken ct) {
-        var store = new TestLeaseProvider();
+        var store = new FakeLeaseProvider();
 
         await using var held = await AcquireLease(store, ct: ct);
 
@@ -118,7 +118,7 @@ public class HeldLeaseTests {
     [Test]
     [Timeout(5_000)]
     public async Task ReleaseAsync_stops_renewal_and_releases_the_current_lease(CancellationToken ct) {
-        var store = new TestLeaseProvider();
+        var store = new FakeLeaseProvider();
 
         await using var held = await AcquireLease(store, ct: ct);
 
@@ -133,66 +133,5 @@ public class HeldLeaseTests {
         var renewCalls = store.RenewCalls;
         await Task.Delay(100);
         store.RenewCalls.ShouldBe(renewCalls, "release must stop the background renewal loop");
-    }
-
-    sealed class TestLeaseProvider : ILeaseProvider {
-        public bool       AcquireSucceeds = true;
-        public bool       RenewSucceeds   = true;
-        public Exception? RenewException;
-        public int        AcquireCalls;
-        public int        RenewCalls;
-        public int        ReleaseCalls;
-        public string?    ReleasedToken;
-
-        public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken) {
-            AcquireCalls++;
-
-            return new(AcquireSucceeds ? new Lease(leaseId, "token-0") : null);
-        }
-
-        public ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken) {
-            RenewCalls++;
-            if (RenewException is not null) throw RenewException;
-            if (!RenewSucceeds) return new((Lease?)null);
-
-            return new(lease with { Token = $"token-{RenewCalls}" });
-        }
-
-        public ValueTask Release(Lease lease, CancellationToken cancellationToken) {
-            ReleaseCalls++;
-            ReleasedToken = lease.Token;
-            return default;
-        }
-    }
-
-    // Ignores cancellation so the test proves HeldLease bounds the wait itself.
-    sealed class DelayedRenewLeaseProvider(FakeTimeProvider timeProvider, TimeSpan acquisitionElapsed, TimeSpan renewalElapsed = default) : ILeaseProvider {
-        readonly TaskCompletionSource<Lease?> _renewal = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        Lease? _lease;
-
-        public TaskCompletionSource RenewStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public int RenewCalls { get; private set; }
-        public bool DelayRenewals { get; set; } = true;
-
-        public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken) {
-            timeProvider.Advance(acquisitionElapsed);
-            _lease = new Lease(leaseId, "token");
-            return new(_lease);
-        }
-
-        public ValueTask<Lease?> Renew(Lease lease, CancellationToken cancellationToken) {
-            RenewCalls++;
-            if (!DelayRenewals) {
-                timeProvider.Advance(renewalElapsed);
-                return new(lease);
-            }
-
-            RenewStarted.TrySetResult();
-            return new(_renewal.Task);
-        }
-
-        public ValueTask Release(Lease lease, CancellationToken cancellationToken) => default;
-
-        public void CompleteRenewal() => _renewal.TrySetResult(_lease);
     }
 }
