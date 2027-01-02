@@ -3,7 +3,6 @@
 
 using Eventuous.Subscriptions;
 using Eventuous.Subscriptions.Filters;
-using Microsoft.Extensions.Logging;
 
 namespace Eventuous.Tests.Subscriptions;
 
