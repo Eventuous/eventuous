@@ -62,7 +62,6 @@ public class ProjectionTestBase<TProjection>(string subscriptionId, IntegrationF
 
         try {
             while (true) {
-                // GetLastCheckpoint initializes the store's write subject. Poll storage without replacing the active writer.
                 var checkpoint = await checkpoints.AsQueryable()
                     .Where(x => x.Id == SubscriptionId)
                     .SingleOrDefaultAsync(cts.Token)
