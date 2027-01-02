@@ -15,6 +15,7 @@ public class SingleActiveHostedServiceTests {
     static readonly TimeSpan Fast = TimeSpan.FromMilliseconds(50);
     static readonly TimeSpan TestLeaseDuration = TimeSpan.FromSeconds(15);
     static readonly TimeSpan LongRenewalDelay = TimeSpan.FromSeconds(5);
+    static readonly TimeSpan TestCooldown = TimeSpan.FromMilliseconds(300);
 
     static ServiceProvider BuildProvider(ILeaseProvider leaseProvider, TimeSpan? stopTimeout = null, TimeSpan? circuitBreakerDelay = null, TimeSpan? renewInterval = null)
         => BuildProvider(services => services.AddSingleton(leaseProvider), stopTimeout, circuitBreakerDelay, renewInterval);
@@ -38,16 +39,19 @@ public class SingleActiveHostedServiceTests {
     static SingleActiveHostedService CreateService(SingleActiveGroup group, IServiceProvider sp, FakeHealth? health = null)
         => new(group, sp, health, null);
 
-    static async Task WaitFor(Func<bool> condition, string because, int timeoutMs = 5000) {
-        var deadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(timeoutMs);
+    /// <summary>
+    /// Waits for the group to rejoin and asserts the re-acquire respected the circuit-breaker cooldown.
+    /// Timestamps are recorded by the group's own thread, so test-thread scheduling can't shrink the window.
+    /// </summary>
+    /// <param name="since">The event the cooldown is measured from: the release, or the first acquire when nothing was released.</param>
+    static async Task WaitForRejoinAfterCooldown(FakeLeaseProvider store, DateTimeOffset since) {
+        await Wait.Until(() => store.AcquireTimes.Count >= 2, "the group rejoins after cooldown", TimeSpan.FromSeconds(3));
 
-        while (DateTime.UtcNow < deadline) {
-            if (condition()) return;
+        var rejoin = store.AcquireTimes.ToArray()[1];
 
-            await Task.Delay(10);
-        }
-
-        condition().ShouldBeTrue(because);
+        (rejoin - since).ShouldBeGreaterThanOrEqualTo(
+            TestCooldown - TimeSpan.FromMilliseconds(100), "no re-acquire during the circuit breaker cooldown"
+        );
     }
 
     [Test]
@@ -64,7 +68,7 @@ public class SingleActiveHostedServiceTests {
 
         await service.StartAsync(CancellationToken.None);
 
-        await WaitFor(() => sub.Subscribed.Task.IsCompleted, "subscription should be started once the lease is acquired");
+        await Wait.Until(() => sub.Subscribed.Task.IsCompleted, "subscription should be started once the lease is acquired");
         health.Healthy.ShouldContain("sub1");
 
         await service.StopAsync(CancellationToken.None);
@@ -87,7 +91,7 @@ public class SingleActiveHostedServiceTests {
 
         await service.StartAsync(CancellationToken.None);
 
-        await WaitFor(() => group.IsActive, "the group is active once the lease is acquired and subscriptions are started");
+        await Wait.Until(() => group.IsActive, "the group is active once the lease is acquired and subscriptions are started");
         sub.SubscribeCalls.ShouldBe(1);
 
         await service.StopAsync(CancellationToken.None);
@@ -109,10 +113,10 @@ public class SingleActiveHostedServiceTests {
 
         await service.StartAsync(CancellationToken.None);
 
-        await WaitFor(() => health.Unhealthy.Contains("sub1"), "a Subscribe that throws is reported unhealthy even though OnDropped never fires");
-        await WaitFor(() => store.ReleaseCalls >= 1, "a startup failure yields the lease");
+        await Wait.Until(() => health.Unhealthy.Contains("sub1"), "a Subscribe that throws is reported unhealthy even though OnDropped never fires");
+        await Wait.Until(() => store.ReleaseCalls >= 1, "a startup failure yields the lease");
 
-        await WaitFor(() => sub.SubscribeCalls >= 2, "the group rejoins after cooldown and retries", timeoutMs: 3000);
+        await Wait.Until(() => sub.SubscribeCalls >= 2, "the group rejoins after cooldown and retries", TimeSpan.FromSeconds(3));
 
         await service.StopAsync(CancellationToken.None);
     }
@@ -126,27 +130,17 @@ public class SingleActiveHostedServiceTests {
 
         group.AddResolver(_ => sub);
 
-        var cooldown = TimeSpan.FromMilliseconds(300);
-        using var sp = BuildProvider(store, circuitBreakerDelay: cooldown);
+        using var sp = BuildProvider(store, circuitBreakerDelay: TestCooldown);
         var service = CreateService(group, sp, health);
 
         await service.StartAsync(CancellationToken.None);
 
         // No immediate retry inside the active phase; rejoining follows the circuit-breaker cooldown.
-        await WaitFor(() => store.ReleaseCalls >= 1, "a startup failure yields the lease");
+        await Wait.Until(() => store.ReleaseCalls >= 1, "a startup failure yields the lease");
         health.Unhealthy.ShouldContain("sub1", "a Subscribe that throws is reported unhealthy");
-        await WaitFor(() => health.Removed.Contains("sub1"), "the circuit breaker clears health reports");
+        await Wait.Until(() => health.Removed.Contains("sub1"), "the circuit breaker clears health reports");
 
-        await WaitFor(() => store.AcquireCalls >= 2, "the group rejoins after cooldown", timeoutMs: 3000);
-
-        // Measured on the group's own timestamps, so test-thread scheduling can't shrink the window:
-        // the re-acquire must come at least the cooldown after the release.
-        var acquires = store.AcquireTimes.ToArray();
-        var releases = store.ReleaseTimes.ToArray();
-
-        (acquires[1] - releases[0]).ShouldBeGreaterThanOrEqualTo(
-            cooldown - TimeSpan.FromMilliseconds(100), "no re-acquire during the circuit breaker cooldown"
-        );
+        await WaitForRejoinAfterCooldown(store, store.ReleaseTimes.First());
 
         await service.StopAsync(CancellationToken.None);
     }
@@ -164,7 +158,7 @@ public class SingleActiveHostedServiceTests {
         var service = CreateService(group, sp, health);
 
         await service.StartAsync(CancellationToken.None);
-        await WaitFor(() => health.Healthy.Contains("sub1"), "subscribed reports healthy");
+        await Wait.Until(() => health.Healthy.Contains("sub1"), "subscribed reports healthy");
 
         await service.StopAsync(CancellationToken.None);
 
@@ -184,12 +178,12 @@ public class SingleActiveHostedServiceTests {
         var service = CreateService(group, sp, health);
 
         await service.StartAsync(CancellationToken.None);
-        await WaitFor(() => health.Healthy.Contains("sub1"), "subscribed reports healthy");
+        await Wait.Until(() => health.Healthy.Contains("sub1"), "subscribed reports healthy");
 
         store.RenewSucceeds   = false;
         store.AcquireSucceeds = false;
 
-        await WaitFor(() => health.Removed.Contains("sub1"), "teardown after lease loss removes the report");
+        await Wait.Until(() => health.Removed.Contains("sub1"), "teardown after lease loss removes the report");
 
         await service.StopAsync(CancellationToken.None);
     }
@@ -207,7 +201,7 @@ public class SingleActiveHostedServiceTests {
 
         await service.StartAsync(CancellationToken.None);
 
-        await WaitFor(() => store.AcquireCalls >= 2, "a holding instance keeps retrying");
+        await Wait.Until(() => store.AcquireCalls >= 2, "a holding instance keeps retrying");
 
         sub.SubscribeCalls.ShouldBe(0, "a holding instance must not subscribe");
 
@@ -223,22 +217,19 @@ public class SingleActiveHostedServiceTests {
 
         group.AddResolver(_ => sub);
 
-        using var sp = BuildProvider(store, circuitBreakerDelay: TimeSpan.FromMilliseconds(300));
+        using var sp = BuildProvider(store, circuitBreakerDelay: TestCooldown);
         var service = CreateService(group, sp);
 
         await service.StartAsync(ct);
 
-        await WaitFor(() => sub.SawCancellation, "a renewal error must cut the incomplete drain short", timeoutMs: 2_000);
+        await Wait.Until(() => sub.SawCancellation, "a renewal error must cut the incomplete drain short", TimeSpan.FromSeconds(2));
         store.AcquireSucceeds = false;
         await Task.Delay(100);
 
         store.ReleaseCalls.ShouldBe(0, "a renewal error is not confirmed loss and must not release into an incomplete drain");
 
-        var acquiresBeforeCooldown = store.AcquireCalls;
-        await Task.Delay(100);
-
-        store.AcquireCalls.ShouldBe(acquiresBeforeCooldown, "a renewal error must rejoin through the circuit breaker cooldown");
-        await WaitFor(() => store.AcquireCalls > acquiresBeforeCooldown, "the group rejoins after cooldown", timeoutMs: 3000);
+        // Nothing was released, so the cooldown is measured from the first acquire.
+        await WaitForRejoinAfterCooldown(store, store.AcquireTimes.First());
 
         await service.StopAsync(ct);
     }
@@ -259,10 +250,10 @@ public class SingleActiveHostedServiceTests {
         await service.StartAsync(ct);
 
         try {
-            await WaitFor(() => store.RenewStarted.Task.IsCompleted, "the backend renewal should be pending");
+            await Wait.Until(() => store.RenewStarted.Task.IsCompleted, "the backend renewal should be pending");
             store.AcquireSucceeds = false;
 
-            await WaitFor(() => sub.DrainStarted.Task.IsCompleted, "the local deadline should stop the group", timeoutMs: 2_000);
+            await Wait.Until(() => sub.DrainStarted.Task.IsCompleted, "the local deadline should stop the group", TimeSpan.FromSeconds(2));
             await Task.Delay(100, ct);
 
             store.BackendRenewed.ShouldBeTrue("the backend update succeeded while its response remained pending");
@@ -271,7 +262,7 @@ public class SingleActiveHostedServiceTests {
             store.ReleaseCalls.ShouldBe(0, "a local renewal deadline is not confirmed loss and must not release into an incomplete drain");
 
             sub.AllowDrain.TrySetResult();
-            await WaitFor(() => store.ReleaseCalls == 1, "a clean drain after a local timeout must release the lease");
+            await Wait.Until(() => store.ReleaseCalls == 1, "a clean drain after a local timeout must release the lease");
         } finally {
             store.AcquireSucceeds = false;
             store.CompleteRenewal();
@@ -293,13 +284,13 @@ public class SingleActiveHostedServiceTests {
 
         await service.StartAsync(CancellationToken.None);
 
-        await WaitFor(() => store.RenewCalls >= 1, "the lease must be renewed while the subscription is still connecting");
+        await Wait.Until(() => store.RenewCalls >= 1, "the lease must be renewed while the subscription is still connecting");
         sub.SubscribeCalls.ShouldBe(1);
         sub.Completed.ShouldBeFalse("the subscription is still connecting, yet the lease is already being renewed");
 
         sub.Gate.SetResult();
 
-        await WaitFor(() => sub.Completed, "the subscription completes once its connect finishes");
+        await Wait.Until(() => sub.Completed, "the subscription completes once its connect finishes");
 
         await service.StopAsync(CancellationToken.None);
 
@@ -320,8 +311,8 @@ public class SingleActiveHostedServiceTests {
 
         await service.StartAsync(CancellationToken.None);
 
-        await WaitFor(() => sub.SawCancellation, "a lease lost mid-startup must cancel the in-progress connect, not leave it running past the lease");
-        await WaitFor(() => sub.UnsubscribeCalls >= 1, "the started subscriptions are torn down after lease loss");
+        await Wait.Until(() => sub.SawCancellation, "a lease lost mid-startup must cancel the in-progress connect, not leave it running past the lease");
+        await Wait.Until(() => sub.UnsubscribeCalls >= 1, "the started subscriptions are torn down after lease loss");
 
         store.ReleaseCalls.ShouldBeGreaterThanOrEqualTo(1);
 
@@ -342,8 +333,8 @@ public class SingleActiveHostedServiceTests {
 
         await service.StartAsync(CancellationToken.None);
 
-        await WaitFor(() => sub.SawCancellation, "a lost lease must bound the unsubscribe wait instead of waiting unboundedly");
-        await WaitFor(() => store.ReleaseCalls >= 1, "the lease is released after the bounded teardown");
+        await Wait.Until(() => sub.SawCancellation, "a lost lease must bound the unsubscribe wait instead of waiting unboundedly");
+        await Wait.Until(() => store.ReleaseCalls >= 1, "the lease is released after the bounded teardown");
 
         await service.StopAsync(CancellationToken.None);
     }
@@ -360,7 +351,7 @@ public class SingleActiveHostedServiceTests {
         var service = CreateService(group, sp);
 
         await service.StartAsync(CancellationToken.None);
-        await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
+        await Wait.Until(() => sub.SubscribeCalls == 1, "subscription started");
 
         await service.StopAsync(CancellationToken.None);
 
@@ -381,7 +372,7 @@ public class SingleActiveHostedServiceTests {
         var service = CreateService(group, sp);
 
         await service.StartAsync(CancellationToken.None);
-        await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
+        await Wait.Until(() => sub.SubscribeCalls == 1, "subscription started");
 
         await service.StopAsync(CancellationToken.None);
 
@@ -405,7 +396,7 @@ public class SingleActiveHostedServiceTests {
         var service = CreateService(group, sp);
 
         await service.StartAsync(ct);
-        await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
+        await Wait.Until(() => sub.SubscribeCalls == 1, "subscription started");
 
         var stopStartedAt = DateTime.UtcNow;
         await service.StopAsync(ct);
@@ -429,7 +420,7 @@ public class SingleActiveHostedServiceTests {
         var service = CreateService(group, sp);
 
         await service.StartAsync(ct);
-        await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
+        await Wait.Until(() => sub.SubscribeCalls == 1, "subscription started");
 
         await service.StopAsync(ct);
 
@@ -455,7 +446,7 @@ public class SingleActiveHostedServiceTests {
         var service = CreateService(group, sp);
 
         await service.StartAsync(ct);
-        await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
+        await Wait.Until(() => sub.SubscribeCalls == 1, "subscription started");
 
         await service.StopAsync(ct);
 
@@ -471,27 +462,19 @@ public class SingleActiveHostedServiceTests {
 
         group.AddResolver(_ => sub);
 
-        var cooldown = TimeSpan.FromMilliseconds(300);
-        using var sp = BuildProvider(store, circuitBreakerDelay: cooldown);
+        using var sp = BuildProvider(store, circuitBreakerDelay: TestCooldown);
         var service = CreateService(group, sp);
 
         await service.StartAsync(CancellationToken.None);
-        await WaitFor(() => sub.Subscribed.Task.IsCompleted, "subscription started");
+        await Wait.Until(() => sub.Subscribed.Task.IsCompleted, "subscription started");
 
         sub.Stop();
 
         // No immediate retry inside the active phase; rejoining follows the circuit-breaker cooldown.
-        await WaitFor(() => sub.UnsubscribeCalls >= 1, "a subscription stop stops the group's subscriptions");
-        await WaitFor(() => store.ReleaseCalls >= 1, "the group yields the lease");
+        await Wait.Until(() => sub.UnsubscribeCalls >= 1, "a subscription stop stops the group's subscriptions");
+        await Wait.Until(() => store.ReleaseCalls >= 1, "the group yields the lease");
 
-        await WaitFor(() => store.AcquireCalls >= 2, "the group rejoins after cooldown", timeoutMs: 3000);
-
-        var acquires = store.AcquireTimes.ToArray();
-        var releases = store.ReleaseTimes.ToArray();
-
-        (acquires[1] - releases[0]).ShouldBeGreaterThanOrEqualTo(
-            cooldown - TimeSpan.FromMilliseconds(100), "no re-acquire during the circuit breaker cooldown"
-        );
+        await WaitForRejoinAfterCooldown(store, store.ReleaseTimes.First());
 
         await service.StopAsync(CancellationToken.None);
     }
@@ -511,14 +494,14 @@ public class SingleActiveHostedServiceTests {
 
         await service.StartAsync(CancellationToken.None);
 
-        await WaitFor(() => subA.Subscribed.Task.IsCompleted, "first subscription started");
-        await WaitFor(() => subB.SubscribeCalls == 1, "second subscription is connecting");
+        await Wait.Until(() => subA.Subscribed.Task.IsCompleted, "first subscription started");
+        await Wait.Until(() => subB.SubscribeCalls == 1, "second subscription is connecting");
 
         // subA stops while subB is still inside its Subscribe call. OnDropped reports Terminal, the
         // hold ends, and teardown cancels subB's connect.
         subA.Stop();
 
-        await WaitFor(() => subB.SawCancellation, "a subscription stop mid-startup cancels the in-progress connect");
+        await Wait.Until(() => subB.SawCancellation, "a subscription stop mid-startup cancels the in-progress connect");
         subB.Completed.ShouldBeFalse("the gated subscription must not complete after a subscription stop");
 
         await service.StopAsync(CancellationToken.None);
@@ -536,7 +519,7 @@ public class SingleActiveHostedServiceTests {
         var service = CreateService(group, sp);
 
         await service.StartAsync(CancellationToken.None);
-        await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
+        await Wait.Until(() => sub.SubscribeCalls == 1, "subscription started");
 
         sub.MaxConsecutiveFailures.ShouldBe(
             SubscriptionOptions.DefaultMaxConsecutiveFailures,
@@ -558,7 +541,7 @@ public class SingleActiveHostedServiceTests {
         var service = CreateService(group, sp);
 
         await service.StartAsync(CancellationToken.None);
-        await WaitFor(() => sub.SubscribeCalls == 1, "subscription started");
+        await Wait.Until(() => sub.SubscribeCalls == 1, "subscription started");
 
         sub.MaxConsecutiveFailures.ShouldBe(3, "the hosted service must not mutate the configured subscription value");
 
@@ -581,16 +564,16 @@ public class SingleActiveHostedServiceTests {
         var serviceB = CreateService(groupB, sp);
 
         await serviceA.StartAsync(CancellationToken.None);
-        await WaitFor(() => subA.SubscribeCalls == 1, "first instance acquires and subscribes");
+        await Wait.Until(() => subA.SubscribeCalls == 1, "first instance acquires and subscribes");
 
         await serviceB.StartAsync(CancellationToken.None);
-        await WaitFor(() => store.AcquireCalls >= 2, "the holding instance keeps polling");
+        await Wait.Until(() => store.AcquireCalls >= 2, "the holding instance keeps polling");
 
         subB.SubscribeCalls.ShouldBe(0, "second instance holds while the lease is taken");
 
         await serviceA.StopAsync(CancellationToken.None);
 
-        await WaitFor(() => subB.SubscribeCalls == 1, "after release, the holding instance takes over and subscribes");
+        await Wait.Until(() => subB.SubscribeCalls == 1, "after release, the holding instance takes over and subscribes");
 
         await serviceB.StopAsync(CancellationToken.None);
     }
@@ -629,7 +612,7 @@ public class SingleActiveHostedServiceTests {
 
         await service.StartAsync(CancellationToken.None);
 
-        await WaitFor(() => sub.SubscribeCalls == 1, "subscription starts once the lease is acquired");
+        await Wait.Until(() => sub.SubscribeCalls == 1, "subscription starts once the lease is acquired");
 
         keyed.AcquireCalls.ShouldBeGreaterThanOrEqualTo(1, "the per-group store serves the group");
         global.AcquireCalls.ShouldBe(0, "the global default is not used when a per-group store exists");
@@ -650,7 +633,7 @@ public class SingleActiveHostedServiceTests {
 
         await service.StartAsync(CancellationToken.None);
 
-        await WaitFor(() => sub.SubscribeCalls == 1, "subscription starts once the lease is acquired");
+        await Wait.Until(() => sub.SubscribeCalls == 1, "subscription starts once the lease is acquired");
 
         keyed.AcquireCalls.ShouldBeGreaterThanOrEqualTo(1);
 
@@ -715,14 +698,6 @@ public class SingleActiveHostedServiceTests {
 
             return default;
         }
-    }
-
-    sealed class FakeTimeProvider : TimeProvider {
-        long _timestamp;
-
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() => _timestamp;
-        public void Advance(TimeSpan delay) => _timestamp += delay.Ticks;
     }
 
     class FakeSubscription(string id) : IMessageSubscription {
@@ -853,8 +828,8 @@ public class SingleActiveHostedServiceTests {
         public ConcurrentQueue<DateTimeOffset> ReleaseTimes { get; } = new();
 
         public ValueTask<Lease?> TryAcquire(string leaseId, TimeSpan ttl, CancellationToken cancellationToken) {
-            AcquireCalls++;
             AcquireTimes.Enqueue(DateTimeOffset.UtcNow);
+            AcquireCalls++;
 
             return new(AcquireSucceeds ? new Lease(leaseId, $"token-{AcquireCalls}") : null);
         }
@@ -867,8 +842,8 @@ public class SingleActiveHostedServiceTests {
         }
 
         public ValueTask Release(Lease lease, CancellationToken cancellationToken) {
-            ReleaseCalls++;
             ReleaseTimes.Enqueue(DateTimeOffset.UtcNow);
+            ReleaseCalls++;
 
             return default;
         }

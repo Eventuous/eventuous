@@ -23,18 +23,6 @@ public class HeldLeaseTests {
         return held ?? throw new InvalidOperationException("Expected to acquire the lease");
     }
 
-    static async Task WaitFor(Func<bool> condition, string because, int timeoutMs = 5000) {
-        var deadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(timeoutMs);
-
-        while (DateTime.UtcNow < deadline) {
-            if (condition()) return;
-
-            await Task.Delay(10);
-        }
-
-        condition().ShouldBeTrue(because);
-    }
-
     [Test]
     public async Task Acquire_returns_null_when_the_lease_is_held_elsewhere(CancellationToken ct) {
         var store = new TestLeaseProvider { AcquireSucceeds = false };
@@ -53,7 +41,7 @@ public class HeldLeaseTests {
 
         await using var held = await AcquireLease(store, time, ct);
 
-        await WaitFor(() => store.RenewCalls >= 3, "several renewals should complete");
+        await Wait.Until(() => store.RenewCalls >= 3, "several renewals should complete");
 
         time.Elapsed.ShouldBeGreaterThan(TestLeaseDuration);
         held.StopRequired.ShouldBeFalse("successful renewals must extend the ownership budget");
@@ -67,7 +55,7 @@ public class HeldLeaseTests {
 
         await using var held = await AcquireLease(store, ct: ct);
 
-        await WaitFor(() => held.StopRequired, "a null renewal must require the holder to stop");
+        await Wait.Until(() => held.StopRequired, "a null renewal must require the holder to stop");
         held.RenewalError.ShouldBeNull("a null renewal is confirmed loss, not a provider exception");
         held.RenewalFaulted.ShouldBeFalse("a null renewal is confirmed loss, not a provider exception");
     }
@@ -80,7 +68,7 @@ public class HeldLeaseTests {
 
         await using var held = await AcquireLease(store, ct: ct);
 
-        await WaitFor(() => held.StopRequired, "a renewal exception must stop the renewal loop");
+        await Wait.Until(() => held.StopRequired, "a renewal exception must stop the renewal loop");
         held.RenewalFaulted.ShouldBeTrue("a provider exception is a renewal fault");
         held.RenewalError.ShouldBeSameAs(error);
     }
@@ -94,8 +82,8 @@ public class HeldLeaseTests {
         await using var held = await AcquireLease(store, time, ct);
 
         try {
-            await WaitFor(() => store.RenewStarted.Task.IsCompleted, "the first renewal should be pending");
-            await WaitFor(() => held.StopRequired, "the lease budget must bound the pending renewal");
+            await Wait.Until(() => store.RenewStarted.Task.IsCompleted, "the first renewal should be pending");
+            await Wait.Until(() => held.StopRequired, "the lease budget must bound the pending renewal");
 
             store.CompleteRenewal();
             await Task.Delay(100);
@@ -115,7 +103,7 @@ public class HeldLeaseTests {
 
         await using var held = await AcquireLease(store, ct: ct);
 
-        await WaitFor(() => store.RenewCalls >= 1, "the background renewal loop should start");
+        await Wait.Until(() => store.RenewCalls >= 1, "the background renewal loop should start");
 
         await held.DisposeAsync();
         await held.DisposeAsync();
@@ -134,7 +122,7 @@ public class HeldLeaseTests {
 
         await using var held = await AcquireLease(store, ct: ct);
 
-        await WaitFor(() => store.RenewCalls >= 1, "the lease should be renewed before release");
+        await Wait.Until(() => store.RenewCalls >= 1, "the lease should be renewed before release");
 
         await held.ReleaseAsync();
         await held.ReleaseAsync();
@@ -206,14 +194,5 @@ public class HeldLeaseTests {
         public ValueTask Release(Lease lease, CancellationToken cancellationToken) => default;
 
         public void CompleteRenewal() => _renewal.TrySetResult(_lease);
-    }
-
-    sealed class FakeTimeProvider : TimeProvider {
-        long _timestamp;
-
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() => _timestamp;
-        public TimeSpan Elapsed => TimeSpan.FromTicks(_timestamp);
-        public void Advance(TimeSpan delay) => _timestamp += delay.Ticks;
     }
 }

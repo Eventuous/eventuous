@@ -3,6 +3,8 @@
 
 namespace Eventuous.Tests.Subscriptions;
 
+using Shouldly;
+
 /// <summary>
 /// Polls for a condition the subscription reaches on its own schedule, so the timeout is the failure bound
 /// rather than the test's running time.
@@ -22,4 +24,8 @@ static class Wait {
 
         return await condition();
     }
+
+    /// <summary>Waits for the condition, failing the test with <paramref name="because"/> at the deadline.</summary>
+    public static async Task Until(Func<bool> condition, string because, TimeSpan? timeout = null)
+        => (await Until(condition, timeout ?? TimeSpan.FromSeconds(5))).ShouldBeTrue(because);
 }

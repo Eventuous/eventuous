@@ -412,12 +412,8 @@ public class SupervisorTests {
 
         await subscription.Subscribe(_ => { }, (_, reason, _) => firstDrops.Enqueue(reason), ct);
 
-        // Check the message, not just the type — a connect failure is an InvalidOperationException too.
-        var refused = await Should.ThrowAsync<InvalidOperationException>(
-            () => subscription.Subscribe(_ => { }, (_, reason, _) => secondDrops.Enqueue(reason), ct).AsTask()
-        );
-
-        refused.Message.ShouldContain("already running");
+        // A refused caller must not be wired into the live run.
+        await AssertSubscribeRefused(subscription, (_, reason, _) => secondDrops.Enqueue(reason), ct);
 
         release.TrySetResult();
 
@@ -581,8 +577,7 @@ public class SupervisorTests {
             releaseStarted.Task.IsCompleted.ShouldBeTrue("the final run must be stopped before the supervisor exits");
 
             // Still published while the releases are blocked: a second Subscribe is refused.
-            var refused = await Should.ThrowAsync<InvalidOperationException>(() => subscription.Subscribe(_ => { }, (_, _, _) => { }, ct).AsTask());
-            refused.Message.ShouldContain("already running");
+            await AssertSubscribeRefused(subscription, (_, _, _) => { }, ct);
         } finally {
             completeRelease.TrySetResult();
         }
@@ -693,6 +688,15 @@ public class SupervisorTests {
     }
 
 
+
+    /// <summary>
+    /// Subscribes expecting refusal and checks the message, not just the type — a connect failure is an
+    /// InvalidOperationException too, so only "already running" proves the session was published.
+    /// </summary>
+    static async Task AssertSubscribeRefused(FakeSubscription subscription, OnDropped onDropped, CancellationToken ct) {
+        var refused = await Should.ThrowAsync<InvalidOperationException>(() => subscription.Subscribe(_ => { }, onDropped, ct).AsTask());
+        refused.Message.ShouldContain("already running");
+    }
 
     /// <summary>
     /// Subscribes once any previous session has retired — Subscribe refuses with "already running" while
