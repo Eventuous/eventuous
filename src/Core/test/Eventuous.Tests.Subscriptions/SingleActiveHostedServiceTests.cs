@@ -503,8 +503,8 @@ public class SingleActiveHostedServiceTests {
         await WaitFor(() => subA.Subscribed.Task.IsCompleted, "first subscription started");
         await WaitFor(() => subB.SubscribeCalls == 1, "second subscription is connecting");
 
-        // subA stops while subB is still inside its Subscribe call. HoldGroup polls IsRunning on
-        // started subscriptions during startup, detects subA stopped, and teardown cancels subB's connect.
+        // subA stops while subB is still inside its Subscribe call. OnDropped reports Terminal, the
+        // hold ends, and teardown cancels subB's connect.
         subA.Stop();
 
         await WaitFor(() => subB.SawCancellation, "a subscription stop mid-startup cancels the in-progress connect");
@@ -729,11 +729,12 @@ public class SingleActiveHostedServiceTests {
 
         OnDropped? _onDropped;
 
-        // Simulates the supervisor loop dying: IsRunning flips false (RetireSession) and OnDropped
-        // fires with Terminal for health reporting, matching EventSubscription's behaviour.
+        // Simulates the supervisor loop dying: OnDropped fires with Terminal (EventSubscription reports
+        // it in the supervisor's finally, as the session retires) and IsRunning flips false, matching
+        // EventSubscription's behaviour.
         public void Stop() {
-            IsRunning = false;
             _onDropped?.Invoke(SubscriptionId, DropReason.Terminal, new InvalidOperationException("supervisor loop died"));
+            IsRunning = false;
         }
 
         public ValueTask Subscribe(OnSubscribed onSubscribed, OnDropped onDropped, CancellationToken cancellationToken) {

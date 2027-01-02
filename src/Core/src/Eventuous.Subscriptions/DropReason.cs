@@ -6,8 +6,8 @@ public enum DropReason {
 
     /// <summary>
     /// The subscription itself terminated — the supervisor loop is gone and will not retry. Reported
-    /// through <see cref="OnDropped"/> for health and logging; holders detect the stop by polling
-    /// <see cref="IMessageSubscription.IsRunning"/> instead.
+    /// through <see cref="OnDropped"/> after the subscription's own teardown, as the session retires,
+    /// so holders (e.g. a single-active group) only ever react to a fully stopped subscription.
     /// </summary>
     Terminal          = 3
 }

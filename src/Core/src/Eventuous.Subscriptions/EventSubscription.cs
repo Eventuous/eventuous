@@ -173,6 +173,11 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
         var connectedAt      = DateTime.UtcNow;
         var connectSucceeded = true; // The initial run arrives already connected.
 
+        // Set by each permanent exit that has a specific cause. The finally reports it, so the report
+        // lives in one place: any exit that is not the caller stopping us is a permanent stop, and no
+        // present or future exit path can retire the session without notifying holders.
+        Failure? terminal = null;
+
         try {
             while (true) {
                 // Fires on a reported drop, a dying pump, or shutdown cancelling the run's token.
@@ -196,11 +201,12 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
                 failures++;
 
                 if (settings.MaxConsecutiveFailures > 0 && failures >= settings.MaxConsecutiveFailures) {
-                    // Bounded retries exhausted: give up and report Terminal so a holder (e.g. a
-                    // single-active group) detects the stop via IsRunning and yields the lease.
+                    // Bounded retries exhausted: give up. The finally reports Terminal once teardown
+                    // completes, so a holder (e.g. a single-active group) yields the lease to a fully
+                    // stopped subscription.
                     Log.SubscriptionRetriesExhausted(failures, settings.MaxConsecutiveFailures);
-                    ReportConnectionDropped(session, new(DropReason.Terminal,
-                        new InvalidOperationException($"{failures} consecutive failures, giving up")));
+                    terminal = new(DropReason.Terminal,
+                        new InvalidOperationException($"{failures} consecutive failures, giving up"));
 
                     await StopWithTeardownBudget(run, settings).NoContext();
                     break;
@@ -240,11 +246,20 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
         } catch (Exception e) {
             Log.SubscriptionSuperviseFailed(e);
 
-            // Only chance to report: health is wired to these two callbacks, so dying silently here would
-            // leave health green. Terminal (not SubscriptionError) since the loop is gone and won't retry —
-            // a holder such as a single-active group lease reacts to it by stopping, not by waiting.
-            if (!lifetime.IsCancellationRequested) ReportConnectionDropped(session, new(DropReason.Terminal, e));
+            // Terminal (not SubscriptionError) since the loop is gone and won't retry — a holder such
+            // as a single-active group reacts by yielding the lease, not by waiting. Reported in the
+            // finally, after any teardown, like every other permanent exit.
+            if (!lifetime.IsCancellationRequested) terminal = new(DropReason.Terminal, e);
         } finally {
+            // Single report site for permanent stops: the caller stopping us (cancellation) is the only
+            // exit that reports nothing. Reported after teardown, at the same moment the session retires,
+            // so holders only ever react to a fully stopped subscription. The fallback covers future
+            // permanent exits that set no specific cause.
+            if (terminal is not null || !lifetime.IsCancellationRequested) {
+                ReportConnectionDropped(session, terminal ?? new(DropReason.Terminal,
+                    new InvalidOperationException("Subscription stopped")));
+            }
+
             RetireSession(session);
         }
     }

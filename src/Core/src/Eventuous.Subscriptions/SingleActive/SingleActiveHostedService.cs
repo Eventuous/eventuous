@@ -1,7 +1,6 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
-using System.Collections.Concurrent;
 using Eventuous.Subscriptions.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -19,9 +18,10 @@ namespace Eventuous.Subscriptions.SingleActive;
 /// <see cref="SubscriptionOptions.MaxConsecutiveFailures"/>, which defaults from
 /// <see cref="SingleActiveOptions.MaxConsecutiveFailures"/> during group registration and can be overridden per subscription).
 /// The group holds and renews the lease throughout, so another replica can't start the same
-/// subscriptions mid-retry. When a subscription exhausts its retries and stops (detected by polling
-/// <see cref="IMessageSubscription.IsRunning"/>), the group yields the lease and rejoins as a holding
-/// instance after <see cref="SingleActiveOptions.CircuitBreakerDelay"/>.
+/// subscriptions mid-retry. When a subscription exhausts its retries and stops (reported as
+/// <see cref="DropReason.Terminal"/> through <see cref="OnDropped"/>, after its own teardown), the
+/// group yields the lease and rejoins as a holding instance after
+/// <see cref="SingleActiveOptions.CircuitBreakerDelay"/>.
 /// </summary>
 public class SingleActiveHostedService : IHostedService {
     readonly SingleActiveGroup  _group;
@@ -159,10 +159,10 @@ public class SingleActiveHostedService : IHostedService {
         readonly List<IMessageSubscription> _subscriptions = host._group.Resolvers.Select(r => r(host._services)).ToList();
         readonly CancellationTokenSource _activeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
-        // Tracks which subscriptions have finished their Subscribe call, so HoldGroup can poll
-        // IsRunning on only those during startup — a subscription still connecting hasn't
-        // flipped IsRunning yet and would false-positive.
-        readonly ConcurrentBag<IMessageSubscription> _started = [];
+        // Completed by OnDropped when a subscription reports Terminal — EventSubscription reports it
+        // after the subscription's own teardown, as the session retires, so the group only ever reacts
+        // to a fully stopped subscription and never needs to poll subscription state.
+        readonly TaskCompletionSource _terminal = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         Task      _startup = Task.CompletedTask;
         GroupEnd? _groupEnd;
@@ -219,36 +219,28 @@ public class SingleActiveHostedService : IHostedService {
         }
 
         // HeldLease renews from acquisition so a slow connect cannot expire the lease mid-startup.
-        // Poll subscription state on the previous renewal cadence and observe lease loss through its token.
+        // The hold ends when a subscription reports Terminal, the lease stops, or the host shuts down.
+        // The cadence wait is interruptible by the terminal signal, so detection never waits it out.
         async Task<GroupEnd> HoldGroup() {
             using var holdCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, heldLease.StopToken);
 
             try {
-                while (!_startup.IsCompleted) {
-                    if (await PollSubscriptions(_started, holdCts.Token).NoContext() is { } end) return end;
-                }
-
-                // Surface failed startup rather than holding the lease with nothing running.
-                await _startup.NoContext();
-
-                if (heldLease.StopRequired) return ClassifyLeaseEnd();
-
                 while (true) {
-                    if (await PollSubscriptions(_subscriptions, holdCts.Token).NoContext() is { } end) return end;
+                    if (_terminal.Task.IsCompleted) return GroupEnd.SubscriptionStopped;
+
+                    // Surface failed startup rather than holding the lease with nothing running.
+                    if (_startup.IsCompleted) await _startup.NoContext();
+
+                    if (heldLease.StopRequired) return ClassifyLeaseEnd();
+
+                    await Task.WhenAny(Task.Delay(intervals.RenewInterval, holdCts.Token), _terminal.Task).NoContext();
+                    holdCts.Token.ThrowIfCancellationRequested();
                 }
             } catch (OperationCanceledException) when (
                 !cancellationToken.IsCancellationRequested && heldLease.StopRequired
             ) {
                 return ClassifyLeaseEnd();
             }
-        }
-
-        async Task<GroupEnd?> PollSubscriptions(IEnumerable<IMessageSubscription> subscriptions, CancellationToken ct) {
-            if (subscriptions.Any(s => !s.IsRunning)) return GroupEnd.SubscriptionStopped;
-            if (heldLease.StopRequired) return ClassifyLeaseEnd();
-
-            await Task.Delay(intervals.RenewInterval, ct).NoContext();
-            return null;
         }
 
         GroupEnd ClassifyLeaseEnd() {
@@ -342,7 +334,6 @@ public class SingleActiveHostedService : IHostedService {
             foreach (var subscription in _subscriptions) {
                 try {
                     await subscription.Subscribe(OnSubscribed, OnDropped, _activeCts.Token).NoContext();
-                    _started.Add(subscription);
                 } catch (Exception e) {
                     // A Subscribe that throws never fires OnDropped, so without this the health endpoint
                     // keeps the previous state.
@@ -372,8 +363,13 @@ public class SingleActiveHostedService : IHostedService {
 
         void OnSubscribed(string subscriptionId) => host._health?.ReportHealthy(subscriptionId);
 
-        void OnDropped(string subscriptionId, DropReason dropReason, Exception? exception)
-            => host._health?.ReportUnhealthy(subscriptionId, exception);
+        void OnDropped(string subscriptionId, DropReason dropReason, Exception? exception) {
+            host._health?.ReportUnhealthy(subscriptionId, exception);
+
+            // Terminal means the subscription stopped for good, not a recoverable drop: the group must
+            // not keep holding its lease with nothing running.
+            if (dropReason == DropReason.Terminal) _terminal.TrySetResult();
+        }
 
         public void Dispose() => _activeCts.Dispose();
     }
