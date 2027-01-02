@@ -147,7 +147,13 @@ public static class SubscriptionRegistrationExtensions {
             var group = sp.GetRequiredKeyedService<SingleActiveGroup>(groupName);
 
             // default(EndOfStream) signals group inactivity.
-            return ct => group.IsActive ? measure(ct) : ValueTask.FromResult(default(EndOfStream));
+            return async ct => {
+                if (!group.IsActive) return default;
+
+                var endOfStream = await measure(ct).NoContext();
+
+                return group.IsActive ? endOfStream : default;
+            };
         }
     }
 
