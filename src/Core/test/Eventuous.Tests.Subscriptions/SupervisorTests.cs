@@ -721,18 +721,13 @@ public class SupervisorTests {
     /// delay, and what Disconnect is handed.
     /// </summary>
     sealed class FakeSubscription(TimeSpan? retryDelay = null, ILoggerFactory? loggerFactory = null, ConsumePipe? pipe = null)
-        : EventSubscription<TestOptions>(
+        : CountingSubscription<TestOptions>(
             new() { SubscriptionId = $"supervisor-{Guid.NewGuid()}", RetryDelay = retryDelay ?? TimeSpan.FromMilliseconds(20) },
             pipe ?? new ConsumePipe().AddDefaultConsumer(new NoOpHandler()),
-            loggerFactory,
-            null
+            loggerFactory
         ) {
-        int              _connects;
-        int              _livePumps;
-        int              _maxLivePumpsAtConnect;
-        SubscriptionRun? _run;
-
-        public int Connects => Volatile.Read(ref _connects);
+        int _livePumps;
+        int _maxLivePumpsAtConnect;
 
         /// <summary>
         /// Pumps seen running at the moment a connect started. Above zero means a run began alongside its
@@ -744,11 +739,6 @@ public class SupervisorTests {
         /// When each connect started, so a test can assert on the gaps between them.
         /// </summary>
         public ConcurrentQueue<long> ConnectTicks { get; } = new();
-
-        /// <summary>
-        /// The run from the most recent Connect, kept past its own teardown since some tests fail it after the fact.
-        /// </summary>
-        public SubscriptionRun? Run => Volatile.Read(ref _run);
 
         public TimeSpan RetryDelayForTests => Options.RetryDelay;
 
@@ -789,9 +779,7 @@ public class SupervisorTests {
             return base.CreateRun(lifetime);
         }
 
-        protected override ValueTask Connect(SubscriptionRun run) {
-            var attempt = Interlocked.Increment(ref _connects) - 1;
-            Volatile.Write(ref _run, run);
+        protected override ValueTask OnConnect(SubscriptionRun run, int attempt) {
             ConnectTicks.Enqueue(Stopwatch.GetTimestamp());
 
             // Assigned below, but the callback awaiting it is registered here, unconditionally, so teardown

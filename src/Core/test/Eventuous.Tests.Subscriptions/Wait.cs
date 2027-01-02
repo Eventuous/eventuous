@@ -1,9 +1,9 @@
 // Copyright (C) Eventuous HQ OÜ. All rights reserved
 // Licensed under the Apache License, Version 2.0.
 
-namespace Eventuous.Tests.Subscriptions;
-
 using Shouldly;
+
+namespace Eventuous.Tests.Subscriptions;
 
 /// <summary>
 /// Polls for a condition the subscription reaches on its own schedule, so the timeout is the failure bound

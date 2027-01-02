@@ -147,26 +147,8 @@ public class SubscriptionShutdownTests {
 
     record TestSubscriptionOptions : SubscriptionOptions;
 
-    /// <summary>
-    /// Counts its connects and hands out the run to fail; the run is kept past its own teardown on purpose,
-    /// since failing a retired run is exactly what these tests are about.
-    /// </summary>
     class TestSubscription(TestSubscriptionOptions options, ConsumePipe pipe, ILoggerFactory loggerFactory)
-        : EventSubscription<TestSubscriptionOptions>(options, pipe, loggerFactory, null) {
-        int              _connects;
-        SubscriptionRun? _run;
-
-        public int Connects => Volatile.Read(ref _connects);
-
-        public void Fail() => Volatile.Read(ref _run)?.Fail(DropReason.SubscriptionError, new InvalidOperationException("Simulated failure during shutdown"));
-
-        protected override ValueTask Connect(SubscriptionRun run) {
-            Volatile.Write(ref _run, run);
-            Interlocked.Increment(ref _connects);
-
-            return default;
-        }
-    }
+        : CountingSubscription<TestSubscriptionOptions>(options, pipe, loggerFactory);
 
     /// <summary>
     /// Registers a release on the first run that blocks until the test lets it go, so the reconnect
@@ -178,19 +160,9 @@ public class SubscriptionShutdownTests {
             ILoggerFactory          loggerFactory,
             TaskCompletionSource    releaseStarted,
             TaskCompletionSource    allowRelease
-        ) : EventSubscription<TestSubscriptionOptions>(options, pipe, loggerFactory, null) {
-        int              _connects;
-        SubscriptionRun? _run;
-
-        public int Connects => Volatile.Read(ref _connects);
-
-        public void Fail() => Volatile.Read(ref _run)?.Fail(DropReason.SubscriptionError, new InvalidOperationException("Simulated failure"));
-
-        protected override ValueTask Connect(SubscriptionRun run) {
-            Volatile.Write(ref _run, run);
-            var connect = Interlocked.Increment(ref _connects);
-
-            if (connect == 1)
+        ) : CountingSubscription<TestSubscriptionOptions>(options, pipe, loggerFactory) {
+        protected override ValueTask OnConnect(SubscriptionRun run, int attempt) {
+            if (attempt == 0)
                 run.OnDisconnect(async _ => {
                     releaseStarted.TrySetResult();
                     await allowRelease.Task;
