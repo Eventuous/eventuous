@@ -48,16 +48,19 @@ public class MongoCheckpointStore(IMongoDatabase database, MongoCheckpointStoreO
     public async ValueTask<EventuousCheckpoint> StoreCheckpoint(EventuousCheckpoint checkpoint, bool force, CancellationToken cancellationToken = default) {
         var writer = _writers.GetOrAdd(checkpoint.Id, _ => new(() => new(options, StoreInternal, LogFailure))).Value;
 
-        if (force) await writer.Write(checkpoint, cancellationToken).NoContext();
-        else writer.Enqueue(checkpoint);
+        // There are no batches after the store is disposed, so what arrives then is stored immediately
+        if (force || _disposed || !writer.TryEnqueue(checkpoint)) await writer.Write(checkpoint, cancellationToken).NoContext();
 
         return checkpoint;
     }
 
     /// <summary>
-    /// Stores the checkpoints that are still waiting for their batch.
+    /// Stores the checkpoints that are still waiting for their batch, and waits for the writes in progress.
+    /// A checkpoint that can't be stored is logged, as for any other batch.
     /// </summary>
     public async ValueTask DisposeAsync() {
+        _disposed = true;
+
         foreach (var writer in _writers.Values) {
             await writer.Value.Complete().NoContext();
         }
@@ -66,6 +69,8 @@ public class MongoCheckpointStore(IMongoDatabase database, MongoCheckpointStoreO
     // The store is shared by all subscriptions, and each of them has its own checkpoint.
     // Lazy prevents creating a second pipeline for the same checkpoint, which nothing would complete.
     readonly ConcurrentDictionary<string, Lazy<CheckpointWriter>> _writers = new();
+
+    volatile bool _disposed;
 
     async Task StoreInternal(EventuousCheckpoint checkpoint, bool force, CancellationToken cancellationToken) {
         await Checkpoints.ReplaceOneAsync(
@@ -95,7 +100,9 @@ public class MongoCheckpointStore(IMongoDatabase database, MongoCheckpointStoreO
         readonly Task                                                     _completion;
         readonly Subject<ReceivedPosition>                                _subject = new();
         readonly SemaphoreSlim                                            _lock    = new(1, 1);
+        readonly Lock                                                     _enqueue = new();
 
+        bool _completed;
         long _lastReceived;
         long _lastStored;
 
@@ -122,14 +129,31 @@ public class MongoCheckpointStore(IMongoDatabase database, MongoCheckpointStoreO
                 .ToTask();
         }
 
-        public void Enqueue(EventuousCheckpoint checkpoint) => _subject.OnNext(Receive(checkpoint));
+        /// <summary>Returns false when the writer is completed.</summary>
+        public bool TryEnqueue(EventuousCheckpoint checkpoint) {
+            // Subject doesn't support concurrent calls, and the last position in a batch must be the last one received
+            lock (_enqueue) {
+                if (_completed) return false;
+
+                _subject.OnNext(Receive(checkpoint));
+
+                return true;
+            }
+        }
 
         public Task Write(EventuousCheckpoint checkpoint, CancellationToken cancellationToken) => Write(Receive(checkpoint), true, cancellationToken);
 
-        public Task Complete() {
-            _subject.OnCompleted();
+        public async Task Complete() {
+            lock (_enqueue) {
+                _completed = true;
+                _subject.OnCompleted();
+            }
 
-            return _completion;
+            await _completion.NoContext();
+
+            // Forced writes don't go through the pipeline
+            await _lock.WaitAsync().NoContext();
+            _lock.Release();
         }
 
         ReceivedPosition Receive(EventuousCheckpoint checkpoint) => new(checkpoint, Interlocked.Increment(ref _lastReceived));
