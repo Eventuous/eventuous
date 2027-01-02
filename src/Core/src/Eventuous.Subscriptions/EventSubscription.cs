@@ -31,9 +31,6 @@ public abstract class EventSubscription<T> : IMessageSubscription, IAsyncDisposa
     readonly string                               _activityNamePrefix;
     readonly ConcurrentDictionary<string, string> _activityNames = new();
 
-    [PublicAPI]
-    public bool IsRunning => Volatile.Read(ref _session) is not null;
-
     public int MaxConsecutiveFailures {
         get => Options.MaxConsecutiveFailures;
         set => Options.MaxConsecutiveFailures = value;

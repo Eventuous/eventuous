@@ -15,12 +15,6 @@ public interface IMessageSubscription {
     string SubscriptionId { get; }
 
     /// <summary>
-    /// Whether the subscription is currently running. Stays true across internal reconnects; flips to
-    /// false only when the supervisor loop exits (a terminal failure or an explicit Unsubscribe).
-    /// </summary>
-    bool IsRunning { get; }
-
-    /// <summary>
     /// Maximum consecutive transient failures before the subscription gives up and stops.
     /// Zero means unlimited retries. Set before <see cref="Subscribe"/> to take effect.
     /// Grouped subscriptions receive the group default during options configuration, which their own configuration can override.

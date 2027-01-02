@@ -26,14 +26,13 @@ public class SubscriptionShutdownTests {
         await host.CancelAsync();
         subscription.Fail();
 
-        (await Wait.Until(() => !subscription.IsRunning, TimeSpan.FromSeconds(5)))
-            .ShouldBeTrue("the cancelled subscription should have finished stopping");
+        // Unsubscribe returns only once the supervisor has finished, so this bounds the stop.
+        await subscription.Unsubscribe(_ => { }, ct).AsTask().WaitAsync(TimeSpan.FromSeconds(5), ct);
 
         // Ten retry delays after it stopped: an unwanted replacement run would have connected by now.
         await Task.Delay(TimeSpan.FromMilliseconds(200), ct);
 
         subscription.Connects.ShouldBe(1, "a subscription that is already stopping has nothing to reconnect to");
-        subscription.IsRunning.ShouldBeFalse();
     }
 
     /// <summary>
@@ -90,8 +89,9 @@ public class SubscriptionShutdownTests {
             await subscription.Unsubscribe(_ => Interlocked.Increment(ref stops), ct);
             await second;
 
+            // Both callers returned, so the subscription is down either way — StopSession unpublishes the
+            // session before returning.
             stops.ShouldBe(2, "both callers asked to be told the subscription stopped, and for both of them it is");
-            subscription.IsRunning.ShouldBeFalse("both callers returned, so the subscription is down either way");
         }
 
         var reported = logs.Contains("CancellationTokenSource has been disposed");

@@ -720,7 +720,6 @@ public class SingleActiveHostedServiceTests {
         public int UnsubscribeCalls;
         public int FailNextSubscribes;
         public bool AlwaysFail;
-        public bool IsRunning { get; private set; }
         public int MaxConsecutiveFailures { get; set; }
 
         // Completes after onSubscribed returns, so _onDropped is stored and the health report is in.
@@ -729,12 +728,10 @@ public class SingleActiveHostedServiceTests {
 
         OnDropped? _onDropped;
 
-        // Simulates the supervisor loop dying: OnDropped fires with Terminal (EventSubscription reports
-        // it in the supervisor's finally, as the session retires) and IsRunning flips false, matching
-        // EventSubscription's behaviour.
+        // Simulates the supervisor loop dying: OnDropped fires with Terminal, which EventSubscription
+        // reports in the supervisor's finally as the session retires.
         public void Stop() {
             _onDropped?.Invoke(SubscriptionId, DropReason.Terminal, new InvalidOperationException("supervisor loop died"));
-            IsRunning = false;
         }
 
         public ValueTask Subscribe(OnSubscribed onSubscribed, OnDropped onDropped, CancellationToken cancellationToken) {
@@ -747,7 +744,6 @@ public class SingleActiveHostedServiceTests {
 
             if (shouldFail) throw new InvalidOperationException("initial connect failed");
 
-            IsRunning = true;
             onSubscribed(SubscriptionId);
             Subscribed.TrySetResult();
 
@@ -756,7 +752,6 @@ public class SingleActiveHostedServiceTests {
 
         public ValueTask Unsubscribe(OnUnsubscribed onUnsubscribed, CancellationToken cancellationToken) {
             UnsubscribeCalls++;
-            IsRunning = false;
             onUnsubscribed(SubscriptionId);
 
             return default;
@@ -772,18 +767,15 @@ public class SingleActiveHostedServiceTests {
         public int  UnsubscribeCalls;
         public bool Completed;
         public bool SawCancellation;
-        public bool IsRunning { get; private set; }
         public int  MaxConsecutiveFailures { get; set; }
 
         public async ValueTask Subscribe(OnSubscribed onSubscribed, OnDropped onDropped, CancellationToken cancellationToken) {
             SubscribeCalls++;
-            IsRunning = true;
 
             try {
                 await Gate.Task.WaitAsync(cancellationToken);
             } catch (OperationCanceledException) {
                 SawCancellation = true;
-                IsRunning = false;
                 throw;
             }
 
@@ -793,7 +785,6 @@ public class SingleActiveHostedServiceTests {
 
         public ValueTask Unsubscribe(OnUnsubscribed onUnsubscribed, CancellationToken cancellationToken) {
             UnsubscribeCalls++;
-            IsRunning = false;
             onUnsubscribed(SubscriptionId);
 
             return default;
@@ -810,12 +801,10 @@ public class SingleActiveHostedServiceTests {
         public bool TokenCanBeCanceled;
         public bool SawCancellation;
         public Action? OnUnsubscribeStart;
-        public bool IsRunning { get; private set; }
         public int  MaxConsecutiveFailures { get; set; }
 
         public ValueTask Subscribe(OnSubscribed onSubscribed, OnDropped onDropped, CancellationToken cancellationToken) {
             SubscribeCalls++;
-            IsRunning = true;
             onSubscribed(SubscriptionId);
 
             return default;
@@ -831,12 +820,10 @@ public class SingleActiveHostedServiceTests {
                     await Task.Delay(Timeout.Infinite, cancellationToken);
                 } catch (OperationCanceledException) {
                     SawCancellation = true;
-                    IsRunning = false;
                     throw;
                 }
             }
 
-            IsRunning = false;
             onUnsubscribed(SubscriptionId);
         }
     }
@@ -903,12 +890,10 @@ public class SingleActiveHostedServiceTests {
         public bool SawCancellation;
         public DateTimeOffset DrainStartedAt;
         public DateTimeOffset DrainCompletedAt;
-        public bool IsRunning { get; private set; }
         public int  MaxConsecutiveFailures { get; set; }
 
         public ValueTask Subscribe(OnSubscribed onSubscribed, OnDropped onDropped, CancellationToken cancellationToken) {
             SubscribeCalls++;
-            IsRunning = true;
             onSubscribed(SubscriptionId);
 
             return default;
@@ -922,12 +907,10 @@ public class SingleActiveHostedServiceTests {
                 Drained = true;
             } catch (OperationCanceledException) {
                 SawCancellation = true;
-                IsRunning = false;
                 throw;
             }
 
             DrainCompletedAt = DateTimeOffset.UtcNow;
-            IsRunning = false;
             onUnsubscribed(SubscriptionId);
         }
     }

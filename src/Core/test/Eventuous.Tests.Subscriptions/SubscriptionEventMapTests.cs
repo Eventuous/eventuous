@@ -371,7 +371,6 @@ public class SubscriptionEventMapTests {
 
         await Assert.That(exception!.Message).Contains(typeof(V1).FullName!);
         await Assert.That(subscription.Connects).IsEqualTo(0);
-        await Assert.That(subscription.IsRunning).IsFalse();
     }
 
     [Test]
@@ -387,7 +386,6 @@ public class SubscriptionEventMapTests {
         await Start(subscription, cancellationToken);
 
         await Assert.That(subscription.Connects).IsEqualTo(1);
-        await Assert.That(subscription.IsRunning).IsTrue();
     }
 
     [Test]
